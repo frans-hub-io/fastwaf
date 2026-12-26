@@ -28,7 +28,7 @@ flowchart LR
 ```
 
 The gateway asks the data plane about every request. The controller watches `FastWafPolicy`, routes and
-ConfigMaps, compiles policies into snapshots, pushes them to every data-plane pod and generates the
+specifications and rule sets, compiles policies into snapshots, pushes them to every data-plane pod and generates the
 gateway objects that make the gateway call FastWAF.
 
 ## Quick start
@@ -75,7 +75,7 @@ spec:
 YAML
 
 # 4. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
-helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 --namespace fastwaf-system --create-namespace \
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 
 # 5. A policy for the Gateway (monitor mode first)
@@ -117,9 +117,10 @@ The documentation is built with MkDocs Material: `mkdocs serve` from the reposit
 ## Editions
 
 **Community** (Apache-2.0) protects traffic completely: signatures, the positive model from OpenAPI,
-virtual patches, limits, local rate limiting, observability. **Enterprise** adds remote specification
-sources, response and data-leak protection, distributed rate limiting, feeds, SIEM export and a
-management layer, through an offline license file. See [Editions](docs/editions.md).
+virtual patches, response and data-leak protection, GraphQL, gRPC, WebSocket, MCP and LLM traffic,
+IP reputation, adaptive layer-7 protection, rate limits and observability. **Enterprise** adds management:
+a console with single sign-on, SIEM export, shared rate limits, an automatic rule feed and remote
+specification sources, through an offline license file. See [Editions](docs/editions.md).
 
 ## License
 

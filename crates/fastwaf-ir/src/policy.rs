@@ -54,12 +54,70 @@ pub struct PolicyIr {
     pub timeouts: TimeoutsIr,
     /// allow sample permille, include matched snippet (bool, default false)
     pub audit: AuditIr,
-    /// Enterprise plugin objects: { plugin: String, digest: Digest }
+    /// Plugin objects: { plugin: String, digest: Digest }
     pub extensions: Vec<ExtensionRef>,
     /// Encrypted payload capture opted in by the policy (Enterprise `events.payloadCapture`);
     /// omitted from the canonical JSON when off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub payload_capture: Option<PayloadCaptureIr>,
+    /// How response bodies reach the response processors of `extensions`; required when one of
+    /// them reads bodies. Omitted from the canonical JSON when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ResponseIr>,
+    /// Settings of `rate_limits` entries by name; a limit without an entry is local to the pod.
+    /// Omitted from the canonical JSON when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub rate_limit_options: BTreeMap<String, RateLimitOptionsIr>,
+}
+
+/// How a rate limit is counted (`rateLimits[].distributed`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitOptionsIr {
+    /// Limiter backend plugin id (`valkey`).
+    pub backend: String,
+}
+
+/// `responseInspection`: delivery and limits of response bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResponseIr {
+    /// Buffered or streamed; there is no default, because the choice decides whether a
+    /// response can still be replaced once its body is known.
+    pub body_mode: ResponseBodyMode,
+    /// Buffered: the longest body that is held back, as sent and after decompression.
+    pub max_body_bytes: u64,
+    /// Buffered: what happens to a longer body.
+    pub oversize_action: OversizeAction,
+    /// Media ranges whose bodies are inspected; empty means the built-in list of text types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content_types: Vec<String>,
+    /// Largest decompressed / compressed ratio.
+    pub max_ratio: u32,
+}
+
+impl ResponseIr {
+    /// Default limits for a delivery mode.
+    pub fn new(body_mode: ResponseBodyMode) -> Self {
+        ResponseIr {
+            body_mode,
+            max_body_bytes: 1024 * 1024,
+            oversize_action: OversizeAction::Block,
+            content_types: Vec::new(),
+            max_ratio: 100,
+        }
+    }
+}
+
+/// Delivery of a response body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ResponseBodyMode {
+    /// The head and the body are held back until the whole body is inspected.
+    Buffered,
+    /// The head is sent on at once and each part after its inspection; a later refusal can
+    /// only break the response off.
+    Streamed,
 }
 
 /// Payload capture settings of an effective policy (contract §15.12.5). The data plane seals
@@ -103,6 +161,8 @@ impl PolicyIr {
             audit: AuditIr::default(),
             extensions: Vec::new(),
             payload_capture: None,
+            response: None,
+            rate_limit_options: BTreeMap::new(),
         }
     }
 }
@@ -746,7 +806,7 @@ pub struct AuditIr {
     pub include_matched_snippet: bool,
 }
 
-/// An Enterprise plugin object referenced by a policy.
+/// A plugin object referenced by a policy.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionRef {

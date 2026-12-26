@@ -1,0 +1,135 @@
+apiVersion: gateway.networking.k8s.io/v1
+date: "2026-12-20T01:03:01Z"
+gatewayAPIChannel: standard
+gatewayAPIVersion: v1.7.1
+implementation:
+  contact:
+  - https://github.com/frans-hub-io/fastwaf/issues
+  organization: FransHub
+  project: fastwaf-gateway
+  url: https://github.com/frans-hub-io/fastwaf
+  version: spike-1
+kind: ConformanceReport
+mode: default
+profiles:
+- core:
+    result: partial
+    skippedTests:
+    - GatewayClassObservedGenerationBump
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayNameMaximumLength
+    - GatewayObservedGenerationBump
+    - GatewayPreserveForeignConditions
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    - TLSRouteHostnameIntersection
+    - TLSRouteInvalidBackendRefNonexistent
+    - TLSRouteInvalidBackendRefUnknownKind
+    - TLSRouteInvalidNoMatchingListener
+    - TLSRouteInvalidNoMatchingListenerHostname
+    - TLSRouteInvalidReferenceGrant
+    - TLSRouteListenerPassthroughSupportedKinds
+    - TLSRouteListenerTerminateNotSupported
+    - TLSRouteSimpleSameNamespace
+    statistics:
+      Failed: 0
+      Passed: 0
+      Skipped: 21
+  extended:
+    result: partial
+    skippedTests:
+    - TLSRouteListenerMixedTerminationNotSupported
+    - TLSRouteListenerTerminateSupportedKinds
+    - TLSRouteTerminateSimpleSameNamespace
+    statistics:
+      Failed: 0
+      Passed: 1
+      Skipped: 3
+    supportedFeatures:
+    - TLSRouteModeMixed
+    - TLSRouteModeTerminate
+    unsupportedFeatures:
+    - BackendTLSPolicy
+    - BackendTLSPolicySANValidation
+    - ClusterTrustBundle
+    - GatewayAddressEmpty
+    - GatewayAddressRoutability
+    - GatewayAddressRoutabilityCluster
+    - GatewayBackendClientCertificate
+    - GatewayFrontendClientCertificateValidation
+    - GatewayFrontendClientCertificateValidationInsecureFallback
+    - GatewayHTTPListenerIsolation
+    - GatewayHTTPSListenerDetectMisdirectedRequests
+    - GatewayInfrastructure
+    - GatewayListenerFilters
+    - GatewayPort8080
+    - GatewayRouteHostnameIntersectionPrecedence
+    - GatewayStaticAddresses
+    - ListenerSet
+  name: GATEWAY-TLS
+  summary: Core tests partially succeeded with 21 test skips. Extended tests partially
+    succeeded with 3 test skips.
+- core:
+    result: partial
+    skippedTests:
+    - GatewayClassObservedGenerationBump
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayNameMaximumLength
+    - GatewayObservedGenerationBump
+    - GatewayPreserveForeignConditions
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    - TCPRouteInvalidBackendRefNonexistent
+    - TCPRouteInvalidCrossNamespaceBackendRef
+    - TCPRouteInvalidNonTCPListener
+    - TCPRouteMultipleRoutesAttachment
+    - TCPRouteParentRefAttachAll
+    - TCPRouteParentRefPortAndSectionName
+    - TCPRouteReferenceGrant
+    - TCPRouteWeightedRouting
+    statistics:
+      Failed: 0
+      Passed: 0
+      Skipped: 20
+  name: GATEWAY-TCP
+  summary: Core tests partially succeeded with 20 test skips.
+- core:
+    result: partial
+    skippedTests:
+    - GatewayClassObservedGenerationBump
+    - GatewayInvalidRouteKind
+    - GatewayInvalidTLSConfiguration
+    - GatewayListenerUnsupportedProtocol
+    - GatewayModifyListeners
+    - GatewayNameMaximumLength
+    - GatewayObservedGenerationBump
+    - GatewayPreserveForeignConditions
+    - GatewaySecretInvalidReferenceGrant
+    - GatewaySecretMissingReferenceGrant
+    - GatewaySecretReferenceGrantAllInNamespace
+    - GatewaySecretReferenceGrantSpecific
+    - UDPRoute
+    - UDPRouteInvalidBackendRefNonexistent
+    - UDPRouteInvalidCrossNamespaceBackendRef
+    - UDPRouteMultipleRoutesAttachment
+    - UDPRouteNotAllowedByListeners
+    - UDPRouteParentRefAttachAllListeners
+    - UDPRouteParentRefPortAndSectionName
+    - UDPRouteReferenceGrant
+    - UDPRouteWeightedRouting
+    statistics:
+      Failed: 0
+      Passed: 0
+      Skipped: 21
+  name: GATEWAY-UDP
+  summary: Core tests partially succeeded with 21 test skips.

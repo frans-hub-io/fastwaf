@@ -5,6 +5,10 @@
 //! Schema validation and CEL rules (`x-kubernetes-validations`) follow §6.3 and §14; the
 //! controller re-validates the merged result because CEL cannot see across policies.
 
+mod inspection;
+
+pub use inspection::*;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
@@ -284,13 +288,13 @@ pub struct PolicySettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 256))]
     pub virtual_patches: Option<Vec<VirtualPatchSpec>>,
-    /// CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
-    /// stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
-    /// unique by `pack`).
+    /// CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
+    /// virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
+    /// them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 16))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.pack == b.pack))", "message": "virtualPatchRefs must be unique by pack"}]))]
-    pub virtual_patch_refs: Option<Vec<VirtualPatchRefSpec>>,
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "virtualPatchRefs must be unique by name"}]))]
+    pub virtual_patch_refs: Option<Vec<ObjectRef>>,
     /// Turns off whole packs or single pack rules (the only way to skip a pack rule).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub virtual_patch_overrides: Option<VirtualPatchOverridesSpec>,
@@ -313,10 +317,19 @@ pub struct PolicySettings {
     /// Audit sampling.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditSpec>,
-    /// Response inspection (Enterprise, 0.2).
+    /// Response inspection: validation against the OpenAPI documents, data-loss
+    /// prevention, error details.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(schema_with = "free_object")]
-    pub response_inspection: Option<serde_json::Value>,
+    pub response_inspection: Option<ResponseInspectionSpec>,
+    /// GraphQL, gRPC, WebSocket and AI traffic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocols: Option<ProtocolsSpec>,
+    /// Actions for client addresses on reputation lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip_reputation: Option<IpReputationSpec>,
+    /// Adaptive layer-7 protection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ddos_protection: Option<DdosProtectionSpec>,
     /// Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
     /// blocked or logged request, a short snippet around a finding's match is sealed for the
     /// installation's public key; only the holder of the private key can read it.
@@ -350,10 +363,6 @@ pub struct PayloadCaptureSpec {
     #[schemars(length(max = 32))]
     #[schemars(inner(length(min = 1, max = 128)))]
     pub never_fields: Option<Vec<String>>,
-}
-
-fn free_object(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({"type": "object", "x-kubernetes-preserve-unknown-fields": true})
 }
 
 /// Policy mode.
@@ -599,35 +608,24 @@ pub struct NormalizationSpec {
     pub strict: Option<bool>,
 }
 
-/// A ConfigMap key reference; cross-namespace only with a ReferenceGrant (FW-R64).
+/// A reference to a FastWAF object (`FastWafApiSpec`, `FastWafRuleSet`). Another namespace
+/// needs a ReferenceGrant there.
 #[derive(
     Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
 #[serde(rename_all = "camelCase")]
-pub struct ConfigMapKeyRef {
-    /// ConfigMap name.
+pub struct ObjectRef {
+    /// Object name.
     #[schemars(length(min = 1, max = 253))]
     #[schemars(regex(
         pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
     ))]
     pub name: String,
-    /// Key in `data` or `binaryData` (gzip allowed in `binaryData`).
-    #[schemars(length(min = 1, max = 253))]
-    #[schemars(regex(pattern = r"^[-._a-zA-Z0-9]+$"))]
-    pub key: String,
     /// Namespace; default the policy's namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub namespace: Option<String>,
-}
-
-/// `signatures.ruleSetRefs[]`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct RuleSetRefSpec {
-    /// ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`).
-    pub config_map_ref: ConfigMapKeyRef,
 }
 
 /// `signatures`.
@@ -644,10 +642,11 @@ pub struct SignaturesSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
     pub rule_set: Option<String>,
-    /// User rule sets.
+    /// Custom signatures: `FastWafRuleSet` objects of type `signatures`. Another namespace
+    /// needs a ReferenceGrant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 8))]
-    pub rule_set_refs: Option<Vec<RuleSetRefSpec>>,
+    pub rule_set_refs: Option<Vec<ObjectRef>>,
     /// Detection paranoia level 1–4 (default 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 4))]
@@ -697,7 +696,7 @@ pub struct OpenApiSpec {
     /// Score per violation class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub violation_scores: Option<ViolationScoresSpec>,
-    /// Action per violation class (Enterprise `openapi.violationActions`): `block` (a
+    /// Action per violation class: `block` (a
     /// violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
     /// recorded). Classes not listed are scored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -713,16 +712,16 @@ pub struct OpenApiSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1", "message": "exactly one of configMapRef, inline, file, url, git, oci is required"}
+    {"rule": "[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1", "message": "exactly one of apiSpecRef, inline, file, url, git, oci is required"}
 ]))]
 pub struct OpenApiSourceSpec {
     /// Source name (unique in the list).
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
-    /// ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`).
+    /// `FastWafApiSpec` object. Another namespace needs a ReferenceGrant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_map_ref: Option<ConfigMapKeyRef>,
+    pub api_spec_ref: Option<ObjectRef>,
     /// Inline document (≤ 256 KiB).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 262144))]
@@ -779,6 +778,9 @@ pub struct SourceSecretRef {
 /// `openapi.sources[].url` (Enterprise).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!(has(self.secretRef) && has(self.caCertificates))", "message": "caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret"}
+]))]
 pub struct UrlSourceSpec {
     /// Document URL: `https://` (`http://` only when the controller allows it).
     #[schemars(length(min = 1, max = 2048))]
@@ -787,17 +789,20 @@ pub struct UrlSourceSpec {
     /// Credentials: a Secret with `token` (bearer) or `username` and `password` (basic).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<SourceSecretRef>,
-    /// CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a
-    /// ReferenceGrant.
+    /// CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+    /// `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+    #[schemars(length(min = 1, max = 65536))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')", "message": "caCertificates must hold PEM certificates only"}]))]
+    pub ca_certificates: Option<String>,
 }
 
 /// `openapi.sources[].git` (Enterprise).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')", "message": "path must be relative and must not contain '..'"}
+    {"rule": "!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')", "message": "path must be relative and must not contain '..'"},
+    {"rule": "!(has(self.secretRef) && has(self.caCertificates))", "message": "caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret"}
 ]))]
 pub struct GitSourceSpec {
     /// Repository URL over smart HTTP: `https://` (`http://` only when the controller allows
@@ -822,14 +827,20 @@ pub struct GitSourceSpec {
     /// or `token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<SourceSecretRef>,
-    /// CA bundle (PEM) trusted instead of the public roots.
+    /// CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+    /// `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+    #[schemars(length(min = 1, max = 65536))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')", "message": "caCertificates must hold PEM certificates only"}]))]
+    pub ca_certificates: Option<String>,
 }
 
 /// `openapi.sources[].oci` (Enterprise).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!(has(self.secretRef) && has(self.caCertificates))", "message": "caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret"}
+]))]
 pub struct OciSourceSpec {
     /// Artifact reference: `registry/repository:tag`, `registry/repository@sha256:...` or both.
     #[schemars(length(min = 1, max = 1024))]
@@ -853,9 +864,12 @@ pub struct OciSourceSpec {
     /// Credentials: a Secret with `username` and `password`, or `token`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<SourceSecretRef>,
-    /// CA bundle (PEM) trusted instead of the public roots.
+    /// CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+    /// `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_config_map_ref: Option<ConfigMapKeyRef>,
+    #[schemars(length(min = 1, max = 65536))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')", "message": "caCertificates must hold PEM certificates only"}]))]
+    pub ca_certificates: Option<String>,
 }
 
 /// `openapi.sources[].signature` (Enterprise): the document must carry a valid signature by
@@ -863,8 +877,10 @@ pub struct OciSourceSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SourceSignatureSpec {
-    /// Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a ReferenceGrant.
-    pub public_key_ref: ConfigMapKeyRef,
+    /// Public key (PEM, ECDSA P-256 or Ed25519, at most 8 KiB).
+    #[schemars(length(min = 1, max = 8192))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')", "message": "publicKey must hold a PEM public key"}]))]
+    pub public_key: String,
     /// `url` sources: URL of the detached signature (default `<url>.sig`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 2048))]
@@ -1053,12 +1069,13 @@ pub struct VirtualPatchSpec {
 }
 
 /// Virtual patch stage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub enum PatchStageSpec {
     /// Log only.
     Count,
     /// Block.
+    #[default]
     Block,
 }
 
@@ -1105,57 +1122,6 @@ fn patch_match_schema(_: &mut SchemaGenerator) -> Schema {
             "message": "exactly one operator is required"
         }]
     })
-}
-
-/// `virtualPatchRefs[]`: one CVE rule pack.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct VirtualPatchRefSpec {
-    /// Pack id; must equal the pack document's `metadata.name` (merge key).
-    #[schemars(length(min = 1, max = 63))]
-    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
-    pub pack: String,
-    /// ConfigMap holding the pack; cross-namespace only with a ReferenceGrant.
-    pub config_map_ref: PackConfigMapRef,
-}
-
-/// `virtualPatchRefs[].configMapRef`.
-#[derive(
-    Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
-)]
-#[serde(rename_all = "camelCase")]
-pub struct PackConfigMapRef {
-    /// ConfigMap name.
-    #[schemars(length(min = 1, max = 253))]
-    #[schemars(regex(
-        pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
-    ))]
-    pub name: String,
-    /// Key in `data` or `binaryData`; default `<pack>.yaml`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 253))]
-    #[schemars(regex(pattern = r"^[-._a-zA-Z0-9]+$"))]
-    pub key: Option<String>,
-    /// Namespace; default the policy's namespace.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 63))]
-    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
-    pub namespace: Option<String>,
-}
-
-impl VirtualPatchRefSpec {
-    /// The ConfigMap key reference with the default key filled in.
-    pub fn key_ref(&self) -> ConfigMapKeyRef {
-        ConfigMapKeyRef {
-            name: self.config_map_ref.name.clone(),
-            key: self
-                .config_map_ref
-                .key
-                .clone()
-                .unwrap_or_else(|| format!("{}.yaml", self.pack)),
-            namespace: self.config_map_ref.namespace.clone(),
-        }
-    }
 }
 
 /// `virtualPatchOverrides`. Each list is replaced as a whole by a more specific level (GEP-713:
@@ -1243,11 +1209,15 @@ pub struct ExclusionSpec {
 /// `rateLimits[]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))", "message": "key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim"},
+    {"rule": "(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))", "message": "key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey"}
+]))]
 pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     pub name: String,
-    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise).
+    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`.
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
     #[schemars(length(min = 1, max = 32))]
     pub key: String,
@@ -1263,13 +1233,13 @@ pub struct RateLimitSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000000000))]
     pub burst: Option<i64>,
-    /// Distributed counting (Enterprise).
+    /// Count over all data-plane pods in the shared store of the installation (Enterprise
+    /// `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distributed: Option<bool>,
-    /// JWT claim or API key header for identity keys (Enterprise).
+    /// Where the identity of the keys `jwtClaim` and `apiKey` comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 256))]
-    pub identity: Option<String>,
+    pub identity: Option<RateLimitIdentitySpec>,
 }
 
 /// `timeouts`.
@@ -1456,14 +1426,28 @@ pub struct OpenApiStatus {
     pub last_error: Option<String>,
 }
 
-/// The CustomResourceDefinition.
-pub fn crd() -> CustomResourceDefinition {
-    FastWafPolicy::crd()
+/// The CustomResourceDefinitions with their file names (`fastwaf crd`, `deploy/crds`).
+pub fn crds() -> Vec<(&'static str, CustomResourceDefinition)> {
+    vec![
+        ("fastwafpolicies.yaml", FastWafPolicy::crd()),
+        (
+            "fastwafapispecs.yaml",
+            crate::apispec::FastWafApiSpec::crd(),
+        ),
+        (
+            "fastwafrulesets.yaml",
+            crate::ruleset::FastWafRuleSet::crd(),
+        ),
+        (
+            "fastwafinstallations.yaml",
+            crate::installation::FastWafInstallation::crd(),
+        ),
+    ]
 }
 
-/// The CustomResourceDefinition as YAML (`fastwaf crd`, `deploy/crds/fastwafpolicies.yaml`).
-pub fn crd_yaml() -> String {
-    let value = serde_json::to_value(crd()).unwrap_or_default();
+/// One CustomResourceDefinition as YAML.
+pub fn crd_yaml(crd: &CustomResourceDefinition) -> String {
+    let value = serde_json::to_value(crd).unwrap_or_default();
     let body = serde_saphyr::to_string(&value).unwrap_or_default();
     format!("---\n{body}")
 }

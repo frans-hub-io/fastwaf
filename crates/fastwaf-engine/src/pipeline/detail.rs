@@ -67,8 +67,12 @@ impl TraceStep {
             | Reason::BodyOversize
             | Reason::LimitExceeded
             | Reason::ParseError
-            | Reason::RateLimited => TraceStep::Limits,
-            Reason::ContentTypeMismatch | Reason::OpenapiViolation => TraceStep::Positive,
+            | Reason::RateLimited
+            | Reason::IpReputation
+            | Reason::AdaptiveProtection => TraceStep::Limits,
+            Reason::ContentTypeMismatch | Reason::OpenapiViolation | Reason::ContentPolicy => {
+                TraceStep::Positive
+            }
             _ => TraceStep::Decision,
         }
     }
@@ -603,7 +607,9 @@ impl Transaction {
         let threshold = policy.ir.signatures.threshold;
         let score = self.findings.score();
         let failed = self.failure_step.filter(|_| self.hard.is_none());
-        let decided = if let Some(h) = self.hard {
+        let decided = if self.response_decided {
+            Some(TraceStep::Decision)
+        } else if let Some(h) = self.hard {
             Some(TraceStep::of_hard(h.reason))
         } else if failed.is_some() || self.verdict.is_none() {
             None

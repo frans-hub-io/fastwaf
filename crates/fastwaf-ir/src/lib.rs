@@ -23,6 +23,7 @@
 pub mod api;
 pub mod canonical;
 pub mod objects;
+pub mod plugins;
 pub mod policy;
 pub mod rules;
 pub mod schema;
@@ -38,17 +39,19 @@ pub use canonical::{
 };
 pub use fastwaf_core::{BlockContentType, MediaRange, Mode, RateLimitIr, RateLimitKey};
 pub use objects::{
-    BindingTableIr, ExtensionIr, ForwardSource, GlueBindingIr, RouteBindingIr, SettingsIr,
-    TestModeIr, UnmappedAction, UnmappedBindingIr,
+    BindingTableIr, ClientIpGatewayIr, ClientIpRuleIr, EnvoyRouteIr, ExtensionIr, ForwardHeaderIr,
+    ForwardSource, GlueBindingIr, MAX_TRUSTED_HOPS, MAX_TRUSTED_PROXIES, RouteBindingIr,
+    RoutePolicyIr, RouteRefIr, RuntimeSettingsIr, SettingsIr, TestModeIr, UnmappedAction,
+    UnmappedBindingIr, parse_cidr,
 };
 pub use policy::{
     AuditIr, BlockResponseIr, BodyIr, BodyMode, CaseVariantKeys, DecompressionIr,
     DecompressionMode, ExclusionIr, ExtensionRef, FailureMode, HeaderMatchIr, HeaderMatchType,
     JsonLimitsIr, Level, LimitsIr, MAX_SCOPE_ENTRIES, MAX_SCOPE_PATH_BYTES, MultipartLimitsIr,
     NormalizationIr, OversizeAction, PatchScopeIr, PatchStage, PathMatchIr, PathMatchType,
-    PayloadCaptureIr, PolicyIr, PolicyOrigin, STATIC_TAG_PATTERN, SignatureIr, StaticAction,
-    StaticMatchIr, StaticRuleIr, TimeoutsIr, ViolationAction, ViolationScoresIr, VirtualPatchIr,
-    is_static_tag, valid_scope_method,
+    PayloadCaptureIr, PolicyIr, PolicyOrigin, RateLimitOptionsIr, ResponseBodyMode, ResponseIr,
+    STATIC_TAG_PATTERN, SignatureIr, StaticAction, StaticMatchIr, StaticRuleIr, TimeoutsIr,
+    ViolationAction, ViolationScoresIr, VirtualPatchIr, is_static_tag, valid_scope_method,
 };
 pub use rules::{AllOfItem, Family, MatchIr, Operator, RegexEngine, RuleIr, RuleSet, RuleSeverity};
 pub use schema::{

@@ -624,6 +624,15 @@ impl World {
             .map(|c| c.controller_name.as_str())
     }
 
+    /// The Gateways FastWAF serves with its own proxy.
+    pub fn own_gateways(&self) -> std::collections::BTreeSet<NsName> {
+        self.gateways
+            .keys()
+            .filter(|g| self.controller_of(g) == Some(crate::gateway_waf::GATEWAY_CONTROLLER_NAME))
+            .cloned()
+            .collect()
+    }
+
     /// The labels of a namespace, with the `kubernetes.io/metadata.name` label the API server
     /// sets on every Namespace.
     pub fn labels_of(&self, namespace: &str) -> BTreeMap<String, String> {

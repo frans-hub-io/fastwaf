@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check rendered FastWAF chart manifests against the security defaults (contract 10.3).
 
-Usage: chart-policy-check.py RENDERED.yaml...
+Usage: chart-policy-check.py [--gateway-only] RENDERED.yaml...
 
 Checks, per file: every Pod template meets the restricted Pod Security Standard fields the
 chart sets (runAsNonRoot, UID/GID 65532, seccomp RuntimeDefault, no privilege escalation,
@@ -9,7 +9,11 @@ capabilities drop ALL, read-only root filesystem, no host namespaces or hostPath
 requests and limits, liveness and readiness probes and no `latest` image; the data plane has
 automountServiceAccountToken false on its ServiceAccount and Pod and no RBAC binding; when a
 NetworkPolicy is rendered, both components have one with Ingress and Egress; a data-plane
-PodDisruptionBudget exists when the data plane runs two or more replicas. Internal mTLS: each
+PodDisruptionBudget exists when the data plane runs two or more replicas. The gateway
+controller has no Deployment or ServiceAccount of its own. With --gateway-only
+(dataplane.enabled false) no data-plane object is rendered at all, except the certificate the
+controller reads the data-plane CA from, and the controller runs `gateway controller`.
+Internal mTLS: each
 component trusts only `ca.crt` of the other component's Secret; a chart-managed cert-manager setup
 issues the controller certificate from the dedicated `fastwaf-controller-ca` Issuer (client auth
 only) and the data-plane certificate for server auth only; rendered Secrets hold no CA key and
@@ -17,7 +21,8 @@ the two leaf certificates have different CAs.
 
 Console (Enterprise, when rendered): the console Deployment and the migration Job meet the same
 Pod fields (the Job without probes); the console ServiceAccount is bound only to read verbs (plus
-its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements);
+its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements, and
+fastwaf-feed-state when the rule feed is rendered); the rule feed Role is fixed;
 the console container never mounts the schema-owner login; besides the two internal leaf
 Secrets, only the console collector certificate and the console CA (cert-manager mode, by
 design) may hold a private key.
@@ -35,7 +40,7 @@ import yaml
 
 DATAPLANE_SA = "fastwaf-dataplane"
 CONSOLE_SA = "fastwaf-console"
-KEY_SECRETS = ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-console-collector-tls", "fastwaf-console-ca", "fastwaf-dataplane-gateway-tls", "fastwaf-gateway-client", "fastwaf-gateway-ca")
+KEY_SECRETS = ("fastwaf-controller-tls", "fastwaf-dataplane-tls", "fastwaf-console-collector-tls", "fastwaf-console-ca", "fastwaf-dataplane-gateway-tls", "fastwaf-gateway-client", "fastwaf-gateway-ca", "fastwaf-gateway-controller-tls", "fastwaf-gateway-proxy-tls", "fastwaf-gateway-mtls-ca")
 READ_VERBS = {"get", "list", "watch"}
 
 
@@ -88,6 +93,12 @@ def pod_errors(name, spec, probes=True):
     return errors
 
 
+FEED_RULES = [
+    {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafrulesets"], "verbs": ["get", "list", "create", "update"]},
+    {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["fastwaf-feed-state"], "verbs": ["get", "update"]},
+]
+
+
 def tls_errors(kinds, deployments):
     errors = []
     own = {}
@@ -131,7 +142,20 @@ def tls_errors(kinds, deployments):
     return errors
 
 
+def feed_errors(kinds):
+    errors = []
+    for r in kinds.get("Role", []) + kinds.get("ClusterRole", []):
+        if r["metadata"]["name"] != "fastwaf-feed":
+            continue
+        if r["kind"] != "Role" or r["rules"] != FEED_RULES:
+            errors.append("fastwaf-feed: rights other than its rule sets and its state ConfigMap")
+    return errors
+
+
 def console_errors(kinds, deployments):
+    console_maps = ["fastwaf-entitlements"]
+    if any(j["metadata"]["name"] == "fastwaf-feed" for j in kinds.get("CronJob", [])):
+        console_maps.append("fastwaf-feed-state")
     errors = []
     roles = {(r["kind"], r["metadata"].get("namespace", ""), r["metadata"]["name"]): r
              for r in kinds.get("Role", []) + kinds.get("ClusterRole", [])}
@@ -156,8 +180,8 @@ def console_errors(kinds, deployments):
                 continue
             if verbs - READ_VERBS:
                 errors.append(f"{label}: console grants {sorted(verbs - READ_VERBS)} on {sorted(resources)}")
-            if "configmaps" in resources and r.get("resourceNames") != ["fastwaf-entitlements"]:
-                errors.append(f"{label}: console reads ConfigMaps other than fastwaf-entitlements")
+            if "configmaps" in resources and r.get("resourceNames") != console_maps:
+                errors.append(f"{label}: console reads ConfigMaps other than {', '.join(console_maps)}")
     d = deployments.get("fastwaf-console")
     if d:
         for c in d["spec"]["template"]["spec"]["containers"]:
@@ -191,7 +215,36 @@ def database_errors(kinds):
     return errors
 
 
-def check(path):
+def gateway_errors(docs, deployments, gateway_only):
+    errors = []
+    for d in docs:
+        kind, name = d["kind"], d["metadata"]["name"]
+        if kind in ("Deployment", "ServiceAccount", "PodDisruptionBudget", "NetworkPolicy") and name == "fastwaf-gateway-controller":
+            errors.append(f"{kind} {name}: the gateway controller runs in the fastwaf-controller Deployment")
+        if gateway_only and name.startswith("fastwaf-dataplane") and kind not in ("Secret", "Certificate"):
+            errors.append(f"{kind} {name}: data-plane object rendered without the data plane")
+    d = deployments.get("fastwaf-controller")
+    if not d:
+        return errors
+    spec = d["spec"]["template"]["spec"]
+    container = spec["containers"][0]
+    gateway = (container.get("args") or [])[:2] == ["gateway", "controller"]
+    if gateway_only and not gateway:
+        errors.append("fastwaf-controller: does not run the gateway controller")
+    if not gateway:
+        return errors
+    ports = {p["name"]: p["containerPort"] for p in container.get("ports", [])}
+    if ports.get("admin") != 9090 or ports.get("gateway-admin") != 9091:
+        errors.append("fastwaf-controller: admin ports are not admin 9090 and gateway-admin 9091")
+    if container.get("readinessProbe", {}).get("httpGet", {}).get("port") != "gateway-admin":
+        errors.append("fastwaf-controller: readiness does not probe gateway-admin")
+    mounts = {m["name"]: m["mountPath"] for m in container.get("volumeMounts", [])}
+    if mounts.get("tls") != "/etc/fastwaf/tls" or mounts.get("gateway-tls") != "/etc/fastwaf/gateway-tls":
+        errors.append("fastwaf-controller: the two client certificates are not mounted apart")
+    return errors
+
+
+def check(path, gateway_only=False):
     with open(path, encoding="utf-8") as f:
         docs = [d for d in yaml.safe_load_all(f) if isinstance(d, dict)]
     errors = []
@@ -199,13 +252,17 @@ def check(path):
     for d in docs:
         kinds.setdefault(d["kind"], []).append(d)
     deployments = {d["metadata"]["name"]: d for d in kinds.get("Deployment", [])}
-    for name in ("fastwaf-controller", "fastwaf-dataplane"):
+    components = ("fastwaf-controller",) if gateway_only else ("fastwaf-controller", "fastwaf-dataplane")
+    for name in components:
         if name not in deployments:
             errors.append(f"Deployment {name} missing")
     for name, d in deployments.items():
         errors += pod_errors(name, d["spec"]["template"]["spec"])
     for j in kinds.get("Job", []):
         errors += pod_errors(j["metadata"]["name"], j["spec"]["template"]["spec"], probes=False)
+    for j in kinds.get("CronJob", []):
+        errors += pod_errors(j["metadata"]["name"], j["spec"]["jobTemplate"]["spec"]["template"]["spec"], probes=False)
+    errors += feed_errors(kinds)
     dp = deployments.get("fastwaf-dataplane")
     if dp:
         spec = dp["spec"]["template"]["spec"]
@@ -237,12 +294,13 @@ def check(path):
                 errors.append(f"{b['kind']} {b['metadata']['name']} binds the data-plane ServiceAccount")
     nps = {n["metadata"]["name"]: n for n in kinds.get("NetworkPolicy", [])}
     if nps:
-        for name in ("fastwaf-controller", "fastwaf-dataplane"):
+        for name in components:
             n = nps.get(name)
             if not n:
                 errors.append(f"NetworkPolicy {name} missing")
             elif sorted(n["spec"].get("policyTypes", [])) != ["Egress", "Ingress"]:
                 errors.append(f"NetworkPolicy {name}: policyTypes are not Ingress and Egress")
+    errors += gateway_errors(docs, deployments, gateway_only)
     errors += tls_errors(kinds, deployments)
     errors += console_errors(kinds, deployments)
     errors += database_errors(kinds)
@@ -253,11 +311,13 @@ def check(path):
 
 
 def main(argv):
-    if len(argv) < 2:
+    gateway_only = "--gateway-only" in argv[1:]
+    paths = [a for a in argv[1:] if a != "--gateway-only"]
+    if not paths:
         sys.exit(__doc__)
     failed = False
-    for path in argv[1:]:
-        errors, count = check(path)
+    for path in paths:
+        errors, count = check(path, gateway_only)
         status = "ok" if not errors else "FAIL"
         print(f"{path}: {count} objects, {status}")
         for e in errors:

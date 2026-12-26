@@ -139,6 +139,8 @@ pub struct PodStatus {
     pub objects: HashSet<Digest>,
     /// Last failed apply, cleared by a successful one.
     pub failure: Option<ApplyFailure>,
+    /// Errors that came with the last successful apply (gateway pods: listeners not bound).
+    pub warnings: Vec<ApplyError>,
     /// Last connection or protocol error.
     pub last_error: Option<String>,
     /// Successful `HelloAck`s.
@@ -299,7 +301,7 @@ impl SnapshotPusher {
         manifest: Manifest,
         objects: &HashMap<Digest, Arc<[u8]>>,
     ) -> Result<(), PublishError> {
-        manifest.verify()?;
+        manifest.verify_any()?;
         let missing: Vec<Digest> = manifest
             .objects
             .iter()
@@ -752,6 +754,9 @@ async fn session(
             }
             Some(In::Applied(a)) => {
                 let Some(f) = in_flight.take() else {
+                    if a.ok && pod_current.is_some_and(|d| a.digest == d.to_string()) {
+                        lock(status).warnings = a.errors;
+                    }
                     continue;
                 };
                 let digest = a.digest.parse::<Digest>().ok();
@@ -766,6 +771,7 @@ async fn session(
                     s.current = Some((m.epoch, m.sequence, m.digest));
                     s.objects = f.published.objects.clone();
                     s.failure = None;
+                    s.warnings = a.errors;
                     if let Some(info) = s.info.as_mut() {
                         info.cached.extend(f.published.objects.iter().copied());
                     }

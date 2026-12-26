@@ -24,7 +24,7 @@ pub struct Diagnostic {
     pub code: &'static str,
     /// `openapi:orders/0`, `rules:crs`, `policy`.
     pub source: Option<String>,
-    /// JSON pointer inside the source.
+    /// JSON pointer inside the source, at most [`Diagnostic::MAX_POINTER_BYTES`] bytes.
     pub pointer: Option<String>,
     /// At most [`Diagnostic::MAX_MESSAGE_BYTES`] bytes.
     pub message: String,
@@ -33,6 +33,8 @@ pub struct Diagnostic {
 impl Diagnostic {
     /// Message length limit; longer messages are truncated at a character boundary.
     pub const MAX_MESSAGE_BYTES: usize = 256;
+    /// Longer pointers are cut: they repeat keys of the document, and one key may be megabytes.
+    pub const MAX_POINTER_BYTES: usize = 512;
 
     /// A diagnostic with the given severity.
     pub fn new(severity: Severity, code: &'static str, message: impl Into<String>) -> Self {
@@ -63,7 +65,7 @@ impl Diagnostic {
 
     /// Sets the JSON pointer.
     pub fn with_pointer(mut self, pointer: impl Into<String>) -> Self {
-        self.pointer = Some(pointer.into());
+        self.pointer = Some(truncate(pointer.into(), Self::MAX_POINTER_BYTES));
         self
     }
 
@@ -150,8 +152,8 @@ pub mod codes {
     /// A `disabledPacks`, `disabledRules` or `virtualPatchDefaults: false` setting names a pack
     /// or pack rule that `enforcedPacks` keeps on (it keeps applying).
     pub const POLICY_PACK_ENFORCED: &str = "policy.packEnforced";
-    /// The installed CVE rule packs could not be read in full (ConfigMap missing or
-    /// unreadable, or a pack document invalid); the last good packs keep applying.
+    /// An installed CVE rule pack could not be read in full (a pack object does not
+    /// load or compile); its last good version keeps applying.
     pub const POLICY_PACK_DEFAULTS_UNAVAILABLE: &str = "policy.packDefaultsUnavailable";
     /// An inline virtual patch or a referenced pack uses the id of an installed pack rule.
     pub const POLICY_PACK_ID_CONFLICT: &str = "policy.packIdConflict";
@@ -163,6 +165,9 @@ pub mod codes {
     /// not use it, `distributed` counting without the Enterprise limiter); the limit itself
     /// applies, counted per data-plane pod.
     pub const POLICY_RATE_LIMIT_IGNORED: &str = "policy.rateLimitIgnored";
+    /// An Enterprise block of a policy is set and inspects nothing: a setting it needs is
+    /// missing from the merged policy (`protocols.grpc` without a descriptor set).
+    pub const POLICY_FEATURE_INACTIVE: &str = "policy.featureInactive";
     /// An operation's `x-fastwaf-rate-limit` names a rate limit the policy does not define; the
     /// operation has no limit of its own.
     pub const POLICY_RATE_LIMIT_UNKNOWN: &str = "policy.rateLimitUnknown";

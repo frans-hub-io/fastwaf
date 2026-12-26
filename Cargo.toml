@@ -15,11 +15,19 @@ members = [
     "crates/fastwaf-observe",
     "crates/fastwaf-memcheck",
     "crates/fastwaf",
+    "crates/fastwaf-mqtt",
+    "crates/fastwaf-gw-model",
+    "crates/fastwaf-gw-proxy",
+    "crates/fastwaf-gw-controller",
+    "crates/fastwaf-heapstats",
+    "crates/fastwaf-http-core",
+    "crates/fastwaf-inspect",
+    "crates/fastwaf-testkit",
 ]
-exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz"]
+exclude = ["crates/fastwaf-libinjection/fuzz", "crates/fastwaf-openapi/fuzz", "crates/fastwaf-rules/fuzz", "crates/fastwaf-engine/fuzz", "crates/fastwaf-snapshot/fuzz", "crates/fastwaf-dataplane/fuzz", "crates/fastwaf-crs/fuzz", "crates/fastwaf-mqtt/fuzz", "crates/fastwaf-gw-model/fuzz", "crates/fastwaf-gw-proxy/fuzz", "crates/fastwaf-gw-controller/fuzz", "crates/fastwaf-http-core/fuzz", "crates/fastwaf-inspect/fuzz"]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -39,6 +47,14 @@ fastwaf-crs = { path = "crates/fastwaf-crs" }
 fastwaf-glue = { path = "crates/fastwaf-glue" }
 fastwaf-controller = { path = "crates/fastwaf-controller" }
 fastwaf-observe = { path = "crates/fastwaf-observe" }
+fastwaf-mqtt = { path = "crates/fastwaf-mqtt" }
+fastwaf-gw-model = { path = "crates/fastwaf-gw-model" }
+fastwaf-gw-proxy = { path = "crates/fastwaf-gw-proxy" }
+fastwaf-heapstats = { path = "crates/fastwaf-heapstats" }
+fastwaf-gw-controller = { path = "crates/fastwaf-gw-controller" }
+fastwaf-http-core = { path = "crates/fastwaf-http-core" }
+fastwaf-inspect = { path = "crates/fastwaf-inspect" }
+fastwaf-testkit = { path = "crates/fastwaf-testkit" }
 
 tonic = "=0.14.9"
 prost = "=0.14.6"
@@ -47,9 +63,18 @@ envoy-types = "=0.7.7"
 tokio = "=1.54.1"
 tokio-stream = "=0.1.19"
 tokio-util = "=0.7.20"
+socket2 = "=0.6.5"
+h2 = "=0.4.21"
+http-body = "=1.1.0"
+httpdate = "=1.0.3"
+h3 = "=0.0.9"
+h3-quinn = { version = "=0.0.12", default-features = false }
+quinn = { version = "=0.11.12", default-features = false, features = ["runtime-tokio", "rustls-aws-lc-rs"] }
 hyper = "=1.13.0"
+hyper-util = "=0.1.21"
 axum = "=0.8.9"
 rustls = "=0.23.46"
+rustls-native-certs = "=0.8.5"
 aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys"] }
 tokio-rustls = { version = "=0.26.6", default-features = false }
 kube = "=5.2.0"

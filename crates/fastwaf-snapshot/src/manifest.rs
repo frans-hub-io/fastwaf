@@ -12,6 +12,11 @@ use serde::{Deserialize, Serialize};
 pub const MANIFEST_FORMAT: u32 = 1;
 /// Manifest formats this data plane reads (N and N−1).
 pub const SUPPORTED_MANIFEST_FORMATS: &[u32] = &[1];
+/// Manifest format of gateway snapshots (L4 gateway contract §4.3). WAF data planes do not
+/// read it, so a pusher that writes only this format never reaches a WAF pod.
+pub const GATEWAY_MANIFEST_FORMAT: u32 = 2;
+/// Gateway manifest formats the gateway data plane reads.
+pub const SUPPORTED_GATEWAY_MANIFEST_FORMATS: &[u32] = &[2];
 /// Object formats this data plane reads (N and N−1).
 pub const SUPPORTED_OBJECT_FORMATS: &[u32] = &[1];
 /// Objects per manifest.
@@ -35,6 +40,52 @@ pub enum ObjectKind {
     ApiModel,
     /// Enterprise plugin config (`ExtensionIr`), by digest.
     Extension,
+    /// Gateway settings (`GwSettingsIr`), one; the `settings` of a gateway manifest.
+    GwSettings,
+    /// Gateway listeners and routes (`GwTopologyIr`), one; the `bindings` of a gateway manifest.
+    GwTopology,
+    /// Addresses of one backend Service (`EndpointsIr`).
+    GwEndpoints,
+    /// One attached protocol policy (`MqttPolicyIr`).
+    GwPolicy,
+    /// One client CA bundle (`ClientCaIr`).
+    GwClientCa,
+    /// One listener certificate with its private key (`TlsCertIr`). Secret: never cached,
+    /// listed or served back.
+    GwTlsCert,
+    /// Client secret and cookie keys of one OpenID Connect login (`OidcCredentialsIr`). Secret,
+    /// as `GwTlsCert`.
+    GwOidcCredentials,
+}
+
+impl ObjectKind {
+    /// True for the gateway's own kinds, only in gateway manifests (format 2). The other kinds
+    /// make up a WAF snapshot, or the WAF part of a gateway manifest.
+    pub fn is_gateway(self) -> bool {
+        matches!(
+            self,
+            ObjectKind::GwSettings
+                | ObjectKind::GwTopology
+                | ObjectKind::GwEndpoints
+                | ObjectKind::GwPolicy
+                | ObjectKind::GwClientCa
+                | ObjectKind::GwTlsCert
+                | ObjectKind::GwOidcCredentials
+        )
+    }
+
+    /// True for kinds that carry private keys or other secrets (`GW_TLS_CERT` and
+    /// `GW_OIDC_CREDENTIALS`).
+    pub fn is_secret(self) -> bool {
+        matches!(self, ObjectKind::GwTlsCert | ObjectKind::GwOidcCredentials)
+    }
+}
+
+/// Which manifest family a verification is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Family {
+    Waf,
+    Gateway,
 }
 
 /// One object listed in a manifest.
@@ -111,19 +162,53 @@ impl Manifest {
 
     /// Decodes and [verifies](Manifest::verify) a manifest.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SnapshotError> {
-        let manifest: Manifest =
-            serde_json::from_slice(bytes).map_err(|e| SnapshotError::Decode {
-                object: "manifest".into(),
-                message: e.to_string(),
-            })?;
+        let manifest = Self::decode(bytes)?;
         manifest.verify()?;
         Ok(manifest)
     }
 
+    /// Decodes and [verifies](Manifest::verify_gateway) a gateway manifest.
+    pub fn from_gateway_bytes(bytes: &[u8]) -> Result<Self, SnapshotError> {
+        let manifest = Self::decode(bytes)?;
+        manifest.verify_gateway()?;
+        Ok(manifest)
+    }
+
+    fn decode(bytes: &[u8]) -> Result<Self, SnapshotError> {
+        serde_json::from_slice(bytes).map_err(|e| SnapshotError::Decode {
+            object: "manifest".into(),
+            message: e.to_string(),
+        })
+    }
+
     /// §5.3 step 1 and the §5.1 limits: digest, formats, object count and size, unique
     /// digests, `settings`/`bindings` listed with their kinds, `plugin` set exactly on
-    /// `EXTENSION` objects.
+    /// `EXTENSION` objects. Gateway formats and gateway kinds are refused.
     pub fn verify(&self) -> Result<(), SnapshotError> {
+        self.verify_family(SUPPORTED_MANIFEST_FORMATS, Family::Waf)
+    }
+
+    /// The gateway counterpart of [`Manifest::verify`]: the format must be a gateway format,
+    /// `settings` must name a `GW_SETTINGS` object and `bindings` a `GW_TOPOLOGY` object,
+    /// and no gateway object has a `plugin`.
+    ///
+    /// A gateway manifest may also list the objects of one WAF snapshot (its WAF part): then
+    /// exactly one `SETTINGS` and one `BINDINGS`, with any number of the other WAF kinds. Which
+    /// digests they are is said by the `GW_SETTINGS` object, not here.
+    pub fn verify_gateway(&self) -> Result<(), SnapshotError> {
+        self.verify_family(SUPPORTED_GATEWAY_MANIFEST_FORMATS, Family::Gateway)
+    }
+
+    /// [`Manifest::verify_gateway`] for gateway formats, [`Manifest::verify`] otherwise.
+    pub fn verify_any(&self) -> Result<(), SnapshotError> {
+        if SUPPORTED_GATEWAY_MANIFEST_FORMATS.contains(&self.format) {
+            self.verify_gateway()
+        } else {
+            self.verify()
+        }
+    }
+
+    fn verify_family(&self, formats: &[u32], family: Family) -> Result<(), SnapshotError> {
         let computed = self.compute_digest().map_err(|e| SnapshotError::Decode {
             object: "manifest".into(),
             message: e.to_string(),
@@ -133,7 +218,7 @@ impl Manifest {
                 object: "manifest".into(),
             });
         }
-        if !SUPPORTED_MANIFEST_FORMATS.contains(&self.format) {
+        if !formats.contains(&self.format) {
             return Err(invalid(format!("manifest format {}", self.format)));
         }
         if self.objects.len() > MAX_OBJECTS {
@@ -157,14 +242,29 @@ impl Manifest {
                     message: format!("object {} is {} bytes", object.digest, object.size),
                 });
             }
+            if object.kind.is_gateway() && family == Family::Waf {
+                return Err(invalid(format!(
+                    "object {} of kind {:?} in a WAF manifest",
+                    object.digest, object.kind
+                )));
+            }
             if (object.kind == ObjectKind::Extension) != object.plugin.is_some() {
                 return Err(invalid(format!("object {} plugin field", object.digest)));
             }
         }
-        for (digest, kind) in [
-            (self.settings, ObjectKind::Settings),
-            (self.bindings, ObjectKind::Bindings),
-        ] {
+        let (settings, bindings) = match family {
+            Family::Waf => (ObjectKind::Settings, ObjectKind::Bindings),
+            Family::Gateway => (ObjectKind::GwSettings, ObjectKind::GwTopology),
+        };
+        if family == Family::Gateway && self.objects.iter().any(|o| !o.kind.is_gateway()) {
+            for kind in [ObjectKind::Settings, ObjectKind::Bindings] {
+                let n = self.objects.iter().filter(|o| o.kind == kind).count();
+                if n != 1 {
+                    return Err(invalid(format!("{n} {kind:?} objects in the WAF part")));
+                }
+            }
+        }
+        for (digest, kind) in [(self.settings, settings), (self.bindings, bindings)] {
             if self.object(&digest).map(|o| o.kind) != Some(kind) {
                 return Err(invalid(format!("{kind:?} object {digest} not listed")));
             }
@@ -228,6 +328,276 @@ pub(crate) mod tests {
         }
         .seal()
         .unwrap()
+    }
+
+    pub(crate) fn gateway_sample(epoch: u64, sequence: u64) -> Manifest {
+        let settings = Digest::sha256(b"gw-settings");
+        let topology = Digest::sha256(b"gw-topology");
+        let object = |digest, kind| ObjectRef {
+            digest,
+            kind,
+            format: 1,
+            size: 10,
+            plugin: None,
+        };
+        Manifest {
+            format: GATEWAY_MANIFEST_FORMAT,
+            epoch,
+            sequence,
+            created_at: "2026-12-19T10:00:00Z".parse().unwrap(),
+            controller: "0.1.4".into(),
+            settings,
+            bindings: topology,
+            objects: vec![
+                object(settings, ObjectKind::GwSettings),
+                object(topology, ObjectKind::GwTopology),
+                object(Digest::sha256(b"gw-endpoints"), ObjectKind::GwEndpoints),
+                object(Digest::sha256(b"gw-policy"), ObjectKind::GwPolicy),
+                object(Digest::sha256(b"gw-client-ca"), ObjectKind::GwClientCa),
+                object(Digest::sha256(b"gw-tls-cert"), ObjectKind::GwTlsCert),
+                object(Digest::sha256(b"gw-oidc"), ObjectKind::GwOidcCredentials),
+            ],
+            digest: Digest::from_bytes([0; 32]),
+        }
+        .seal()
+        .unwrap()
+    }
+
+    /// Canonical bytes of `sample(7, 1532)`: a change here changes what every WAF pod
+    /// verifies.
+    const GOLDEN_FORMAT_1: &str = concat!(
+        r#"{"bindings":"sha256:1f7378b5c19e6bafe2eaeb0c3404de571bac942248db6119b20dfe74d0581b4c","#,
+        r#""controller":"0.1.0","createdAt":"2026-12-12T10:00:00Z","#,
+        r#""digest":"sha256:a5c5cd63f61f254d0213abfac2dceed7b76c697ce0e14a13ec506bc8f67e6a94","#,
+        r#""epoch":7,"format":1,"objects":["#,
+        r#"{"digest":"sha256:cde0fb0dec1400c54a0f7e7eafa73624c53e4da258bbd34b3380a0defeba95c1","#,
+        r#""format":1,"kind":"SETTINGS","plugin":null,"size":10},"#,
+        r#"{"digest":"sha256:1f7378b5c19e6bafe2eaeb0c3404de571bac942248db6119b20dfe74d0581b4c","#,
+        r#""format":1,"kind":"BINDINGS","plugin":null,"size":10},"#,
+        r#"{"digest":"sha256:823412d1eacb67956220e532959f0104603057c88704863ca38e7cd188fda812","#,
+        r#""format":1,"kind":"POLICY","plugin":null,"size":10}],"#,
+        r#""sequence":1532,"#,
+        r#""settings":"sha256:cde0fb0dec1400c54a0f7e7eafa73624c53e4da258bbd34b3380a0defeba95c1"}"#
+    );
+    const GOLDEN_FORMAT_1_DIGEST: &str =
+        "sha256:a5c5cd63f61f254d0213abfac2dceed7b76c697ce0e14a13ec506bc8f67e6a94";
+
+    #[test]
+    fn golden_format_1_manifest() {
+        let m = sample(7, 1532);
+        let bytes = m.to_canonical_bytes().unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), GOLDEN_FORMAT_1);
+        assert_eq!(m.digest.to_string(), GOLDEN_FORMAT_1_DIGEST);
+        assert_eq!(
+            m.compute_digest().unwrap().to_string(),
+            GOLDEN_FORMAT_1_DIGEST
+        );
+        assert_eq!(Manifest::from_bytes(GOLDEN_FORMAT_1.as_bytes()).unwrap(), m);
+    }
+
+    #[test]
+    fn kind_names_and_classes() {
+        let names: Vec<String> = [
+            ObjectKind::Settings,
+            ObjectKind::Bindings,
+            ObjectKind::Policy,
+            ObjectKind::Ruleset,
+            ObjectKind::ApiModel,
+            ObjectKind::Extension,
+            ObjectKind::GwSettings,
+            ObjectKind::GwTopology,
+            ObjectKind::GwEndpoints,
+            ObjectKind::GwPolicy,
+            ObjectKind::GwClientCa,
+            ObjectKind::GwTlsCert,
+            ObjectKind::GwOidcCredentials,
+        ]
+        .iter()
+        .map(|k| serde_json::to_string(k).unwrap())
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "\"SETTINGS\"",
+                "\"BINDINGS\"",
+                "\"POLICY\"",
+                "\"RULESET\"",
+                "\"API_MODEL\"",
+                "\"EXTENSION\"",
+                "\"GW_SETTINGS\"",
+                "\"GW_TOPOLOGY\"",
+                "\"GW_ENDPOINTS\"",
+                "\"GW_POLICY\"",
+                "\"GW_CLIENT_CA\"",
+                "\"GW_TLS_CERT\"",
+                "\"GW_OIDC_CREDENTIALS\"",
+            ]
+        );
+        let gateway: Vec<ObjectKind> = gateway_sample(1, 1)
+            .objects
+            .iter()
+            .map(|o| o.kind)
+            .collect();
+        assert!(gateway.iter().all(|k| k.is_gateway()));
+        assert_eq!(
+            gateway.iter().filter(|k| k.is_secret()).collect::<Vec<_>>(),
+            [&ObjectKind::GwTlsCert, &ObjectKind::GwOidcCredentials]
+        );
+        for k in sample(1, 1).objects.iter().map(|o| o.kind) {
+            assert!(!k.is_gateway() && !k.is_secret());
+        }
+        assert!(!ObjectKind::Extension.is_gateway());
+    }
+
+    #[test]
+    fn verify_refuses_gateway_format_and_kinds() {
+        let g = gateway_sample(3, 9);
+        assert!(matches!(g.verify(), Err(SnapshotError::Format { .. })));
+        let bytes = g.to_canonical_bytes().unwrap();
+        assert!(matches!(
+            Manifest::from_bytes(&bytes),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        let mut as_one = g.clone();
+        as_one.format = MANIFEST_FORMAT;
+        assert!(matches!(
+            as_one.seal().unwrap().verify(),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        for kind in [
+            ObjectKind::GwSettings,
+            ObjectKind::GwTopology,
+            ObjectKind::GwEndpoints,
+            ObjectKind::GwPolicy,
+            ObjectKind::GwClientCa,
+            ObjectKind::GwTlsCert,
+            ObjectKind::GwOidcCredentials,
+        ] {
+            let mut m = sample(1, 1);
+            m.objects.push(ObjectRef {
+                digest: Digest::sha256(b"smuggled"),
+                kind,
+                format: 1,
+                size: 10,
+                plugin: None,
+            });
+            let m = m.seal().unwrap();
+            assert!(
+                matches!(m.verify(), Err(SnapshotError::Format { .. })),
+                "{kind:?} accepted in a WAF manifest"
+            );
+            assert!(matches!(m.verify_any(), Err(SnapshotError::Format { .. })));
+        }
+    }
+
+    #[test]
+    fn verify_gateway_takes_a_whole_waf_part_and_refuses_format_1() {
+        let g = gateway_sample(3, 9);
+        g.verify_gateway().unwrap();
+        g.verify_any().unwrap();
+        let bytes = g.to_canonical_bytes().unwrap();
+        assert_eq!(Manifest::from_gateway_bytes(&bytes).unwrap(), g);
+        assert!(
+            std::str::from_utf8(&bytes)
+                .unwrap()
+                .contains(r#""kind":"GW_TLS_CERT""#)
+        );
+
+        let waf = sample(1, 1);
+        assert!(matches!(
+            waf.verify_gateway(),
+            Err(SnapshotError::Format { .. })
+        ));
+        assert!(matches!(
+            Manifest::from_gateway_bytes(&waf.to_canonical_bytes().unwrap()),
+            Err(SnapshotError::Format { .. })
+        ));
+        waf.verify_any().unwrap();
+
+        let mut as_two = waf.clone();
+        as_two.format = GATEWAY_MANIFEST_FORMAT;
+        assert!(matches!(
+            as_two.seal().unwrap().verify_gateway(),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        let with = |kinds: &[(ObjectKind, Option<&str>)]| {
+            let mut m = gateway_sample(1, 1);
+            for (i, (kind, plugin)) in kinds.iter().enumerate() {
+                m.objects.push(ObjectRef {
+                    digest: Digest::sha256(format!("waf-{i}").as_bytes()),
+                    kind: *kind,
+                    format: 1,
+                    size: 10,
+                    plugin: plugin.map(str::to_owned),
+                });
+            }
+            m.seal().unwrap()
+        };
+        let (settings, bindings) = ((ObjectKind::Settings, None), (ObjectKind::Bindings, None));
+        let policy = (ObjectKind::Policy, None);
+        let whole = with(&[
+            settings,
+            bindings,
+            policy,
+            (ObjectKind::Ruleset, None),
+            (ObjectKind::ApiModel, None),
+            (ObjectKind::Extension, Some("response-validation")),
+        ]);
+        whole.verify_gateway().unwrap();
+        assert!(whole.verify().is_err(), "still not a WAF manifest");
+        for (why, m) in [
+            ("no settings", with(&[bindings, policy])),
+            ("no bindings", with(&[settings, policy])),
+            ("two bindings", with(&[settings, bindings, bindings])),
+            (
+                "extension without plugin",
+                with(&[settings, bindings, (ObjectKind::Extension, None)]),
+            ),
+            (
+                "policy with plugin",
+                with(&[settings, bindings, (ObjectKind::Policy, Some("x"))]),
+            ),
+        ] {
+            assert!(
+                matches!(m.verify_gateway(), Err(SnapshotError::Format { .. })),
+                "{why}"
+            );
+        }
+
+        let mut plugin = gateway_sample(1, 1);
+        plugin.objects[3].plugin = Some("mqtt".into());
+        assert!(matches!(
+            plugin.seal().unwrap().verify_gateway(),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        let mut swapped = gateway_sample(1, 1);
+        std::mem::swap(&mut swapped.settings, &mut swapped.bindings);
+        assert!(matches!(
+            swapped.seal().unwrap().verify_gateway(),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        let mut unlisted = gateway_sample(1, 1);
+        unlisted.objects.remove(1);
+        assert!(matches!(
+            unlisted.seal().unwrap().verify_gateway(),
+            Err(SnapshotError::Format { .. })
+        ));
+
+        let mut tampered = gateway_sample(1, 1);
+        tampered.sequence += 1;
+        assert!(matches!(
+            tampered.verify_gateway(),
+            Err(SnapshotError::Digest { .. })
+        ));
+        assert!(matches!(
+            tampered.verify_any(),
+            Err(SnapshotError::Digest { .. })
+        ));
     }
 
     #[test]

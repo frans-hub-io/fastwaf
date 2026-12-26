@@ -21,7 +21,9 @@ spec:
         operator: In
         values:
           - controller
+          {{- if .Values.dataplane.enabled }}
           - dataplane
+          {{- end }}
   namespaceSelector:
     matchNames:
       - {{ $ns }}
@@ -31,6 +33,13 @@ spec:
       scheme: http
       interval: {{ $m.serviceMonitor.interval }}
       scrapeTimeout: {{ $m.serviceMonitor.scrapeTimeout }}
+    {{- if .Values.gateway.enabled }}
+    - port: gateway-admin
+      path: /metrics
+      scheme: http
+      interval: {{ $m.serviceMonitor.interval }}
+      scrapeTimeout: {{ $m.serviceMonitor.scrapeTimeout }}
+    {{- end }}
 {{- end }}
 {{- if $m.prometheusRule.enabled }}
 ---
@@ -56,6 +65,7 @@ spec:
           annotations:
             summary: No FastWAF controller holds the leader lease
             description: No controller in {{ $ns }} has been leader for 5 minutes; policy changes are not delivered to the data plane.
+        {{- if .Values.dataplane.enabled }}
         - alert: FastWafDataPlaneDisconnected
           expr: min by (pod) (fastwaf_controller_connected{namespace="{{ $ns }}"}) < 1
           for: {{ $m.prometheusRule.disconnectedFor }}
@@ -79,6 +89,7 @@ spec:
           annotations:
             summary: FastWAF data-plane pods are not in sync
             description: The leader reports data-plane pods out of sync, failing to apply or disconnected for 15 minutes.
+        {{- end }}
         - alert: FastWafInternalPanics
           expr: sum(increase(fastwaf_internal_errors_total{namespace="{{ $ns }}", kind="panic"}[10m])) > 0
           labels:
@@ -86,6 +97,7 @@ spec:
           annotations:
             summary: FastWAF caught panics while handling requests
             description: Requests in {{ $ns }} hit a caught panic and followed the failure mode.
+        {{- if .Values.dataplane.enabled }}
         - alert: FastWafShedding
           expr: sum by (pod) (rate(fastwaf_shed_total{namespace="{{ $ns }}"}[5m])) > 0
           for: {{ $m.prometheusRule.sheddingFor }}
@@ -102,6 +114,7 @@ spec:
           annotations:
             summary: A gateway extension sends traffic to FastWAF fail-open
             description: Found {{ "{{ $value }}" }} {{ "{{ $labels.gateway }}" }} {{ "{{ $labels.filter }}" }} extension(s) not written by FastWAF call the data plane with failOpen while a covered policy is failClosed or no policy covers the traffic; requests pass uninspected when the data plane is unavailable. See the GatewayFailMode condition on the affected policies.
+        {{- end }}
         - alert: FastWafPoliciesInvalid
           expr: max(fastwaf_policies{namespace="{{ $ns }}", state=~"invalid|conflicted|target_not_found|license_required"}) > 0
           for: 15m
@@ -121,10 +134,17 @@ spec:
               {{ "{{ $value }}" }} FastWafPolicy object(s) have stayed Accepted=True without Programmed=True
               for {{ $m.prometheusRule.policyNotProgrammedFor }}, so their rules are not enforced.
               What to do: list them with kubectl get fastwafpolicies -A, read the Programmed condition and its
+              {{- if .Values.dataplane.enabled }}
               reason (Pending, ApplyFailed, NoDataPlane, GatewayUnsupported, GlueConflict, BufferLimitTooSmall,
               ExtensionRefMissing, AmbiguousRoute, DataPlaneMissingPlugin), then follow the Conditions and
               reasons reference. For ApplyFailed or NoDataPlane also check the FastWafDataPlaneDisconnected and
               FastWafSnapshotApplyFailed alerts and the data-plane pod logs.
+              {{- else }}
+              reason (Pending, ApplyFailed, NoDataPlane, GatewayUnsupported), then follow the Conditions and
+              reasons reference. For ApplyFailed or NoDataPlane also check the gateway proxy pods and the
+              controller logs.
+              {{- end }}
+        {{- if .Values.dataplane.enabled }}
         - alert: FastWafDataPlaneMemoryHigh
           expr: >-
             max by (pod) (container_memory_working_set_bytes{namespace="{{ $ns }}", pod=~"{{ include "fastwaf.dataplaneName" . }}-.+", container="dataplane"})
@@ -143,6 +163,7 @@ spec:
               its fail mode meanwhile. What to do: check restarts and the body, JSON and multipart limits of the
               policies (large inspected bodies and many concurrent requests raise memory), raise
               dataplane.resources.limits.memory or add replicas, and see the sizing guide.
+        {{- end }}
 {{- if eq .Values.edition "enterprise" }}
         - alert: FastWafLicenseExpiring
           expr: max(fastwaf_license_expiry_timestamp_seconds{namespace="{{ $ns }}"}) - time() < {{ mul (int $m.prometheusRule.licenseExpiringDays) 86400 }}

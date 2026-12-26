@@ -13,8 +13,8 @@ use fastwaf_glue::{
     glue_name, reference_grants, truncate_name,
 };
 use fastwaf_ir::{
-    BindingTableIr, ForwardSource, GlueBindingIr, Level, PolicyIr, RouteBindingIr, SettingsIr,
-    TestModeIr, UnmappedAction, UnmappedBindingIr,
+    BindingTableIr, ForwardSource, GlueBindingIr, Level, PolicyIr, RouteBindingIr,
+    RuntimeSettingsIr, SettingsIr, TestModeIr, UnmappedAction, UnmappedBindingIr,
 };
 use fastwaf_snapshot::{ObjectKind, ObjectRef};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
@@ -30,9 +30,15 @@ use crate::crd::{
     FailureModeSpec, ModeSpec, ParentReference, PolicySettings, StaticActionSpec, StaticMatchSpec,
     StaticRuleSpec,
 };
+use crate::entitlements::inspection_fields;
 use crate::failopen::{Bound, FailOpenExtension};
+use crate::inspection;
 use crate::merge::{Layer, merge_chain};
 use crate::model::{GATEWAY_GROUP, NsName, RouteKey, World, kind_str};
+
+mod istio;
+
+pub use istio::AMBIGUOUS_NAME_RULE;
 
 /// A reason that keeps `fastwaf.franshub.io/Programmed` False for an ancestor.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -128,6 +134,7 @@ impl UserPolicies {
 }
 
 /// Inputs of [`plan`].
+#[derive(Clone)]
 pub struct PlanInput<'a> {
     /// Watched objects.
     pub world: &'a World,
@@ -198,6 +205,56 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// Recomputes the ancestors of every policy from `analysis`.
+    pub fn set_ancestors(&mut self, world: &World, analysis: &Analysis) {
+        self.ancestors = world
+            .policies
+            .iter()
+            .map(|p| (p.key.clone(), ancestors_of(analysis, &p.key)))
+            .collect();
+    }
+
+    /// Takes over what `own`, the plan of the Gateway `gateway` alone ([`plan_gateway`]), says
+    /// about its policies.
+    pub fn absorb(&mut self, gateway: &NsName, own: Plan) {
+        fn here(anc: &ParentReference, g: &NsName) -> bool {
+            anc.kind.as_deref() == Some("Gateway")
+                && anc.namespace.as_deref() == Some(g.0.as_str())
+                && anc.name == g.1
+        }
+        fn take<T>(
+            to: &mut BTreeMap<PolicyKey, BTreeMap<ParentReference, T>>,
+            from: BTreeMap<PolicyKey, BTreeMap<ParentReference, T>>,
+            g: &NsName,
+        ) {
+            for (p, by_ancestor) in from {
+                let own: Vec<_> = by_ancestor
+                    .into_iter()
+                    .filter(|(a, _)| here(a, g))
+                    .collect();
+                if !own.is_empty() {
+                    to.entry(p).or_default().extend(own);
+                }
+            }
+        }
+        fn add(to: &mut BTreeMap<PolicyKey, Vec<String>>, from: BTreeMap<PolicyKey, Vec<String>>) {
+            for (p, messages) in from {
+                let list = to.entry(p).or_default();
+                for m in messages {
+                    if !list.contains(&m) {
+                        list.push(m);
+                    }
+                }
+            }
+        }
+        take(&mut self.contributions, own.contributions, gateway);
+        take(&mut self.issues, own.issues, gateway);
+        take(&mut self.merge_fallbacks, own.merge_fallbacks, gateway);
+        add(&mut self.merge_errors, own.merge_errors);
+        add(&mut self.warnings, own.warnings);
+        self.effective.extend(own.effective);
+    }
+
     /// A plan with nothing in it.
     pub fn empty() -> Self {
         let placeholder = Digest::sha256(b"");
@@ -244,17 +301,24 @@ pub struct SnapshotContents {
 impl Plan {
     /// Takes from `all` (the resolver's objects of this pass) what the snapshot of this plan
     /// needs: every bound `POLICY`, the baseline, the rule sets, API models and extensions
-    /// they reference, plus the `SETTINGS` and `BINDINGS` objects.
+    /// they reference, plus the `SETTINGS` and `BINDINGS` objects. `runtime` holds the
+    /// data-plane settings of the installation object.
+    ///
+    /// The contents follow the plan's bindings, so a plan made from a [`World`] with a subset
+    /// of the Gateways and routes yields the objects of that subset (with the Gateway-level
+    /// policies that apply to it).
     pub fn snapshot_contents(
         &self,
-        all: &mut Objects,
+        all: &Objects,
         unmapped: UnmappedAction,
+        runtime: Option<RuntimeSettingsIr>,
     ) -> anyhow::Result<SnapshotContents> {
         let settings = SettingsIr {
             unmapped_action: unmapped,
             baseline_policy: self.baseline,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime,
         };
         let settings_bytes = fastwaf_ir::to_canonical_vec(&settings)?;
         let settings_digest = Digest::sha256(&settings_bytes);
@@ -279,7 +343,7 @@ impl Plan {
         let mut objects: HashMap<Digest, Arc<[u8]>> = HashMap::new();
         let mut list: Vec<ObjectRef> = Vec::new();
         for d in wanted.iter().chain(refs.iter()) {
-            if let Some((kind, bytes)) = all.remove(d) {
+            if let Some((kind, bytes)) = all.get(d).cloned() {
                 let plugin = if kind == ObjectKind::Extension {
                     plugins.get(d).cloned()
                 } else {
@@ -351,6 +415,8 @@ struct GatewayContribution {
     blame: PolicyKey,
     /// The most specific route-level contributor that sets `bodyLimits.maxBodyBytes`.
     tenant_body: Option<PolicyKey>,
+    /// The most specific route-level contributor that sets `responseInspection`.
+    tenant_response: Option<PolicyKey>,
     /// Gateway-facing settings.
     settings: GlueSettings,
 }
@@ -358,16 +424,46 @@ struct GatewayContribution {
 /// True when the serving generation of `key` sets `bodyLimits.maxBodyBytes` in `defaults` or
 /// `overrides`.
 fn sets_max_body(resolutions: &BTreeMap<PolicyKey, PolicyResolution>, key: &PolicyKey) -> bool {
-    let Some(rp) = resolutions.get(key).and_then(|r| r.serving.as_ref()) else {
-        return false;
+    any_layer(resolutions, key, |s| {
+        s.body_limits
+            .as_ref()
+            .is_some_and(|b| b.max_body_bytes.is_some())
+    })
+}
+
+/// The most specific route-level policies of `eff` that set `bodyLimits.maxBodyBytes` and
+/// `responseInspection`.
+fn tenant_buffers(
+    resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+    eff: &Effective,
+) -> (Option<PolicyKey>, Option<PolicyKey>) {
+    let tenant = |sets: &dyn Fn(&PolicyKey) -> bool| {
+        eff.chain
+            .iter()
+            .rev()
+            .find(|(l, k)| !is_owner_level(*l) && sets(k))
+            .map(|(_, k)| k.clone())
     };
-    [&rp.spec.defaults, &rp.spec.overrides]
-        .into_iter()
-        .flatten()
-        .any(|s| {
-            s.body_limits
-                .as_ref()
-                .is_some_and(|b| b.max_body_bytes.is_some())
+    (
+        tenant(&|k| sets_max_body(resolutions, k)),
+        tenant(&|k| any_layer(resolutions, k, |s| s.response_inspection.is_some())),
+    )
+}
+
+/// True when `is` holds for the `defaults` or `overrides` of the serving generation of `key`.
+fn any_layer(
+    resolutions: &BTreeMap<PolicyKey, PolicyResolution>,
+    key: &PolicyKey,
+    is: impl Fn(&PolicySettings) -> bool,
+) -> bool {
+    resolutions
+        .get(key)
+        .and_then(|r| r.serving.as_ref())
+        .is_some_and(|rp| {
+            [&rp.spec.defaults, &rp.spec.overrides]
+                .into_iter()
+                .flatten()
+                .any(is)
         })
 }
 
@@ -380,14 +476,30 @@ struct Planner<'a, 'r> {
     /// Serving chains of the effective policies computed for anchors whose chain ends with a
     /// policy, per (policy, gateway kind) and overall: what that policy's glue serves.
     served: BTreeMap<(PolicyKey, Option<GatewayKind>), Chains>,
-    /// The refusal policy of this pass, once built ([`refusal_settings`]).
-    refused: Option<Effective>,
+    /// The refusal policies of this pass, by rule name and `monitor`.
+    refused: BTreeMap<(&'static str, bool), Effective>,
     /// Glue settings of effective policies per Gateway: the most specific contributor (blamed
     /// for the settings), the most specific route-level contributor that sets
     /// `bodyLimits.maxBodyBytes` (if any), and the settings.
     per_gateway: BTreeMap<NsName, Vec<GatewayContribution>>,
     failed: BTreeSet<Vec<(Level, PolicyKey)>>,
     kinds: HashMap<NsName, Result<Arc<dyn GlueGenerator>, Issue>>,
+}
+
+impl<'a, 'r> Planner<'a, 'r> {
+    fn new(input: &'a PlanInput<'a>, resolver: &'r mut Resolver) -> Self {
+        Planner {
+            input,
+            resolver,
+            plan: Plan::empty(),
+            settings: BTreeMap::new(),
+            served: BTreeMap::new(),
+            refused: BTreeMap::new(),
+            per_gateway: BTreeMap::new(),
+            failed: BTreeSet::new(),
+            kinds: HashMap::new(),
+        }
+    }
 }
 
 impl Planner<'_, '_> {
@@ -582,6 +694,32 @@ impl Planner<'_, '_> {
         }
     }
 
+    /// Reports the fields of `p` that an effective policy uses and the gateway cannot serve.
+    fn note_unsupported(
+        &mut self,
+        p: &PolicyKey,
+        kind: GatewayKind,
+        anc: &ParentReference,
+        eff: &Effective,
+    ) {
+        for (field, why) in inspection::unsupported(&eff.plugins, kind) {
+            let own = any_layer(self.input.resolutions, p, |s| {
+                inspection_fields(s).contains(&field)
+            });
+            if own {
+                self.issue(
+                    p,
+                    anc.clone(),
+                    "FieldUnsupported",
+                    format!(
+                        "{field} has no effect on Gateways of {}: {why}; the other settings apply",
+                        kind.as_str()
+                    ),
+                );
+            }
+        }
+    }
+
     /// Records an effective policy computed at `anchor` for every policy of its chain.
     fn contribute(&mut self, anchor: &Anchor, chain: &[(Level, PolicyKey)], eff: &Effective) {
         let kind = anchor.gateway.as_ref().and_then(|g| self.kind_of(g));
@@ -589,7 +727,7 @@ impl Planner<'_, '_> {
             if !eff.chain.iter().any(|(_, k)| k == p) {
                 continue;
             }
-            let anc = match (&anchor.gateway, level) {
+            let anc: ParentReference = match (&anchor.gateway, level) {
                 (Some(g), Level::Listener) => gateway_ref(g, anchor.listener.as_deref()),
                 (Some(g), _) => gateway_ref(g, None),
                 (None, _) => match &anchor.route {
@@ -601,10 +739,11 @@ impl Planner<'_, '_> {
                 .contributions
                 .entry(p.clone())
                 .or_default()
-                .entry(anc)
+                .entry(anc.clone())
                 .or_default()
                 .insert(eff.digest);
             if let Some(k) = kind {
+                self.note_unsupported(p, k, &anc, eff);
                 self.settings
                     .entry((p.clone(), k))
                     .or_default()
@@ -622,21 +761,14 @@ impl Planner<'_, '_> {
         if let Some(g) = &anchor.gateway
             && let Some((_, p)) = eff.chain.last()
         {
-            let tenant_body = eff
-                .chain
-                .iter()
-                .rev()
-                .find(|(l, k)| {
-                    matches!(l, Level::Route | Level::RouteRule)
-                        && sets_max_body(self.input.resolutions, k)
-                })
-                .map(|(_, k)| k.clone());
+            let (tenant_body, tenant_response) = tenant_buffers(self.input.resolutions, eff);
             self.per_gateway
                 .entry(g.clone())
                 .or_default()
                 .push(GatewayContribution {
                     blame: p.clone(),
                     tenant_body,
+                    tenant_response,
                     settings: eff.glue.clone(),
                 });
         }
@@ -658,7 +790,7 @@ impl Planner<'_, '_> {
     /// every chain, then the route-level policies, so the `overrides` of every parent's owner
     /// apply (contract §6.4). A merge failure drops route-level layers only. When the owners'
     /// `overrides` contradict each other (or their merge fails), no policy keeps all of them:
-    /// the traffic gets the refusal policy ([`refusal_settings`]). `subject` names the traffic
+    /// the traffic gets the refusal policy ([`Refusal`]). `subject` names the traffic
     /// in status messages and the namespace that owns it (the route's, or the glue policy's);
     /// `None` reports nothing. A refusal is `AmbiguousRoute` on the route-level policies, or
     /// without them on the Gateway and listener policies of that namespace; the other owners
@@ -703,7 +835,7 @@ impl Planner<'_, '_> {
         let bound = if unkept.is_empty() {
             combined?
         } else {
-            self.refusal().await?
+            self.refusal(CONFLICTING_OVERRIDES).await?
         };
         if let Some((subject, home)) = subject {
             let report_on: Vec<PolicyKey> = if tenants.is_empty() {
@@ -778,12 +910,7 @@ impl Planner<'_, '_> {
         let Some((_, blame)) = eff.chain.last() else {
             return;
         };
-        let tenant_body = eff
-            .chain
-            .iter()
-            .rev()
-            .find(|(l, k)| !is_owner_level(*l) && sets_max_body(self.input.resolutions, k))
-            .map(|(_, k)| k.clone());
+        let (tenant_body, tenant_response) = tenant_buffers(self.input.resolutions, eff);
         for g in gateways {
             self.per_gateway
                 .entry(g.clone())
@@ -791,46 +918,131 @@ impl Planner<'_, '_> {
                 .push(GatewayContribution {
                     blame: blame.clone(),
                     tenant_body: tenant_body.clone(),
+                    tenant_response: tenant_response.clone(),
                     settings: eff.glue.clone(),
                 });
         }
     }
 
-    /// The policy of traffic the controller refuses to serve ([`refusal_settings`]).
-    async fn refusal(&mut self) -> Option<Effective> {
-        if let Some(e) = &self.refused {
+    /// The largest request or response body the Gateway has to buffer for `contributions`. Route-level policies
+    /// raise it only up to the Gateway owner's ceiling, and learn about it.
+    fn gateway_buffer(&mut self, g: &NsName, contributions: &[GatewayContribution]) -> Option<u64> {
+        let (ceiling, ceiling_source) = match gateway_body_ceiling(self.input, g) {
+            Some(c) => (
+                c,
+                "overrides.bodyLimits.maxBodyBytes of the Gateway's policy",
+            ),
+            None => (
+                self.input.max_tenant_body_bytes,
+                "the controller's maxTenantBodyBytes",
+            ),
+        };
+        let mut buffered: Vec<u64> = Vec::with_capacity(contributions.len());
+        for c in contributions {
+            let s = &c.settings;
+            if let Some(tenant) = &c.tenant_body
+                && s.max_body_bytes > ceiling
+            {
+                self.issue(
+                    tenant,
+                    gateway_ref(g, None),
+                    "BufferLimitTooSmall",
+                    format!(
+                        "maxBodyBytes {} is above the ceiling {} for route-level policies on Gateway {}/{} ({}); the Gateway buffer is not raised above it for this policy, so larger bodies may be rejected by the gateway",
+                        s.max_body_bytes, ceiling, g.0, g.1, ceiling_source
+                    ),
+                );
+                buffered.push(ceiling);
+            } else {
+                buffered.push(s.max_body_bytes);
+            }
+            if let Some(tenant) = &c.tenant_response
+                && s.max_response_body_bytes > ceiling
+            {
+                self.issue(
+                    tenant,
+                    gateway_ref(g, None),
+                    "BufferLimitTooSmall",
+                    format!(
+                        "responseInspection.maxBodyBytes {} is above the ceiling {} for route-level policies on Gateway {}/{} ({}); the Gateway buffer is not raised above it for this policy",
+                        s.max_response_body_bytes, ceiling, g.0, g.1, ceiling_source
+                    ),
+                );
+                buffered.push(ceiling);
+            } else {
+                buffered.push(s.max_response_body_bytes);
+            }
+        }
+        buffered.into_iter().max()
+    }
+
+    /// Whether the policy object `d` blocks requests.
+    fn enforces(&self, d: &Digest) -> bool {
+        self.resolver
+            .objects()
+            .get(d)
+            .and_then(|(_, bytes)| serde_json::from_slice::<fastwaf_ir::PolicyIr>(bytes).ok())
+            .is_none_or(|ir| !ir.shadow && ir.mode != fastwaf_core::Mode::Monitor)
+    }
+
+    /// The policy of traffic the controller refuses to serve ([`Refusal::settings`]).
+    async fn refusal(&mut self, why: Refusal) -> Option<Effective> {
+        let key = (why.rule, why.monitor);
+        if let Some(e) = self.refused.get(&key) {
             return Some(e.clone());
         }
-        let settings = refusal_settings();
         let (eff, _, _) = self
             .resolver
-            .effective_with(&[], Some(&settings), self.input.env, self.input.now)
+            .effective_with(&[], Some(&why.settings()), self.input.env, self.input.now)
             .await
             .ok()?;
-        self.refused = Some(eff.clone());
+        self.refused.insert(key, eff.clone());
         Some(eff)
     }
 }
 
-/// Name of the static rule of the refusal policy.
+/// Name of the static rule of the refusal policy for conflicting overrides.
 pub const REFUSAL_RULE: &str = "fastwaf-conflicting-overrides";
 
-/// Settings of the refusal policy: strict, fail-closed, and one static `deny` rule that
-/// matches every request. It serves traffic for which the `overrides` of several Gateway and
-/// listener owners cannot all hold.
-fn refusal_settings() -> PolicySettings {
-    PolicySettings {
-        mode: Some(ModeSpec::Strict),
-        shadow: Some(false),
-        failure_mode: Some(FailureModeSpec::FailClosed),
-        static_rules: Some(vec![StaticRuleSpec {
-            name: REFUSAL_RULE.into(),
-            action: StaticActionSpec::Deny,
-            comment: "the route's parents have policies with conflicting overrides".into(),
-            tags: None,
-            r#match: StaticMatchSpec::default(),
-        }]),
-        ..PolicySettings::default()
+/// Why traffic is refused: no single policy is right for it.
+#[derive(Clone, Copy)]
+struct Refusal {
+    /// Name of the static rule.
+    rule: &'static str,
+    /// Its comment.
+    comment: &'static str,
+    /// Only log: none of the policies in question blocks.
+    monitor: bool,
+}
+
+/// The `overrides` of several Gateway and listener owners cannot all hold.
+const CONFLICTING_OVERRIDES: Refusal = Refusal {
+    rule: REFUSAL_RULE,
+    comment: "the route's parents have policies with conflicting overrides",
+    monitor: false,
+};
+
+impl Refusal {
+    /// Settings of the refusal policy: strict, fail-closed, and one static `deny` rule that
+    /// matches every request.
+    fn settings(&self) -> PolicySettings {
+        PolicySettings {
+            mode: Some(if self.monitor {
+                ModeSpec::Monitor
+            } else {
+                ModeSpec::Strict
+            }),
+            shadow: Some(false),
+            failure_mode: Some(FailureModeSpec::FailClosed),
+            static_rules: Some(vec![StaticRuleSpec {
+                name: self.rule.into(),
+                action: StaticActionSpec::Deny,
+                comment: self.comment.into(),
+                tags: None,
+                r#match: StaticMatchSpec::default(),
+            }]),
+            ..PolicySettings::default()
+        }
     }
 }
 
@@ -1004,30 +1216,11 @@ fn strip_stale_filters(rules: &mut [Value], keep: &BTreeSet<String>) -> bool {
     changed
 }
 
-/// Computes the desired state.
-pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
-    let mut pl = Planner {
-        input,
-        resolver,
-        plan: Plan::empty(),
-        settings: BTreeMap::new(),
-        served: BTreeMap::new(),
-        refused: None,
-        per_gateway: BTreeMap::new(),
-        failed: BTreeSet::new(),
-        kinds: HashMap::new(),
-    };
+/// Computes the effective policy at every place a policy is attached to, and the bindings of the
+/// routes of the covered Gateways.
+async fn bind_routes(pl: &mut Planner<'_, '_>) -> Vec<RouteBindingIr> {
+    let input = pl.input;
     let a = input.analysis;
-    for p in &input.world.policies {
-        pl.plan
-            .ancestors
-            .insert(p.key.clone(), ancestors_of(a, &p.key));
-    }
-    for g in &a.covered {
-        let k = pl.kind_of(g);
-        pl.plan.gateways.insert(g.clone(), k);
-    }
-
     let winners: Vec<(AttachKey, PolicyKey)> = a
         .winners
         .iter()
@@ -1083,7 +1276,19 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         .map(|(r, _)| r.clone())
         .collect();
     for r in &routes {
-        let parents = a.parents(r);
+        // Istio routes are bound per listener ([`istio`]). The entry of a route that only has
+        // Istio parents tells tools what the first one applies, no gateway looks it up.
+        let all = a.parents(r);
+        let mut parents: Vec<_> = Vec::new();
+        for parent in &all {
+            if pl.kind_of(&parent.0) != Some(GatewayKind::Istio) {
+                parents.push(parent.clone());
+            }
+        }
+        let looked_up = !parents.is_empty();
+        if !looked_up {
+            parents = all.into_iter().take(1).collect();
+        }
         let mut chains: Chains = BTreeSet::new();
         for (g, l) in &parents {
             let anchor = Anchor {
@@ -1097,20 +1302,22 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             }
         }
         let subject = r.display();
-        let Some(route_eff) = pl.bind(&chains, Some((&subject, &r.namespace))).await else {
-            continue;
-        };
-        if chains.len() > 1 {
-            let gateways: BTreeSet<NsName> = parents.iter().map(|(g, _)| g.clone()).collect();
-            pl.per_route_gateways(&gateways, &route_eff);
+        let route_eff = pl
+            .bind(&chains, looked_up.then_some((&*subject, &*r.namespace)))
+            .await;
+        if let Some(eff) = &route_eff {
+            if chains.len() > 1 {
+                let gateways: BTreeSet<NsName> = parents.iter().map(|(g, _)| g.clone()).collect();
+                pl.per_route_gateways(&gateways, eff);
+            }
+            route_bindings.push(RouteBindingIr {
+                kind: r.kind,
+                namespace: r.namespace.clone(),
+                name: r.name.clone(),
+                rule: None,
+                policy: eff.digest,
+            });
         }
-        route_bindings.push(RouteBindingIr {
-            kind: r.kind,
-            namespace: r.namespace.clone(),
-            name: r.name.clone(),
-            rule: None,
-            policy: route_eff.digest,
-        });
         let rule_count = input.world.routes.get(r).map_or(0, |x| x.rule_names.len());
         for i in 0..rule_count {
             let Ok(i) = u32::try_from(i) else {
@@ -1132,13 +1339,14 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                 }
             }
             let subject = format!("{}/rule/{i}", r.display());
-            if let Some(eff) = pl.bind(&rule_chains, Some((&subject, &r.namespace))).await {
+            let subject = looked_up.then_some((&*subject, &*r.namespace));
+            if let Some(eff) = pl.bind(&rule_chains, subject).await {
                 if rule_chains.len() > 1 {
                     let gateways: BTreeSet<NsName> =
                         parents.iter().map(|(g, _)| g.clone()).collect();
                     pl.per_route_gateways(&gateways, &eff);
                 }
-                if eff.digest != route_eff.digest {
+                if route_eff.as_ref().is_none_or(|e| e.digest != eff.digest) {
                     route_bindings.push(RouteBindingIr {
                         kind: r.kind,
                         namespace: r.namespace.clone(),
@@ -1150,6 +1358,41 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             }
         }
     }
+    route_bindings
+}
+
+/// The plan of one Gateway served by FastWAF's own proxy. `input.analysis` comes from
+/// [`Analysis::for_gateway`]. There is no glue: the proxy asks for a route's policy by its
+/// binding.
+pub async fn plan_gateway(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
+    let mut pl = Planner::new(input, resolver);
+    for p in &input.world.policies {
+        pl.plan
+            .ancestors
+            .insert(p.key.clone(), ancestors_of(input.analysis, &p.key));
+    }
+    pl.resolver.for_gateway_proxies(true);
+    let routes = bind_routes(&mut pl).await;
+    pl.resolver.for_gateway_proxies(false);
+    finish(pl, routes, Vec::new())
+}
+
+/// Computes the desired state.
+pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
+    resolver.for_gateway_proxies(false);
+    let mut pl = Planner::new(input, resolver);
+    let a = input.analysis;
+    for p in &input.world.policies {
+        pl.plan
+            .ancestors
+            .insert(p.key.clone(), ancestors_of(a, &p.key));
+    }
+    for g in &a.covered {
+        let k = pl.kind_of(g);
+        pl.plan.gateways.insert(g.clone(), k);
+    }
+
+    let route_bindings = bind_routes(&mut pl).await;
 
     let mut glue_bindings: Vec<GlueBindingIr> = Vec::new();
     let mut grants: Vec<GrantFrom> = Vec::new();
@@ -1265,27 +1508,6 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         for (kind, targets) in groups {
             let generator = &generators[&kind];
             if kind == GatewayKind::Istio {
-                for t in targets.iter().filter(|t| t.kind != TargetKind::Gateway) {
-                    for att in a
-                        .attachments
-                        .get(&RouteKey {
-                            kind: t.kind.route_kind().unwrap_or(RouteKind::HttpRoute),
-                            namespace: p.namespace.clone(),
-                            name: t.name.clone(),
-                        })
-                        .into_iter()
-                        .flatten()
-                    {
-                        if pl.kind_of(&att.gateway) == Some(GatewayKind::Istio) {
-                            pl.issue(
-                                p,
-                                gateway_ref(&att.gateway, None),
-                                "GatewayUnsupported",
-                                format!("{}: route-level policies on Istio wait for route-name confirmation (§12 I1)", t.display()),
-                            );
-                        }
-                    }
-                }
                 continue;
             }
             let served = pl
@@ -1353,16 +1575,21 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                                 GatewayKind::Traefik => {
                                     ("Middleware", Some(ForwardSource::XForwardedHeaders))
                                 }
-                                GatewayKind::Istio => ("EnvoyFilter", None),
                                 _ => ("Glue", None),
                             };
+                            let grpc_only = targets
+                                .iter()
+                                .all(|t| t.kind.route_kind() == Some(RouteKind::GrpcRoute));
                             glue_bindings.push(GlueBindingIr {
-                                namespace: namespace.clone(),
-                                name: name.clone(),
-                                gateway_kind: kind,
-                                glue_kind: glue_kind.to_owned(),
                                 forward_source,
-                                policy: policy_digest,
+                                route_kind: grpc_only.then_some(RouteKind::GrpcRoute),
+                                ..GlueBindingIr::new(
+                                    namespace,
+                                    name,
+                                    kind,
+                                    glue_kind,
+                                    policy_digest,
+                                )
                             });
                         }
                     }
@@ -1443,12 +1670,14 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
             .unwrap_or_default();
         if let Some(d) = pl.bind(&served, None).await.map(|b| b.digest) {
             glue_bindings.push(GlueBindingIr {
-                namespace: p.namespace.clone(),
-                name: glue_name(&p.name),
-                gateway_kind: GatewayKind::ExternalAuth,
-                glue_kind: "ExternalAuth".to_owned(),
                 forward_source: Some(ForwardSource::PathSuffix),
-                policy: d,
+                ..GlueBindingIr::new(
+                    &p.namespace,
+                    glue_name(&p.name),
+                    GatewayKind::ExternalAuth,
+                    "ExternalAuth",
+                    d,
+                )
             });
         }
     }
@@ -1463,113 +1692,23 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
         kinds_in_use.insert(kind);
         let contributions = pl.per_gateway.get(g).cloned().unwrap_or_default();
         if kind == GatewayKind::Istio {
-            let gw = world.gateways.get(g).cloned();
-            let has_listener_policies = a
-                .winners
-                .keys()
-                .any(|k| matches!(k, AttachKey::Listener(x, _) if x == g));
-            let mut entries: Vec<(GatewayFilterEntry, Digest)> = Vec::new();
-            if has_listener_policies {
-                let mut ports = BTreeSet::new();
-                let mut listeners = gw.as_ref().map(|x| x.listeners.clone()).unwrap_or_default();
-                listeners.sort_by(|x, y| x.name.cmp(&y.name));
-                for l in listeners {
-                    let anchor = Anchor {
-                        gateway: Some(g.clone()),
-                        listener: Some(l.name.clone()),
-                        ..Anchor::default()
-                    };
-                    let Some(eff) = pl.at(anchor).await else {
-                        continue;
-                    };
-                    if !ports.insert(l.port) {
-                        if let Some((_, p)) = eff.chain.last() {
-                            pl.warn(p, format!("Istio listener {} shares port {} with another listener; the first listener's policy applies", l.name, l.port));
-                        }
-                        continue;
-                    }
-                    entries.push((
-                        GatewayFilterEntry {
-                            port: Some(l.port),
-                            binding: truncate_name(&format!("fastwaf-{}-{}", g.1, l.name)),
-                            settings: eff.glue.clone(),
-                        },
-                        eff.digest,
-                    ));
-                }
-            } else if let Some(eff) = pl
-                .at(Anchor {
-                    gateway: Some(g.clone()),
-                    ..Anchor::default()
-                })
-                .await
-            {
-                entries.push((
-                    GatewayFilterEntry {
-                        port: None,
-                        binding: fastwaf_glue::istio::gateway_filter_name(&g.1),
-                        settings: eff.glue.clone(),
-                    },
-                    eff.digest,
-                ));
-            }
-            let owner = gw
-                .as_ref()
-                .filter(|x| !x.uid.is_empty())
-                .map(|x| OwnerReference {
-                    api_version: format!("{GATEWAY_GROUP}/v1"),
-                    kind: "Gateway".into(),
-                    name: x.name.clone(),
-                    uid: x.uid.clone(),
-                    controller: None,
-                    block_owner_deletion: None,
-                });
+            let entries = istio::filters(&mut pl, g).await;
+            let gw = world.gateways.get(g);
+            let owner = gw.filter(|x| !x.uid.is_empty()).map(|x| OwnerReference {
+                api_version: format!("{GATEWAY_GROUP}/v1"),
+                kind: "Gateway".into(),
+                name: x.name.clone(),
+                uid: x.uid.clone(),
+                controller: None,
+                block_owner_deletion: None,
+            });
             let only: Vec<GatewayFilterEntry> = entries.iter().map(|(e, _)| e.clone()).collect();
             let out = gateway_envoy_filter(&g.0, &g.1, &only, &input.data_plane, owner);
-            for (e, d) in &entries {
-                glue_bindings.push(GlueBindingIr {
-                    namespace: g.0.clone(),
-                    name: e.binding.clone(),
-                    gateway_kind: GatewayKind::Istio,
-                    glue_kind: "EnvoyFilter".to_owned(),
-                    forward_source: None,
-                    policy: *d,
-                });
-            }
+            glue_bindings.extend(entries.into_iter().map(|(_, b)| b));
             pl.plan.glue_objects.extend(out.objects);
             continue;
         }
-        let (ceiling, ceiling_source) = match gateway_body_ceiling(input, g) {
-            Some(c) => (
-                c,
-                "overrides.bodyLimits.maxBodyBytes of the Gateway's policy",
-            ),
-            None => (
-                input.max_tenant_body_bytes,
-                "the controller's maxTenantBodyBytes",
-            ),
-        };
-        let mut buffered: Vec<u64> = Vec::with_capacity(contributions.len());
-        for c in &contributions {
-            let s = &c.settings;
-            if let Some(tenant) = &c.tenant_body
-                && s.max_body_bytes > ceiling
-            {
-                pl.issue(
-                    tenant,
-                    gateway_ref(g, None),
-                    "BufferLimitTooSmall",
-                    format!(
-                        "maxBodyBytes {} is above the ceiling {} for route-level policies on Gateway {}/{} ({}); the Gateway buffer is not raised above it for this policy, so larger bodies may be rejected by the gateway",
-                        s.max_body_bytes, ceiling, g.0, g.1, ceiling_source
-                    ),
-                );
-                buffered.push(ceiling);
-            } else {
-                buffered.push(s.max_body_bytes);
-            }
-        }
-        let max_body = buffered.into_iter().max().unwrap_or(1024 * 1024);
+        let max_body = pl.gateway_buffer(g, &contributions).unwrap_or(1024 * 1024);
         let user_listener = input.user.listener.get(g).cloned();
         let gin = GatewayGlueInput {
             namespace: g.0.clone(),
@@ -1588,14 +1727,14 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
                     let limit = user_listener.as_ref().and_then(|u| u.buffer_limit_bytes);
                     for c in &contributions {
                         let s = &c.settings;
-                        if limit.is_none_or(|l| s.max_body_bytes > l) {
+                        if limit.is_none_or(|l| s.max_buffered_bytes() > l) {
                             pl.issue(
                                 &c.blame,
                                 gateway_ref(g, None),
                                 "BufferLimitTooSmall",
                                 format!(
                                     "the user-owned listener policy on Gateway {}/{} buffers less than maxBodyBytes {}",
-                                    g.0, g.1, s.max_body_bytes
+                                    g.0, g.1, s.max_buffered_bytes()
                                 ),
                             );
                         }
@@ -1723,6 +1862,15 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
 
     fail_open_extensions(&mut pl).await;
 
+    finish(pl, route_bindings, glue_bindings)
+}
+
+fn finish(
+    mut pl: Planner<'_, '_>,
+    mut route_bindings: Vec<RouteBindingIr>,
+    mut glue_bindings: Vec<GlueBindingIr>,
+) -> Plan {
+    let input = pl.input;
     let baseline = pl.resolver.baseline(input.now);
     pl.plan.baseline = baseline;
     route_bindings.sort_by(|x, y| {
@@ -1741,7 +1889,11 @@ pub async fn plan(input: &PlanInput<'_>, resolver: &mut Resolver) -> Plan {
     let bound: BTreeSet<Digest> = route_bindings
         .iter()
         .map(|b| b.policy)
-        .chain(glue_bindings.iter().map(|b| b.policy))
+        .chain(
+            glue_bindings
+                .iter()
+                .flat_map(|b| b.policy_digests().copied()),
+        )
         .collect();
     for set in pl
         .plan
@@ -1861,11 +2013,14 @@ mod tests {
     const ISTIO: &str = "istio.io/gateway-controller";
     const TRAEFIK: &str = "traefik.io/gateway-controller";
 
+    mod istio;
+
     fn env() -> FetchEnv {
         FetchEnv {
             client: None,
             grants: Arc::default(),
-            config_maps: Arc::default(),
+            api_specs: Arc::default(),
+            rule_sets: Arc::default(),
         }
     }
 
@@ -1910,7 +2065,17 @@ mod tests {
         max_tenant_body_bytes: u64,
         user: &UserPolicies,
     ) -> (Plan, crate::build::Objects) {
-        let a = analyze(w);
+        plan_with(w, &analyze(w), traefik, max_tenant_body_bytes, user, false).await
+    }
+
+    async fn plan_with(
+        w: &World,
+        a: &Analysis,
+        traefik: RouteAttachment,
+        max_tenant_body_bytes: u64,
+        user: &UserPolicies,
+        own: bool,
+    ) -> (Plan, crate::build::Objects) {
         let rules = BuiltinRules::from_rule_set(RuleSet {
             name: "crs".into(),
             version: "0".into(),
@@ -1949,7 +2114,7 @@ mod tests {
         let e = env();
         let input = PlanInput {
             world: w,
-            analysis: &a,
+            analysis: a,
             resolutions: &resolutions,
             glue: &glue,
             enabled: &enabled,
@@ -1961,7 +2126,11 @@ mod tests {
             now: crate::now(),
             max_tenant_body_bytes,
         };
-        let plan = plan(&input, &mut r).await;
+        let plan = if own {
+            plan_gateway(&input, &mut r).await
+        } else {
+            plan(&input, &mut r).await
+        };
         (plan, r.take_objects())
     }
 
@@ -2015,6 +2184,86 @@ mod tests {
             .flatten()
             .find(|i| i.reason == "BufferLimitTooSmall")
             .map(|i| i.message.clone())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_own_gateway_is_planned_from_what_its_controller_publishes() {
+        const OWN: &str = crate::GATEWAY_CONTROLLER_NAME;
+        let mut w = world_with(OWN);
+        add_route(&mut w, "shop", "orders", &[None, Some("pay")], false, OWN);
+        add_route(&mut w, "shop", "other", &[None], false, OWN);
+        w.policies = vec![
+            policy(
+                "infra",
+                "edge",
+                1,
+                vec![target("Gateway", "public", Some("https"))],
+                body("3Mi"),
+            ),
+            policy(
+                "shop",
+                "pay",
+                2,
+                vec![target("HTTPRoute", "orders", Some("pay"))],
+                body("2Mi"),
+            ),
+        ];
+        let gw: NsName = ("infra".into(), "public".into());
+        assert_eq!(w.own_gateways(), BTreeSet::from([gw.clone()]));
+        let full = analyze(&w);
+        let none = UserPolicies::default();
+        let limit = crate::config::DEFAULT_MAX_TENANT_BODY_BYTES;
+        let route = w.routes.keys().find(|r| r.name == "orders").unwrap();
+
+        let others = full.without(&w.own_gateways());
+        let (mut plan, _) =
+            plan_with(&w, &others, RouteAttachment::Manual, limit, &none, false).await;
+        assert!(plan.bindings.routes.is_empty());
+        assert!(plan.issues.is_empty(), "{:?}", plan.issues);
+
+        let https = full.for_gateway(&gw, [(route.clone(), vec!["https".into()])]);
+        let (own, objects) =
+            plan_with(&w, &https, RouteAttachment::Manual, limit, &none, true).await;
+        let sizes: Vec<_> = own
+            .bindings
+            .routes
+            .iter()
+            .map(|b| {
+                (
+                    b.name.as_str(),
+                    b.rule,
+                    ir(&objects, &b.policy).body.max_body_bytes >> 20,
+                )
+            })
+            .collect();
+        assert_eq!(sizes, [("orders", None, 3), ("orders", Some(1), 2)]);
+        assert!(own.bindings.glue.is_empty());
+        assert!(own.issues.is_empty(), "{:?}", own.issues);
+        let contents = own
+            .snapshot_contents(&objects, UnmappedAction::Baseline, None)
+            .unwrap();
+        for b in &own.bindings.routes {
+            assert!(contents.objects.contains_key(&b.policy));
+        }
+
+        plan.set_ancestors(&w, &full);
+        plan.absorb(&gw, own);
+        let edge = &plan.contributions[&PolicyKey::new("infra", "edge")];
+        let https_ref = gateway_ref(&gw, Some("https"));
+        assert_eq!(edge.keys().collect::<Vec<_>>(), [&https_ref]);
+        assert!(
+            plan.contributions
+                .contains_key(&PolicyKey::new("shop", "pay"))
+        );
+
+        let http = full.for_gateway(&gw, [(route.clone(), vec!["http".into()])]);
+        let (own, _) = plan_with(&w, &http, RouteAttachment::Manual, limit, &none, true).await;
+        let rules: Vec<_> = own.bindings.routes.iter().map(|b| b.rule).collect();
+        assert_eq!(
+            rules,
+            [Some(1)],
+            "the listener policy does not reach port 80"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2277,13 +2526,7 @@ mod tests {
                 .unwrap_or_default()
         };
         let search = issues("search", "shop");
-        assert!(
-            search
-                .values()
-                .flatten()
-                .any(|i| i.reason == "GatewayUnsupported"),
-            "{search:?}"
-        );
+        assert!(search.is_empty(), "{search:?}");
         let legacy = issues("legacy", "shop");
         assert!(
             legacy
@@ -2498,7 +2741,7 @@ mod tests {
                 .iter()
                 .find(|g| g.namespace == "app" && g.name == "fastwaf-lax" && g.gateway_kind == kind)
                 .unwrap();
-            let bound = ir(&objects, &g.policy);
+            let bound = ir(&objects, &g.policy.unwrap());
             assert_eq!(bound.mode, fastwaf_core::Mode::Strict, "{kind:?}");
             assert_eq!(bound.failure_mode, fastwaf_ir::FailureMode::FailClosed);
         }
@@ -2567,7 +2810,10 @@ mod tests {
             .iter()
             .find(|g| g.name == "fastwaf-lax" && g.gateway_kind == GatewayKind::Kgateway)
             .unwrap();
-        assert_eq!(ir(&objects, &g.policy).mode, fastwaf_core::Mode::Strict);
+        assert_eq!(
+            ir(&objects, &g.policy.unwrap()).mode,
+            fastwaf_core::Mode::Strict
+        );
     }
 
     fn lab_route_policy(name: &str, created: i64) -> crate::model::PolicyView {
@@ -2899,7 +3145,9 @@ mod tests {
         );
         let a = analyze(&w);
         let resolutions = BTreeMap::new();
-        let delivery = |_: &BTreeSet<Digest>| crate::status::DeliveryState::NoDataPlane;
+        let delivery = |_: &crate::crd::ParentReference, _: &BTreeSet<Digest>| {
+            crate::status::DeliveryState::NoDataPlane
+        };
         let input = crate::status::StatusInput {
             controller_name: "c",
             analysis: &a,

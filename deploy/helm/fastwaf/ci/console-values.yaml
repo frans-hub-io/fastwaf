@@ -2,7 +2,7 @@ edition: enterprise
 image:
   repository: docker.io/franshub/fastwaf
   enterpriseRepository: docker.io/franshub/fastwaf-enterprise
-  tag: 0.1.0
+  tag: 0.2.0
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 license:
   existingSecret: fastwaf-license
@@ -25,14 +25,12 @@ console:
   environment: production
   publicUrl: https://waf-console.example.com
   image:
-    tag: 0.1.1
+    tag: 0.2.1
     digest: sha256:1111111111111111111111111111111111111111111111111111111111111111
   oidc:
     issuerUrl: https://idp.example.com/realms/example
     clientId: fastwaf-console
     existingSecret: fastwaf-console-oidc
-  access:
-    existingConfigMap: fastwaf-console-access
   database:
     mode: external
     external:
@@ -83,6 +81,14 @@ console:
   config:
     links:
       traceUrlTemplate: "https://tracing.example.com/trace/{traceId}"
+  signing:
+    existingSecret: fastwaf-console-signing
+  hub:
+    enabled: true
+  federation:
+    hubUrl: https://waf-hub.example.com
+    existingSecret: fastwaf-hub-credential
+    caConfigMap: fastwaf-hub-ca
   networkPolicy:
     ingressFrom:
       - namespaceSelector:

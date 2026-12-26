@@ -18,14 +18,18 @@
 pub mod audit;
 pub mod binding;
 pub mod decision;
+pub mod decode;
 pub mod diag;
 pub mod error;
 pub mod finding;
+pub mod guard;
 pub mod ids;
+pub mod message;
 pub mod names;
 pub mod phase;
 pub mod plugin;
 pub mod request;
+pub mod response;
 pub mod shared;
 
 pub use audit::{
@@ -36,23 +40,37 @@ pub use audit::{
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
 pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};
+pub use decode::{
+    BodySession, Decoded, DecodedField, Denial, HeadFacts, PluginContext, PluginObject,
+};
 pub use diag::{Diagnostic, Severity};
 pub use error::{CompileError, ConfigError, ImportError, InspectError, SnapshotError};
 pub use finding::{
     FieldRef, Finding, FindingKind, Findings, Location, MatchMeta, MatchOperator, SchemaMeta,
     Snippet, ViolationClass, XssMeta,
 };
+pub use guard::{
+    CompiledGuard, CompiledLimitKeyer, GuardDecision, GuardHit, LimitKeyer, RequestGuard,
+};
 pub use ids::{
     Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,
+};
+pub use message::{
+    CompiledMessageInspector, Message, MessageDirection, MessageInspector, MessageKind,
+    MessageSession,
 };
 pub use phase::{
     AdapterKind, EngineHandle, GatewayKind, Pending, PendingOutcome, Phases, Step, StreamEnd,
     TxMeta, TxSummary, TxView,
 };
 pub use plugin::{
-    AuditLine, BoxFut, CompiledDetector, CompiledLimiter, CompiledResponseProcessor,
-    DecisionExporter, DecisionKey, Detector, Feature, LimitCheck, LimitKey, LimitOutcome,
-    LimiterBackend, PluginId, PluginRegistry, ResponseAction, ResponseNeeds, ResponseProcessor,
+    AuditLine, BoxFut, CompiledDetector, CompiledLimiter, DecisionExporter, DecisionKey, Detector,
+    Feature, IdentityKind, LimitCheck, LimitKey, LimitOutcome, LimiterBackend, PluginId,
+    PluginRegistry,
 };
 pub use request::{BodyChunk, RequestHead, ResponseHead};
+pub use response::{
+    BodyEdit, CompiledResponseProcessor, MAX_RESPONSE_HOLD, ResponseChanges, ResponseNeeds,
+    ResponseOutput, ResponseProcessor, ResponseSession,
+};
 pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};

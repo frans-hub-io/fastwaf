@@ -82,7 +82,7 @@ pub struct Schema {
     /// Derived free-text flag (§4.5): string values here are signature-scanned.
     #[serde(default, skip_serializing_if = "is_false")]
     pub free_text: bool,
-    /// `x-fastwaf-sensitive` (used by Enterprise DLP).
+    /// `x-fastwaf-sensitive` (used by data-loss prevention).
     #[serde(default, skip_serializing_if = "is_false")]
     pub sensitive: bool,
     /// `x-fastwaf-skip-signatures` on this schema (a property or parameter): no signature

@@ -13,16 +13,18 @@
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use fastwaf_core::{Feature, PluginId, RouteKind};
+use fastwaf_core::{Feature, PluginId, PluginRegistry, RouteKind};
 use fastwaf_engine::CompiledPolicy;
-use fastwaf_ir::UnmappedAction;
-use fastwaf_snapshot::EngineStore;
+use fastwaf_ir::{RoutePolicyIr, UnmappedAction};
+use fastwaf_snapshot::{EngineStore, PeerExtra};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::registry::Registry;
 use tonic::service::RoutesBuilder;
 
 pub use fastwaf_snapshot::PeerIdentity;
 
+use crate::config::DataPlaneConfig;
+use crate::metrics::{ExporterLabels, Metrics};
 use crate::sink::PodIdentity;
 
 /// What a plugin service gets when the listener starts.
@@ -77,6 +79,48 @@ pub trait PeerService: Send + Sync + 'static {
     fn trust_changed(&self, identity: PeerIdentity) {
         let _ = identity;
     }
+}
+
+/// What the internal listener serves for `services`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn listener_extras(
+    services: &[Arc<dyn PeerService>],
+    pod: &PodIdentity,
+    process_start: SystemTime,
+    edition: &'static str,
+    registry: &PluginRegistry,
+    store: &Arc<EngineStore>,
+    metrics: &Metrics,
+    cfg: &DataPlaneConfig,
+) -> Vec<PeerExtra> {
+    services
+        .iter()
+        .map(|svc| {
+            let ctx = PeerContext {
+                pod: pod.clone(),
+                process_start,
+                version: env!("CARGO_PKG_VERSION"),
+                edition,
+                plugins: registry.plugin_ids(),
+                snapshot: SnapshotView::new(Arc::clone(store)),
+                config: cfg.plugins.get(svc.id()).cloned(),
+                audit_dropped: metrics
+                    .audit_dropped
+                    .get_or_create(&ExporterLabels {
+                        exporter: svc.id().replace('-', "_"),
+                    })
+                    .clone(),
+                drain_seconds: cfg.shutdown.drain_seconds,
+            };
+            let routes_svc = Arc::clone(svc);
+            let trust_svc = Arc::clone(svc);
+            PeerExtra {
+                methods: svc.methods().to_vec(),
+                add_routes: Arc::new(move |b| routes_svc.routes(&ctx, b)),
+                on_trust_change: Some(Arc::new(move |id| trust_svc.trust_changed(id))),
+            }
+        })
+        .collect()
 }
 
 /// Applied snapshot position.
@@ -264,8 +308,22 @@ impl SnapshotView {
                 )
             })
             .collect();
-        out.extend(s.bindings.glue.iter().map(|g| {
-            mk(
+        out.extend(
+            s.bindings
+                .glue
+                .iter()
+                .flat_map(|g| &g.envoy_routes)
+                .filter_map(|e| match (&e.route, &e.policy) {
+                    (Some(r), RoutePolicyIr::Policy(p)) => Some(mk(
+                        route_ref(r.kind, &r.namespace, &r.name, r.rule),
+                        "route",
+                        p,
+                    )),
+                    _ => None,
+                }),
+        );
+        out.extend(s.bindings.glue.iter().filter_map(|g| {
+            Some(mk(
                 format!(
                     "{}/{}/{}",
                     g.glue_kind.to_ascii_lowercase(),
@@ -273,8 +331,8 @@ impl SnapshotView {
                     g.name
                 ),
                 "glue",
-                &g.policy,
-            )
+                g.policy.as_ref()?,
+            ))
         }));
         out
     }

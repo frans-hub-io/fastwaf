@@ -30,13 +30,6 @@ spec:
         - port: 9090
           protocol: TCP
     {{- end }}
-    {{- with $cnp.federationFrom }}
-    - from:
-        {{- toYaml . | nindent 8 }}
-      ports:
-        - port: 9445
-          protocol: TCP
-    {{- end }}
   egress:
     - ports:
         {{- range $np.kubeApiPorts }}
@@ -64,6 +57,15 @@ spec:
           podSelector:
             matchLabels:
               {{- include "fastwaf.selectorLabels" (dict "root" . "component" "dataplane") | nindent 14 }}
+        {{- if .Values.gateway.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fastwaf-gateway-proxy
+              app.kubernetes.io/component: gateway-proxy
+        {{- end }}
       ports:
         - port: 9444
           protocol: TCP

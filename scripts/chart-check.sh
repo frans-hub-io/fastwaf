@@ -17,7 +17,7 @@ k8s_schemas="${K8S_SCHEMA_DIR:-$work/k8s-schemas}"
 crd_schemas="${CRD_SCHEMA_DIR:-$work/crd-schemas}"
 schema_repo="https://raw.githubusercontent.com/yannh/kubernetes-json-schema"
 schema_commit="${K8S_SCHEMA_COMMIT:-8f3a9bddccbbf525cf0ec3580f752659011e1fa8}"
-k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 namespace-v1 job-batch-v1 statefulset-apps-v1"
+k8s_kinds="deployment-apps-v1 service-v1 serviceaccount-v1 configmap-v1 secret-v1 clusterrole-rbac-v1 clusterrolebinding-rbac-v1 role-rbac-v1 rolebinding-rbac-v1 networkpolicy-networking-v1 poddisruptionbudget-policy-v1 horizontalpodautoscaler-autoscaling-v2 namespace-v1 job-batch-v1 cronjob-batch-v1 statefulset-apps-v1"
 k8s_local_kinds="customresourcedefinition-apiextensions-v1 _definitions"
 crd_sources=(
   "cert-manager.crds.yaml|https://github.com/cert-manager/cert-manager/releases/download/v1.21.3/cert-manager.crds.yaml|29810b2a84c8ee0731a79679ee1dfd7e93cd750eb0244542eec47fa8700f2749"
@@ -35,9 +35,6 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 echo "== CRD sync"
 "$root/scripts/sync-chart-crds.sh" --check
-
-echo "== CVE rule pack sync"
-"$root/scripts/sync-chart-packs.sh" --check
 
 echo "== helm lint"
 "$helm" lint --strict "$chart" --kube-version "$k8s_version" --namespace "$namespace"
@@ -70,6 +67,25 @@ grep -q '"perPodPerSecond": 3' "$out/enterprise.yaml" || fail "payloadCapture.pe
 grep -q '"namespaces": \[' "$out/enterprise.yaml" || fail "payloadCapture key namespaces are not passed to the controller"
 if grep -q '"payloadCapture"' "$out/default.yaml"; then fail "payloadCapture is rendered without edition enterprise and payloadCapture.enabled"; fi
 
+echo "== shared rate limits (Enterprise)"
+grep -q '"passwordFile": "/etc/fastwaf/valkey/password"' "$out/enterprise.yaml" || fail "the Valkey password file is not passed to the data plane"
+grep -q '"sharedDataPlane": true' "$out/enterprise.yaml" || fail "the controller is not told about the shared store"
+grep -q 'cidr: 198.51.100.20/32' "$out/enterprise.yaml" || fail "networkPolicy.valkeyEgress is not used"
+if grep -q 'valkey' "$out/default.yaml"; then fail "Valkey settings are rendered without dataplane.distributedRateLimits.enabled"; fi
+reject_valkey() {
+  local why="$1"
+  shift
+  if "$helm" "${render[@]}" -f "$chart/ci/enterprise-values.yaml" "$@" >/dev/null 2>&1; then
+    fail "accepted: $why"
+  fi
+  echo "rejected: $why"
+}
+reject_valkey "a store without its URL" --set dataplane.distributedRateLimits.url=
+reject_valkey "credentials in the store URL" --set dataplane.distributedRateLimits.url=redis://a:b@valkey.example.com
+reject_valkey "a store without a key Secret" --set dataplane.distributedRateLimits.keySecret=null
+reject_valkey "a store without its egress rule" --set networkPolicy.valkeyEgress=null
+reject_valkey "a store in Community" --set edition=community --set license.existingSecret=
+
 echo "== console (Enterprise)"
 if grep -q 'fastwaf-console' "$out/default.yaml" "$out/enterprise.yaml"; then fail "the console is rendered without console.enabled"; fi
 console_out="$work/console"
@@ -88,7 +104,7 @@ grep -q '"san": "fastwaf-console-collector.fastwaf-console.svc"' "$c" || fail "t
 grep -q 'mountPath: /etc/fastwaf/console-ca' "$c" || fail "the data plane does not mount the console CA"
 if grep -q 'decision-stream\|console-ca' "$out/enterprise.yaml"; then fail "the decision stream or the console CA is rendered without the console"; fi
 grep -q '"engine": "greptimedb"' "$c" || fail "store.events.engine greptimedb is not rendered"
-grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.1.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
+grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.2.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
 grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
 t="$out/console-trial.yaml"
 grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"
@@ -125,7 +141,7 @@ reject_console() {
 }
 reject_console "console on community" --set edition=community --set license.existingSecret=
 reject_console "console without clusterName" --set console.clusterName=
-reject_console "console image of another minor" --set console.image.tag=0.2.0
+reject_console "console image of another minor" --set console.image.tag=0.3.0
 reject_console "console in the release namespace" --set console.namespace=fastwaf-system
 reject_console "console without a sign-in method" --set console.oidc.issuerUrl=
 reject_console "console OIDC without publicUrl" --set console.publicUrl=
@@ -180,49 +196,62 @@ reject_monitoring "alert duration that is not a duration" --set metrics.promethe
 reject_monitoring "unknown prometheusRule key" --set metrics.prometheusRule.unknown=1
 echo "monitoring ok: ServiceMonitor, dashboard, alert rules and their values, community without the license alert"
 
-echo "== CVE rule packs"
-grep -q '^  name: fastwaf-cve-packs$' "$out/default.yaml" || fail "the CVE rule pack ConfigMap is not rendered by default"
-shipped_packs=()
-shipped_count=0
-for f in "$root"/rules/cve/*.yaml; do
-  name="$(basename "$f" .yaml)"
-  shipped_packs+=("$name")
-  grep -q "^  $name.yaml: |\$" "$out/default.yaml" || fail "the shipped $name pack is not in the ConfigMap by default"
-  shipped_count=$((shipped_count + $(grep -c '^    stage: count$' "$f" || true)))
+echo "== FastWAF objects"
+for crd in fastwafpolicies fastwafapispecs fastwafrulesets fastwafinstallations; do
+  grep -q "^  name: $crd.fastwaf.franshub.io$" "$out/default.yaml" || fail "the CRD $crd is not rendered by default"
 done
-default_count="$(grep -o 'stage: count' "$out/default.yaml" | wc -l | tr -d ' ')"
-[ "$default_count" -eq "$shipped_count" ] || fail "default packs do not keep the shipped stages ($default_count count rules rendered, $shipped_count shipped)"
 packs_out="$work/cve-packs"
 mkdir -p "$packs_out"
-strapi_rules="$(grep -c '^  - id: ' "$root/rules/cve/strapi.yaml")"
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=count \
-  --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/count.yaml"
-count_count="$(grep -o 'stage: count' "$packs_out/count.yaml" | wc -l | tr -d ' ')"
-[ "$count_count" -eq $((shipped_count + strapi_rules)) ] || fail "cvePacks.packs.strapi.stage=count did not rewrite the rules"
-grep -q '^kind: ReferenceGrant$' "$packs_out/count.yaml" || fail "cvePacks.referenceGrantNamespaces did not render a ReferenceGrant"
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.enabled=false \
-  --show-only templates/cve-packs.yaml > "$packs_out/one-off.yaml"
-if grep -q '^  strapi.yaml: |$' "$packs_out/one-off.yaml"; then fail "a disabled pack is still rendered"; fi
-none_args=()
-for name in "${shipped_packs[@]}"; do none_args+=(--set "cvePacks.packs.$name.enabled=false"); done
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" "${none_args[@]}" \
-  --show-only templates/cve-packs.yaml > "$packs_out/none.yaml"
-grep -q '^data: {}$' "$packs_out/none.yaml" || fail "disabled packs are still rendered"
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/configmaps.yaml > "$packs_out/config-on.yaml"
-grep -q '"default": "on"' "$packs_out/config-on.yaml" || fail "the shipped packs do not apply by default"
-grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-on.yaml" || fail "the controller does not read the pack ConfigMap"
-for off in cvePacks.default=false cvePacks.install=false; do
-  "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set "$off" --show-only templates/configmaps.yaml > "$packs_out/config-off.yaml"
-  grep -q '"default": "off"' "$packs_out/config-off.yaml" || fail "$off did not turn the default packs off"
+config_render() {
+  "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" "$@" --show-only templates/configmaps.yaml > "$packs_out/config.yaml"
+}
+config_render
+grep -q '"default": "on"' "$packs_out/config.yaml" || fail "the CVE rule packs do not apply by default"
+grep -q '"source": "builtin"' "$packs_out/config.yaml" || fail "the controller does not install the CVE rule packs by default"
+for f in "$root"/rules/cve/*.yaml; do
+  name="$(basename "$f" .yaml)"
+  grep -q "^          \"$name\": {$" "$packs_out/config.yaml" || fail "cvePacks.packs has no entry for the pack $name"
 done
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.source=external \
-  --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/external.yaml"
-if grep -q '^kind: ConfigMap$' "$packs_out/external.yaml"; then fail "cvePacks.source=external still renders the ConfigMap"; fi
-grep -q '^kind: ReferenceGrant$' "$packs_out/external.yaml" || fail "cvePacks.source=external lost the ReferenceGrant"
-"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set cvePacks.source=external --show-only templates/configmaps.yaml > "$packs_out/config-external.yaml"
-grep -q '"default": "on"' "$packs_out/config-external.yaml" || fail "external packs do not apply by default"
-grep -q '"configMap": "fastwaf-cve-packs"' "$packs_out/config-external.yaml" || fail "the controller does not read the external pack ConfigMap"
-echo "packs ok: default block, applied by default, count rewrite, ReferenceGrant, disabled, opt-out, external"
+config_render --set cvePacks.packs.strapi.stage=count --set cvePacks.packs.drupal.enabled=false
+grep -q '"stage": "count"' "$packs_out/config.yaml" || fail "cvePacks.packs.strapi.stage=count does not reach the controller"
+grep -q '"enabled": false' "$packs_out/config.yaml" || fail "cvePacks.packs.drupal.enabled=false does not reach the controller"
+for off in cvePacks.default=false cvePacks.install=false; do
+  config_render --set "$off"
+  grep -q '"default": "off"' "$packs_out/config.yaml" || fail "$off did not turn the default packs off"
+done
+grep -q '"source": "external"' "$packs_out/config.yaml" || fail "cvePacks.install=false still installs packs"
+config_render --set cvePacks.source=external
+grep -q '"default": "on"' "$packs_out/config.yaml" || fail "external packs do not apply by default"
+grep -q '"source": "external"' "$packs_out/config.yaml" || fail "cvePacks.source=external does not reach the controller"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" \
+  --set 'cvePacks.referenceGrantNamespaces={shop}' --show-only templates/cve-packs.yaml > "$packs_out/grant.yaml"
+grep -q '^kind: ReferenceGrant$' "$packs_out/grant.yaml" || fail "cvePacks.referenceGrantNamespaces did not render a ReferenceGrant"
+grep -q '^      kind: FastWafRuleSet$' "$packs_out/grant.yaml" || fail "the ReferenceGrant does not name FastWafRuleSet"
+config_render --set dataplane.config.evaluation.queueTimeoutMillis=250 --set dataplane.config.audit.stdout=false \
+  --set dataplane.config.clientIp.trustedHops=1 --set dataplane.config.clientIp.gateways.istio.trustedHops=2
+for want in '"queueTimeoutMillis": 250' '"auditStdout": false' '"clientIpDefault": {' '"clientIpGateways": {'; do
+  grep -qF "$want" "$packs_out/config.yaml" || fail "the data-plane defaults do not reach the controller ($want)"
+done
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/controller-rbac.yaml > "$packs_out/rbac.yaml"
+if grep -A1 'resources: \[httproutes\]' "$packs_out/rbac.yaml" | grep -q patch; then fail "the controller may patch HTTPRoutes by default"; fi
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set controller.allowRoutePatch=true --show-only templates/controller-rbac.yaml > "$packs_out/rbac-patch.yaml"
+grep -A1 'resources: \[httproutes\]' "$packs_out/rbac-patch.yaml" | grep -q patch || fail "controller.allowRoutePatch does not grant the HTTPRoute patch"
+"$python" - "$out"/*.yaml <<'PY' || fail "a role writes FastWafInstallation objects"
+import re
+import sys
+
+for path in sys.argv[1:]:
+    for doc in re.split(r"(?m)^---\s*$", open(path, encoding="utf-8").read()):
+        if not re.search(r"(?m)^kind: (Cluster)?Role$", doc):
+            continue
+        for rule in re.split(r"(?m)^  - apiGroups:", doc)[1:]:
+            resources = re.search(r"resources: \[(.*?)\]", rule, re.S)
+            names = [r.strip() for r in resources.group(1).split(",")] if resources else []
+            verbs = set(re.findall(r"[a-z]+", rule.split("verbs:")[1])) if "verbs:" in rule else set()
+            if ("fastwafinstallations" in names or "'*'" in rule) and verbs - {"get", "list", "watch"}:
+                sys.exit(f"{path}: {rule}")
+PY
+echo "objects ok: four CRDs, packs installed by the controller, stages, opt-out, external, ReferenceGrant, defaults, route patch right"
 
 echo "== gateway TLS"
 gw_out="$work/gateway-tls"
@@ -302,6 +331,63 @@ if grep -q 'name: cpu$' "$as_out/adapter.yaml"; then fail "mode prometheusAdapte
   || fail "autoscaling.enabled=false does not restore dataplane.replicas"
 echo "autoscaling ok: cpu by default, keda, prometheusAdapter, disabled"
 
+echo "== gateway mode"
+gm_out="$work/gateway-mode"
+mkdir -p "$gm_out"
+gw_on=(--set gateway.enabled=true --set 'gateway.namespaces={app}')
+gw_only=("${gw_on[@]}" --set dataplane.enabled=false)
+gm_render() {
+  local name="$1"
+  shift
+  "$helm" "${render[@]}" "$@" > "$gm_out/$name.yaml"
+}
+gm_render both -f "$chart/ci/default-values.yaml" "${gw_on[@]}"
+gm_render only "${gw_only[@]}"
+gm_render only-default-network-policy "${gw_only[@]}" --set metrics.serviceMonitor.enabled=true --set 'networkPolicy.metricsFrom[0].podSelector.matchLabels.app=prometheus'
+gm_render only-enterprise -f "$chart/ci/default-values.yaml" "${gw_only[@]}" --set edition=enterprise --set networkPolicy.gatewaySelectors=null
+"$python" "$root/scripts/chart-policy-check.py" "$gm_out/both.yaml" || fail "gateway with the data plane"
+"$python" "$root/scripts/chart-policy-check.py" --gateway-only "$gm_out"/only*.yaml || fail "gateway without the data plane"
+for f in "$gm_out/both.yaml" "$gm_out/only.yaml"; do
+  grep -q -- '- --gateway-namespace=app$' "$f" || fail "the controller does not get the gateway namespaces ($(basename "$f"))"
+  grep -q 'app.kubernetes.io/component\\":\\"controller' "$f" || fail "the proxies do not admit the controller pods ($(basename "$f"))"
+  grep -q 'app.kubernetes.io/name: fastwaf-gateway-proxy$' "$f" || fail "the controller NetworkPolicy has no egress to the gateway proxies ($(basename "$f"))"
+done
+[ "$(grep -c '^kind: Deployment$' "$gm_out/both.yaml")" = 2 ] || fail "gateway with the data plane does not render exactly the controller and data-plane Deployments"
+[ "$(grep -c '^kind: Deployment$' "$gm_out/only.yaml")" = 1 ] || fail "gateway without the data plane does not render exactly the controller Deployment"
+if grep -q '^kind: HorizontalPodAutoscaler$' "$gm_out/only.yaml"; then fail "an autoscaler is rendered without the data plane"; fi
+for kind in envoyGateway kgateway istio traefik; do
+  grep -A5 '"gateways": {' "$gm_out/only.yaml" | grep -q "\"$kind\": \"off\"" || fail "the $kind integration is not off without the data plane"
+done
+if grep -q 'envoyextensionpolicies\|trafficpolicies\|envoyfilters\|middlewares' "$gm_out/only.yaml"; then fail "glue rights are granted without the data plane"; fi
+s="$gm_out/only-default-network-policy.yaml"
+grep -q '^        - port: 9091$' "$s" || fail "the controller NetworkPolicy does not admit metrics scrapes on 9091"
+grep -q '^    - port: gateway-admin$' "$s" || fail "the ServiceMonitor does not scrape the gateway controller"
+"$helm" "${render[@]}" "${gw_only[@]}" --set metrics.prometheusRule.enabled=true --show-only templates/monitoring.yaml > "$gm_out/alerts-only.yaml"
+"$python" "$root/scripts/chart-alerts-check.py" "$gm_out/alerts-only.yaml" --gateway-only || fail "alert rules without the data plane"
+gm_render plugins -f "$chart/ci/enterprise-values.yaml" -f "$chart/ci/console-values.yaml" "${gw_on[@]}"
+gm_render plugins-only -f "$chart/ci/enterprise-values.yaml" -f "$chart/ci/console-values.yaml" "${gw_only[@]}" \
+  --set tls.gateway.enabled=false --set dataplane.autoscaling.enabled=false \
+  --set controller.allowRoutePatch=false --set controller.config.traefik.routeAttachment=manual \
+  --set controller.config.gateways.envoyGateway=auto --set controller.config.gateways.kgateway=auto \
+  --set controller.config.gateways.istio=auto --set controller.config.gateways.traefik=auto
+"$python" "$root/scripts/chart-gateway-plugins-check.py" "$gm_out/plugins.yaml" "$gm_out/plugins-only.yaml" || fail "plugins of the gateway proxies"
+reject_gateway() {
+  local why="$1" message="$2"
+  shift 2
+  if "$helm" "${render[@]}" "$@" >/dev/null 2>"$gm_out/reject.err"; then
+    fail "accepted: $why"
+  fi
+  grep -qF "$message" "$gm_out/reject.err" || fail "refused for another reason: $why"
+  echo "rejected: $why"
+}
+reject_gateway "no data plane and no gateway" "dataplane.enabled=false needs gateway.enabled=true" --set dataplane.enabled=false
+reject_gateway "gateway TLS without the data plane" "tls.gateway.enabled needs dataplane.enabled=true" "${gw_only[@]}" --set tls.gateway.enabled=true
+reject_gateway "route patching without the data plane" "controller.allowRoutePatch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.allowRoutePatch=true
+reject_gateway "a gateway integration without the data plane" "controller.config.gateways.istio=on needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.gateways.istio=on
+reject_gateway "Traefik patch mode without the data plane" "routeAttachment=patch needs dataplane.enabled=true" "${gw_only[@]}" --set controller.config.traefik.routeAttachment=patch
+reject_gateway "removed gateway.controller values" "controller" "${gw_on[@]}" --set gateway.controller.replicas=1
+echo "gateway mode ok: one controller, with and without the data plane"
+
 echo "== values that must be rejected"
 reject() {
   local why="$1"
@@ -345,8 +431,9 @@ reject "license on community" --set license.existingSecret=fastwaf-license
 reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
 reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=allow
-reject "CVE pack without a shipped file" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
-reject "CVE pack source neither chart nor external" -f "$chart/ci/default-values.yaml" --set cvePacks.source=other
+reject "unknown CVE pack" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
+reject "removed CVE pack ConfigMap name" -f "$chart/ci/default-values.yaml" --set cvePacks.configMapName=packs
+reject "CVE pack source neither builtin nor external" -f "$chart/ci/default-values.yaml" --set cvePacks.source=other
 reject "CVE pack default neither on nor off" -f "$chart/ci/default-values.yaml" --set cvePacks.default=maybe
 reject "glue namespaces without watch namespaces" --set 'controller.config.glueNamespaces={infra}'
 reject "tenant body ceiling above 16Mi" --set controller.config.maxTenantBodyBytes=33554432
@@ -405,8 +492,8 @@ check_rbac() {
   echo "rbac ok: $name"
 }
 check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml"
-check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml"
-check_rbac enterprise-sources controller-source-secrets.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" -f "$rbac_values/enterprise-sources.yaml"
+check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" --set feed.enabled=false
+check_rbac enterprise-sources controller-source-secrets.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" -f "$rbac_values/enterprise-sources.yaml" --set feed.enabled=false
 check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml"
 check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml"
 
@@ -447,6 +534,6 @@ echo "== kubeconform (Kubernetes $k8s_version, strict)"
 "$kubeconform" -strict -summary -kubernetes-version "$k8s_version" \
   -schema-location "$k8s_schemas/{{ .NormalizedKubernetesVersion }}-standalone{{ .StrictSuffix }}/{{ .ResourceKind }}{{ .KindSuffix }}.json" \
   -schema-location "$crd_schemas/{{ .Group }}/{{ .ResourceKind }}_{{ .ResourceAPIVersion }}.json" \
-  "$out"/*.yaml
+  "$out"/*.yaml "$gm_out"/both.yaml "$gm_out"/only*.yaml
 
 echo "chart check passed"

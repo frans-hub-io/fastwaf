@@ -401,7 +401,7 @@ gw_checks_istio() {
   sed -e "s|TARGET_KIND|HTTPRoute|" -e "s|TARGET_NAME|other|" -e "s|name: web$|name: route-level|" "$m/policy.yaml" | k apply -f - > /dev/null
   sleep 10
   k get fastwafpolicy -n shop route-level -o yaml > "$ev/istio-route-level.yaml"
-  record istio-route-level "route-level policy on Istio reports GatewayUnsupported until I1 is closed" "Programmed False GatewayUnsupported" "$(k get fastwafpolicy -n shop route-level -o jsonpath='{range .status.ancestors[0].conditions[*]}{.type}={.status}/{.reason} {end}')" "$(grep -q 'GatewayUnsupported' "$ev/istio-route-level.yaml" && echo PASS || echo FAIL)"
+  record istio-route-level "route-level policy on Istio is programmed; its rule has the same name as a rule of another host" "Programmed True" "$(k get fastwafpolicy -n shop route-level -o jsonpath='{range .status.ancestors[0].conditions[*]}{.type}={.status}/{.reason} {end}')" "$(k get fastwafpolicy -n shop route-level -o jsonpath='{range .status.ancestors[0].conditions[*]}{.type}={.status} {end}' | grep -q 'Programmed=True' && echo PASS || echo FAIL)"
   k delete fastwafpolicy -n shop route-level > /dev/null
 }
 

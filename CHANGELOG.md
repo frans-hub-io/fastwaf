@@ -6,6 +6,125 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
+User configuration moves from ConfigMaps and Helm values into objects of its own. The `v1alpha1` API changes in place, and
+manifests that use ConfigMap references must be converted with `fastwaf migrate config-maps` (see
+[Upgrades](docs/operations/upgrades.md#configuration-in-configmaps)).
+
+### Added
+
+- The FransHub rule feed is built from `rules/cve`, signed and published to GHCR every week and after each pack change.
+- Chart value `dataplane.enabled` (default `true`). `false` installs no shared data plane, for installations that only
+  serve FastWAF's own Gateways.
+- Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
+  listeners may share a port. A Gateway with HTTP listeners is published only together with the WAF policies of its
+  routes, and a rule with an unsupported field answers 500 and is reported in the route's status.
+- `BackendTLSPolicy` also applies to the backends of a `TCPRoute`, and of a `TLSRoute` on a `Terminate` listener. New close
+  reason `upstream_tls`.
+- FastWAF's own Gateway passes responses, WebSocket messages and gRPC messages to the policy extensions that inspect them.
+  gRPC calls stay full duplex, and a call that no extension decodes is forwarded after the inspection of its headers.
+- `FastWafListenerPolicy.spec.http`: timeouts, HTTP/2 and header limits, parsing relaxations and the source of the client
+  address, with platform maxima in `gateway.proxy.limitMaxima`.
+- Gateway controller: the `CORS` and `RequestMirror` filters.
+- `FastWafRoutePolicy`: authentication with JSON Web Tokens or an OpenID Connect login, compression, caching and WebSocket
+  limits for the rules of an `HTTPRoute`, and JSON Web Tokens for a `GRPCRoute`. A rule whose policy cannot be applied
+  answers 500. Chart value `gateway.tenancy.identityProviderCIDRs`.
+- `FastWafListenerPolicy.spec.http`: `http3` serves HTTP/3 on the UDP port of an HTTPS listener, `cache` gives a listener
+  a response cache, `webSocketOverHttp2` offers WebSocket over HTTP/2. Platform maxima `httpCacheBytes` and
+  `http3MaxConnections`, metrics `fastwaf_gw_cache_responses_total` and `fastwaf_gw_cache_bytes`.
+- A Gateway with HTTP listeners outside `controller.config.watchNamespaces` says so in its status.
+- The proxies of FastWAF's own Gateways run the Enterprise plugins with the settings of the data plane: SIEM export,
+  shared rate limits, payload capture and the console, and export traces and logs with `otel`. The console works with `dataplane.enabled: false`. Chart value
+  `console.tls.gatewayCaBundle`.
+- Routes of FastWAF's own Gateways can use headless Services; the proxies connect to the ready endpoints.
+- `FastWafProxyConfig`: replicas, resources and Service type of the proxies, named by `parametersRef` of a GatewayClass or
+  a Gateway, within `gateway.tenancy.proxyMaxima`. Chart value `gateway.parametersRef`.
+- `FastWafApiSpec`: an OpenAPI document as text or gzip, with a status that says whether it parsed. Policies use it with
+  `openapi.sources[].apiSpecRef`.
+- `FastWafRuleSet`: custom signatures and CVE rule packs, with stage `block` or `count`. Policies use it with
+  `signatures.ruleSetRefs` and `virtualPatchRefs`.
+- `FastWafInstallation`: a cluster-scoped object for integrations, Traefik and Istio modes, the action for requests without a
+  policy, engine limits, the tenant body limit, audit output and client address rules. It replaces the Helm values without
+  a restart, and its status shows every value with its source, the edition and the license.
+- `FastWafPolicy` fields for more inspection, all in Community: `responseInspection` (validation, data-loss prevention,
+  error leaks), `protocols` (`graphql`, `grpc`, `websocket`, `ai`), `ipReputation`, `ddosProtection`,
+  `openapi.violationActions` and the limit keys `jwtClaim` and `apiKey` with `rateLimits[].identity`. Each has a guide,
+  see [Response inspection](docs/guides/response-inspection.md). `rateLimits[].distributed` counts over all pods
+  (Enterprise).
+- `FastWafApiSpec` holds GraphQL schemas and protobuf descriptor sets (`type`), and `FastWafRuleSet` holds address lists
+  (`type: ipReputation`).
+- `Programmed=False` with reason `FieldUnsupported` names a policy field that a Gateway kind cannot carry out.
+- Chart values `dataplane.distributedRateLimits` and `networkPolicy.valkeyEgress`.
+- `fastwaf migrate config-maps` converts older manifests and rule files.
+- Console (Enterprise): multi-cluster overview. Clusters report to a console with `console.hub.enabled` over an
+  outgoing connection (`console.federation`), each with its own revocable credential; the overview shows policies,
+  coverage, rule versions, license state, decision totals and recent events per cluster, and marks clusters that
+  stopped reporting.
+- Console (Enterprise): change approval. A policy change is proposed with its difference, risk and effect on routes,
+  approved by someone other than its author, and exported as a signed file that `fastwaf console change apply` writes
+  with the rights of whoever runs it. The console itself still cannot write to the cluster.
+- Console (Enterprise, `compliance.evidence`): a compliance report per cluster and period, mapped to PCI DSS 4.0
+  requirement 6.4 and the OWASP Top 10, to print or export as signed JSON.
+- SIEM export (Enterprise, `export.siem`): the data plane sends decisions to syslog over TLS, Splunk HEC and HTTPS
+  webhooks as ECS or OCSF (`siem.destinations`), through bounded queues that never hold up a request.
+- Rule feed (Enterprise, `feeds.virtualPatches`, `feeds.ipReputation`): `fastwaf feed sync` installs CVE rule packs and
+  an IP reputation list from a signed feed over HTTPS or OCI (`feed`), counts new rules before they block, refuses
+  downgrades, and supports pinning and going back.
+- Istio: policies that target an `HTTPRoute`, a `GRPCRoute` or one named rule. Rules on one listener and host that have
+  the same name and different policies are refused and reported as `AmbiguousRoute`.
+- Envoy Gateway: `GRPCRoute` targets are documented and tested.
+- `FastWafInstallation.spec.clientIp.istioGateways`: client address rules of single Istio Gateways.
+- Envoy Gateway, Istio and kgateway: the body of a gRPC call to a `GRPCRoute` is not held back. Calls that no extension
+  decodes are forwarded after the inspection of their headers, the messages of the others are passed one by one.
+- Limits on the size of routes, route settings and API models per namespace and Gateway. A route or policy over one is
+  refused with a reason in its status, and the others are not affected.
+- Rule feed (Enterprise): instructions for publishing in the GitHub Container Registry.
+
+### Changed
+
+- Every inspection feature is part of Community. The license features `openapi.violationActions`, `response.validation`,
+  `response.dlp`, `graphql.schema`, `grpc.schema`, `ratelimit.identityKeys`, `websocket.messages`, `ddos.adaptive` and
+  `ai.traffic` no longer exist; a license that names them stays valid.
+- FastWAF's own Gateway keeps and reuses connections to HTTP/1.1 backends.
+- FastWAF's own Gateway keeps its last configuration when a new one cannot be built.
+- With `gateway.enabled`, one controller Deployment (`fastwaf-controller`) runs the WAF controller and the gateway
+  controller, with one ServiceAccount and one leader election. The chart values `gateway.controller.*` are removed: the
+  `controller.*` values apply, and `controller.resources` should allow more memory. The gateway controller's metrics
+  and probes are on port 9091.
+- Istio: when several listeners share a port, the routes of each listener run that listener's policy.
+- The gateway controller needs the CRDs `HTTPRoute`, `GRPCRoute`, `BackendTLSPolicy`, `FastWafRoutePolicy` and
+  `FastWafProxyConfig` to become Ready.
+- CA certificates and signing keys of remote sources are PEM fields of the policy (`caCertificates`,
+  `signature.publicKey`).
+- The controller installs the shipped CVE rule packs itself. `cvePacks.source` is `builtin` or `external`.
+- The controller no longer reads the ConfigMaps of tenants.
+- Chart: `console.hub.clusters` and `console.networkPolicy.federationFrom`, which had no effect, are replaced by
+  `console.hub.staleAfterMinutes` and `console.federation`; `console.approvals` and `console.writeNamespaces` by
+  `console.signing` and `console.changes`; `console.siem` by `siem`.
+- Console (Enterprise): roles and bindings are `FastWafConsoleAccess` objects in the console's namespace instead of the
+  `access.yaml` ConfigMap (`console.access.existingConfigMap` is gone). Changes apply without a restart.
+
+### Removed
+
+- `configMapRef` in `openapi.sources`, `signatures.ruleSetRefs` and `virtualPatchRefs`, `caConfigMapRef`, `publicKeyRef`, and
+  the chart value `cvePacks.configMapName`.
+
+### Fixed
+
+- Policies added after the start share the compiled rule set and OpenAPI model that are already in use. Each batch used to
+  keep a copy of its own, about 20 MiB for the CRS rules.
+- Envoy Gateway: CORS preflight requests of a route with a `CORS` filter run the policy of the route.
+- A policy attached only to one rule of a route (`sectionName`) was not bound when neither the route nor its Gateway had a
+  policy; the rule got the action for requests without a policy.
+- A policy whose specification or rule set had disappeared or could not be fetched was no longer applied after a restart
+  of the controller. The last good policies are now stored with their documents and survive a restart.
+- A stored policy whose OpenAPI source names no document, as after an upgrade before `fastwaf migrate config-maps`, was
+  accepted without that specification. It now reports `ResolvedRefs: False`, and the last good policy stays in force.
+- Console: the policy an event ran under was reported as not reconstructable on every installation with CVE packs, and the
+  keys for payload capture were not listed.
+- Shared rate limits (Enterprise) use a rotated password or CA certificate without a restart.
+
 ## [0.1.4] - 2026-12-19
 
 Fixes from following 0.1.3 as a new user: MCP results that the official SDKs rejected, the permissions of the release
@@ -391,7 +510,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.2.0
 [0.1.4]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.4
 [0.1.3]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.3
 [0.1.2]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.2

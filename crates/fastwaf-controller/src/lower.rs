@@ -13,14 +13,16 @@ use fastwaf_glue::GlueSettings;
 use fastwaf_ir::{
     BodyMode, CaseVariantKeys, DecompressionMode, ExclusionIr, FailureMode, Family, HeaderMatchIr,
     HeaderMatchType, MatchIr, OversizeAction, PatchStage, PathMatchIr, PathMatchType,
-    PayloadCaptureIr, PolicyIr, PolicyOrigin, RegexEngine, RuleIr, RuleSeverity, StaticAction,
-    StaticMatchIr, StaticRuleIr, VirtualPatchIr,
+    PayloadCaptureIr, PolicyIr, PolicyOrigin, RateLimitOptionsIr, RegexEngine, ResponseBodyMode,
+    ResponseIr, RuleIr, RuleSeverity, StaticAction, StaticMatchIr, StaticRuleIr, VirtualPatchIr,
 };
+
+use fastwaf_ir::plugins::ids;
 
 use crate::crd::{
     BlockContentTypeSpec, BodyModeSpec, CaseVariantKeysSpec, DecompressionModeSpec,
-    FailureModeSpec, ModeSpec, OversizeActionSpec, PatchStageSpec, PolicySettings, Quantity,
-    SeveritySpec, StaticActionSpec, parse_duration_ms,
+    FailureModeSpec, FallbackKeySpec, ModeSpec, OversizeActionSpec, PatchStageSpec, PolicySettings,
+    Quantity, SeveritySpec, StaticActionSpec, parse_duration_ms,
 };
 use crate::packs::{ResolvedPack, lower_packs};
 
@@ -41,6 +43,8 @@ pub struct LowerInput<'a> {
     pub origins: Vec<PolicyOrigin>,
     /// `RULESET` object (built-in CRS plus user rule sets).
     pub rule_set: Digest,
+    /// User rule sets with `stage: count`: their rules run as `count` patches.
+    pub counted: &'a [CountedRules],
     /// `API_MODEL` object.
     pub api: Option<Digest>,
     /// Now (virtual patch expiry, pack `reviewBy` dates).
@@ -49,6 +53,20 @@ pub struct LowerInput<'a> {
     pub packs: &'a [ResolvedPack],
     /// CVE rule packs installed with FastWAF (empty when `cvePacks.default` is `off`).
     pub defaults: &'a [ResolvedPack],
+    /// `PolicyIr.response` ([`crate::inspection::Built`]).
+    pub response: Option<ResponseIr>,
+    /// The data planes have the shared store of `rateLimits[].distributed`
+    /// (`dataPlane.distributedRateLimits` of the controller configuration).
+    pub distributed: bool,
+}
+
+/// The rules of a `FastWafRuleSet` of type `signatures` with `stage: count`.
+#[derive(Clone, Debug)]
+pub struct CountedRules {
+    /// Rule set name.
+    pub name: String,
+    /// The rules.
+    pub rules: std::sync::Arc<Vec<RuleIr>>,
 }
 
 /// A lowered policy and its warnings.
@@ -60,18 +78,20 @@ pub struct Lowered {
     pub warnings: Vec<Diagnostic>,
 }
 
-fn bad(pointer: &str, message: impl Into<String>) -> Diagnostic {
+pub(crate) fn bad(pointer: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::error(codes::POLICY_INVALID, message)
         .with_source("policy")
         .with_pointer(pointer.to_owned())
 }
 
-struct Ctx {
-    errors: Vec<Diagnostic>,
+/// Collects errors while settings are converted.
+#[derive(Default)]
+pub(crate) struct Ctx {
+    pub(crate) errors: Vec<Diagnostic>,
 }
 
 impl Ctx {
-    fn bytes(&mut self, q: &Option<Quantity>, pointer: &str, default: u64) -> u64 {
+    pub(crate) fn bytes(&mut self, q: &Option<Quantity>, pointer: &str, default: u64) -> u64 {
         match q {
             None => default,
             Some(q) => match q.bytes() {
@@ -85,7 +105,12 @@ impl Ctx {
         }
     }
 
-    fn int<T: TryFrom<i64> + Copy>(&mut self, v: Option<i64>, pointer: &str, default: T) -> T {
+    pub(crate) fn int<T: TryFrom<i64> + Copy>(
+        &mut self,
+        v: Option<i64>,
+        pointer: &str,
+        default: T,
+    ) -> T {
         match v {
             None => default,
             Some(i) => match T::try_from(i) {
@@ -117,11 +142,12 @@ impl Ctx {
 /// merged settings (`/bodyLimits/maxBodyBytes`), plus the IR's own checks.
 pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
     let s = input.settings;
-    let mut cx = Ctx { errors: Vec::new() };
+    let mut cx = Ctx::default();
     let mut warnings = Vec::new();
     let mut ir = PolicyIr::with_defaults(input.rule_set);
     ir.origins = input.origins.clone();
     ir.api = input.api;
+    ir.response = input.response.clone();
     ir.mode = match s.mode {
         None | Some(ModeSpec::EnforceKnown) => Mode::EnforceKnown,
         Some(ModeSpec::Monitor) => Mode::Monitor,
@@ -510,6 +536,26 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             scope: None,
         });
     }
+    let mut counted = Vec::new();
+    for set in input.counted {
+        for rule in set.rules.iter().filter(|r| {
+            ir.signatures.enabled
+                && r.paranoia <= ir.signatures.detection_pl
+                && ir.signatures.families.get(&r.family) != Some(&false)
+                && !ir.signatures.disabled_rules.contains(&r.id)
+        }) {
+            counted.push(VirtualPatchIr {
+                id: rule.id.clone(),
+                comment: format!("rule {} of rule set {} (count)", rule.id, set.name),
+                owner: Some(format!("rules:{}", set.name)),
+                expires: None,
+                stage: PatchStage::Count,
+                rule: rule.clone(),
+                scope: None,
+            });
+        }
+    }
+    ir.virtual_patches.extend(counted);
     lower_packs(
         s,
         input.packs,
@@ -557,11 +603,29 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             "clientIP" => RateLimitKey::ClientIp,
             "route" => RateLimitKey::Route,
             "clientIPAndRoute" => RateLimitKey::ClientIpAndRoute,
+            "jwtClaim" | "apiKey" => {
+                let named = r.identity.as_ref().filter(|i| {
+                    if r.key == "apiKey" {
+                        i.api_key.is_some()
+                    } else {
+                        i.jwt.is_some()
+                    }
+                });
+                let Some(identity) = named else {
+                    cx.errors.push(bad(
+                        &format!("{p}/identity"),
+                        "key jwtClaim requires identity.jwt, and key apiKey requires identity.apiKey",
+                    ));
+                    continue;
+                };
+                match identity.fallback_key {
+                    None | Some(FallbackKeySpec::ClientIp) => RateLimitKey::ClientIp,
+                    Some(FallbackKeySpec::Route) => RateLimitKey::Route,
+                    Some(FallbackKeySpec::ClientIpAndRoute) => RateLimitKey::ClientIpAndRoute,
+                }
+            }
             _ => {
-                cx.errors.push(bad(
-                    &format!("{p}/key"),
-                    "key is not available in this edition",
-                ));
+                cx.errors.push(bad(&format!("{p}/key"), "unknown key"));
                 continue;
             }
         };
@@ -580,17 +644,26 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             .with_source("policy")
             .with_pointer(format!("{p}/{field}"))
         };
-        if r.identity.is_some() {
+        if r.identity.is_some() && !matches!(r.key.as_str(), "jwtClaim" | "apiKey") {
             warnings.push(ignored(
                 "identity",
-                "it names the claim or header of jwtClaim and apiKey keys",
+                "it belongs to the keys jwtClaim and apiKey",
             ));
         }
         if r.distributed == Some(true) {
-            warnings.push(ignored(
-                "distributed",
-                "this data plane has no distributed limiter, so each pod counts on its own",
-            ));
+            if input.distributed {
+                ir.rate_limit_options.insert(
+                    r.name.clone(),
+                    RateLimitOptionsIr {
+                        backend: ids::VALKEY.to_owned(),
+                    },
+                );
+            } else {
+                warnings.push(ignored(
+                    "distributed",
+                    "the data plane has no shared store, so each pod counts on its own",
+                ));
+            }
         }
         ir.rate_limits.push(RateLimitIr {
             name: r.name.clone(),
@@ -717,14 +790,23 @@ pub fn glue_settings(ir: &PolicyIr) -> GlueSettings {
         .virtual_patches
         .iter()
         .any(|p| p.rule.targets.iter().any(|t| reads_body(t)));
+    let needs = crate::inspection::needs(ir);
     GlueSettings {
         fail_open: ir.failure_mode == FailureMode::FailOpen,
         message_timeout: Duration::from_millis(ir.timeouts.message_timeout_ms),
         body_mode: ir.body.mode,
         max_body_bytes: ir.body.max_body_bytes,
-        request_body: ir.signatures.enabled || ir.api.is_some() || body_targets,
-        response_headers: false,
-        response_body: false,
+        request_body: ir.signatures.enabled
+            || ir.api.is_some()
+            || body_targets
+            || needs.request_body,
+        response_headers: needs.response_headers,
+        response_body: needs.response_body,
+        max_response_body_bytes: ir
+            .response
+            .as_ref()
+            .filter(|r| r.body_mode == ResponseBodyMode::Buffered)
+            .map_or(0, |r| r.max_body_bytes),
         shadow: ir.shadow,
     }
 }
@@ -782,8 +864,11 @@ mod tests {
             now: DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z")
                 .unwrap()
                 .with_timezone(&Utc),
+            counted: &[],
             packs: &[],
             defaults: &[],
+            response: None,
+            distributed: false,
         }
     }
 
@@ -920,7 +1005,7 @@ mod tests {
                     requests: 600,
                     period: Some("1m".into()),
                     burst: Some(50),
-                    identity: Some("sub".into()),
+                    identity: Some(sub_claim()),
                     distributed: Some(true),
                 },
             ]),
@@ -969,13 +1054,21 @@ mod tests {
                 name: "per-user".into(),
                 key: "jwtClaim".into(),
                 requests: 10,
-                identity: Some("sub".into()),
+                identity: Some(sub_claim()),
                 ..Default::default()
             }]),
             ..Default::default()
         };
-        let errs = lower(&input(&s)).unwrap_err();
-        assert_eq!(errs[0].pointer.as_deref(), Some("/rateLimits/0/key"));
+        let l = lower(&input(&s)).unwrap();
+        assert_eq!(l.ir.rate_limits[0].key, RateLimitKey::ClientIpAndRoute);
+    }
+
+    fn sub_claim() -> crate::crd::RateLimitIdentitySpec {
+        serde_json::from_value(serde_json::json!({
+            "jwt": {"claim": "sub", "jwks": {"inline": "{\"keys\": []}"}},
+            "fallbackKey": "clientIPAndRoute"
+        }))
+        .unwrap()
     }
 
     #[test]

@@ -17,11 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::audit::{AuditBinding, AuditEvent};
 use crate::decision::{Action, Enforcement, Reason};
+use crate::decode::{BodySession, Decoded, HeadFacts};
 use crate::error::{CompileError, InspectError};
 use crate::finding::{FieldRef, Finding, Findings};
-use crate::ids::HeaderPair;
+use crate::guard::{LimitKeyer, RequestGuard};
+use crate::message::MessageInspector;
 use crate::phase::TxView;
-use crate::request::ResponseHead;
+use crate::response::ResponseProcessor;
 use crate::shared::{MediaRange, RateLimitIr};
 
 /// Async without extra crates.
@@ -33,27 +35,9 @@ pub enum Feature {
     /// `openapi.remoteSources`.
     #[serde(rename = "openapi.remoteSources")]
     OpenapiRemoteSources,
-    /// `openapi.violationActions`.
-    #[serde(rename = "openapi.violationActions")]
-    OpenapiViolationActions,
-    /// `response.validation`.
-    #[serde(rename = "response.validation")]
-    ResponseValidation,
-    /// `response.dlp`.
-    #[serde(rename = "response.dlp")]
-    ResponseDlp,
-    /// `graphql.schema`.
-    #[serde(rename = "graphql.schema")]
-    GraphqlSchema,
-    /// `grpc.schema`.
-    #[serde(rename = "grpc.schema")]
-    GrpcSchema,
     /// `ratelimit.distributed`.
     #[serde(rename = "ratelimit.distributed")]
     RatelimitDistributed,
-    /// `ratelimit.identityKeys`.
-    #[serde(rename = "ratelimit.identityKeys")]
-    RatelimitIdentityKeys,
     /// `feeds.virtualPatches`.
     #[serde(rename = "feeds.virtualPatches")]
     FeedsVirtualPatches,
@@ -76,15 +60,9 @@ pub enum Feature {
 
 impl Feature {
     /// Every feature.
-    pub const ALL: [Feature; 14] = [
+    pub const ALL: [Feature; 8] = [
         Feature::OpenapiRemoteSources,
-        Feature::OpenapiViolationActions,
-        Feature::ResponseValidation,
-        Feature::ResponseDlp,
-        Feature::GraphqlSchema,
-        Feature::GrpcSchema,
         Feature::RatelimitDistributed,
-        Feature::RatelimitIdentityKeys,
         Feature::FeedsVirtualPatches,
         Feature::FeedsIpReputation,
         Feature::ExportSiem,
@@ -97,13 +75,7 @@ impl Feature {
     pub fn as_str(self) -> &'static str {
         match self {
             Feature::OpenapiRemoteSources => "openapi.remoteSources",
-            Feature::OpenapiViolationActions => "openapi.violationActions",
-            Feature::ResponseValidation => "response.validation",
-            Feature::ResponseDlp => "response.dlp",
-            Feature::GraphqlSchema => "graphql.schema",
-            Feature::GrpcSchema => "grpc.schema",
             Feature::RatelimitDistributed => "ratelimit.distributed",
-            Feature::RatelimitIdentityKeys => "ratelimit.identityKeys",
             Feature::FeedsVirtualPatches => "feeds.virtualPatches",
             Feature::FeedsIpReputation => "feeds.ipReputation",
             Feature::ExportSiem => "export.siem",
@@ -144,6 +116,12 @@ pub struct PluginRegistry {
     pub exporters: Vec<Arc<dyn DecisionExporter>>,
     /// Rate limiter backends.
     pub limiter_backends: Vec<Arc<dyn LimiterBackend>>,
+    /// Identity keys for rate limits.
+    pub limit_keyers: Vec<Arc<dyn LimitKeyer>>,
+    /// Request guards.
+    pub guards: Vec<Arc<dyn RequestGuard>>,
+    /// Message inspectors.
+    pub message_inspectors: Vec<Arc<dyn MessageInspector>>,
 }
 
 impl PluginRegistry {
@@ -173,6 +151,16 @@ impl PluginRegistry {
         ids.extend(self.exporters.iter().map(|p| mk(p.id(), p.feature())));
         ids.extend(
             self.limiter_backends
+                .iter()
+                .map(|p| mk(p.id(), p.feature())),
+        );
+        ids.extend(self.limit_keyers.iter().map(|p| mk(p.id(), p.feature())));
+        for g in &self.guards {
+            ids.push(mk(g.id(), g.feature()));
+            ids.extend(g.data_ids().iter().map(|id| mk(id, g.feature())));
+        }
+        ids.extend(
+            self.message_inspectors
                 .iter()
                 .map(|p| mk(p.id(), p.feature())),
         );
@@ -241,56 +229,30 @@ pub trait CompiledDetector: Send + Sync {
         ctx: &TxView<'_>,
         out: &mut Findings,
     ) -> Result<(), InspectError>;
-}
-
-/// A response processor plugin (Enterprise 0.2; Community registers none).
-pub trait ResponseProcessor: Send + Sync + 'static {
-    /// Plugin id.
-    fn id(&self) -> &'static str;
-    /// Enterprise feature, `None` for Community.
-    fn feature(&self) -> Option<Feature>;
-    /// Compiles the processor's object from the snapshot.
-    fn compile(
+    /// True when the detector looks at request heads ([`Self::inspect_head`]).
+    fn wants_head(&self) -> bool {
+        false
+    }
+    /// The request head, after route matching and before the head signatures. Fields added to
+    /// `out` are scanned as query values.
+    fn inspect_head(&self, head: &HeadFacts<'_>, out: &mut Decoded) -> Result<(), InspectError> {
+        let _ = (head, out);
+        Ok(())
+    }
+    /// True when the detector decodes request bodies ([`Self::begin_body`]).
+    fn decodes_bodies(&self) -> bool {
+        false
+    }
+    /// Opens a decoder for a request body with the given media type (`None`: absent or not
+    /// valid), or `None` when the request is not this detector's.
+    fn begin_body(
         &self,
-        config: &serde_json::Value,
-    ) -> Result<Box<dyn CompiledResponseProcessor>, CompileError>;
-}
-
-/// What a compiled response processor needs from the gateway.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ResponseNeeds {
-    /// Response headers.
-    pub headers: bool,
-    /// Response body.
-    pub body: bool,
-    /// Largest body the processor inspects.
-    pub max_body_bytes: u64,
-}
-
-/// A compiled response processor.
-pub trait CompiledResponseProcessor: Send + Sync {
-    /// What it needs.
-    fn needs(&self) -> ResponseNeeds;
-    /// Response headers.
-    fn on_headers(&self, head: &ResponseHead<'_>, tx: &TxView<'_>) -> ResponseAction;
-    /// A response body chunk.
-    fn on_body(&self, chunk: &[u8], end_of_stream: bool, tx: &TxView<'_>) -> ResponseAction;
-}
-
-/// What a response processor wants done.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResponseAction {
-    /// Pass through.
-    Continue,
-    /// Replace the response with a block.
-    Block(Reason),
-    /// Change headers and optionally the body.
-    Mutate {
-        /// Headers to set.
-        set_headers: Vec<HeaderPair>,
-        /// Replacement body.
-        body: Option<Bytes>,
-    },
+        tx: &TxView<'_>,
+        media: Option<&MediaRange>,
+    ) -> Option<Box<dyn BodySession>> {
+        let _ = (tx, media);
+        None
+    }
 }
 
 /// One decision as [`DecisionExporter::observe`] sees it: every request, allows that are not
@@ -374,13 +336,39 @@ pub trait LimiterBackend: Send + Sync + 'static {
     fn feature(&self) -> Option<Feature>;
     /// Compiles one rate limit of a policy.
     fn compile(&self, rule: &RateLimitIr) -> Result<Box<dyn CompiledLimiter>, CompileError>;
+    /// Compiles one rate limit of the policy or limit set `scope`: a backend that shares its
+    /// counters between processes keeps equal names of different scopes apart. The default
+    /// ignores the scope.
+    fn compile_scoped(
+        &self,
+        scope: &str,
+        rule: &RateLimitIr,
+    ) -> Result<Box<dyn CompiledLimiter>, CompileError> {
+        let _ = scope;
+        self.compile(rule)
+    }
 }
 
 /// A compiled rate limiter.
 pub trait CompiledLimiter: Send + Sync {
-    /// Synchronous backends return Ready; network backends return Pending (to be handled through
-    /// Step::Pending; the engine does not await it yet and treats it as `BackendError`).
+    /// Synchronous backends return Ready; network backends return Pending, which the adapter
+    /// awaits through `Step::Pending`. A pending future must do nothing before it is first
+    /// polled: the engine may drop it and ask again.
     fn check<'a>(&'a self, key: &'a LimitKey) -> LimitCheck<'a>;
+    /// The answer when the wait for a pending check passed its deadline. The default is
+    /// [`LimitOutcome::BackendError`], which the policy's failure mode decides.
+    fn fallback(&self, key: &LimitKey) -> LimitOutcome {
+        let _ = key;
+        LimitOutcome::BackendError
+    }
+    /// How long a pending check may take.
+    fn timeout(&self) -> Duration {
+        Duration::from_millis(50)
+    }
+    /// Where the limit is counted, for the audit event.
+    fn scope(&self) -> &'static str {
+        crate::audit::RateLimitContext::SCOPE_POD
+    }
 }
 
 /// The key a request is counted under. Opaque bytes built by the engine from the rule's key
@@ -396,6 +384,15 @@ pub trait CompiledLimiter: Send + Sync {
 /// rotating addresses inside its prefix.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LimitKey(pub Bytes);
+
+/// What an identity key was derived from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum IdentityKind {
+    /// A claim of a token whose signature was verified.
+    JwtClaim,
+    /// An API key.
+    ApiKey,
+}
 
 /// The IPv4 address an IPv6 address carries, for the translation and tunnelling prefixes that
 /// stand for one IPv4 host.
@@ -467,6 +464,27 @@ impl LimitKey {
         client_part(&mut out, ip);
         out.extend_from_slice(route.as_bytes());
         LimitKey(Bytes::from(out))
+    }
+
+    /// Key of a verified identity: tag `j` (a JWT claim) or `k` (an API key), then `id`, which
+    /// must be a digest: the key may leave the process.
+    pub fn identity(tag: IdentityKind, id: &[u8; 32]) -> Self {
+        let mut out = Vec::with_capacity(33);
+        out.push(match tag {
+            IdentityKind::JwtClaim => b'j',
+            IdentityKind::ApiKey => b'k',
+        });
+        out.extend_from_slice(id);
+        LimitKey(Bytes::from(out))
+    }
+
+    /// What an identity key was derived from: `jwtClaim`, `apiKey`; `None` for other keys.
+    pub fn identity_kind(&self) -> Option<&'static str> {
+        match self.0.first() {
+            Some(b'j') => Some("jwtClaim"),
+            Some(b'k') => Some("apiKey"),
+            _ => None,
+        }
     }
 
     /// `key` counted for one operation (`x-fastwaf-rate-limit`): tag `o`, the operation index

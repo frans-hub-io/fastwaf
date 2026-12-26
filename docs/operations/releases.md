@@ -16,10 +16,10 @@ transparency log), so you can check where an artifact came from before you run i
 The signing identity of every release artifact is the release workflow at the release tag:
 
 ```text
-https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.1.4
+https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.2.0
 ```
 
-with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.1.4` with the version you verify. To
+with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.2.0` with the version you verify. To
 accept any release of this repository, use `--certificate-identity-regexp` with
 `^https://github\.com/frans-hub-io/fastwaf/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`.
 
@@ -115,7 +115,7 @@ cosign verify-blob \
 ```
 
 The archive is reproducible: it holds sorted entries with zero timestamps and owners, so the same sources give the
-same checksum. The packs inside are the ones the chart installs as the `fastwaf-cve-packs` ConfigMap; see
+same checksum. The packs inside are the ones the controller installs as `FastWafRuleSet` objects; see
 [CVE rule packs](../concepts/cve-packs.md) for how they apply and how to turn them off.
 
 ## Rule pack releases
@@ -157,26 +157,25 @@ oras pull ghcr.io/frans-hub-io/fastwaf-rules:${RULES_VERSION}
 
 ### Use a newer pack with an installed chart
 
-The chart ships the packs of its own version. To run a newer pack without upgrading the binary or the chart, let
-the chart leave the pack ConfigMap alone and fill it from the release. This works offline once the archive is on a
-machine that can reach the cluster, because the controller only reads the ConfigMap:
+The controller installs the packs of its own version as `FastWafRuleSet` objects. To run a newer pack without upgrading
+FastWAF, set `cvePacks.source: external` for the chart, so that the controller writes no packs, and apply the objects made
+from the release. This works offline once the archive is on a machine that can reach the cluster:
 
 ```sh
 tar -xzf fastwaf-rules-${RULES_VERSION}.tar.gz
 
-kubectl -n fastwaf-system create configmap fastwaf-cve-packs \
-  --from-file=fastwaf-rules-${RULES_VERSION}/cve \
-  --dry-run=client -o yaml | kubectl apply -f -
+fastwaf migrate config-maps --file fastwaf-rules-${RULES_VERSION}/cve \
+  --namespace fastwaf-system --default-packs \
+  | kubectl apply --server-side --force-conflicts -f -
 ```
 
-Set `cvePacks.source: external` for the chart (at install, or in the upgrade that switches over) so Helm does not
-render or overwrite `fastwaf-cve-packs`; everything else about the packs (applied by default, per-policy opt-out,
-`cvePacks.default`, `cvePacks.referenceGrantNamespaces`) stays as it was. The ConfigMap name is
-`cvePacks.configMapName`. The controller picks up changes to the ConfigMap. A pack that does not parse keeps
-the last good version in force, and the policy status shows which version applies
-(`status.virtualPatchPacks`). Switching `source` from `chart` to `external` makes Helm delete the ConfigMap it
-rendered before, so no pack applies until the new one exists: create it before the upgrade under another name and switch
-`cvePacks.configMapName` in the same upgrade. To go back to the packs shipped with the chart, set `cvePacks.source: chart`.
+`--default-packs` adds the label `fastwaf.franshub.io/default-pack: "true"`, which makes a pack of the FastWAF namespace apply
+to every policy. Everything else about the packs (per-policy opt-out, `cvePacks.default`,
+`cvePacks.referenceGrantNamespaces`) stays as it was. The packs installed before the switch stay in force until you replace
+or delete them, so there is no gap. A pack that does not load shows `Accepted=False` in its own status and keeps the last
+good version in force; the policy status shows which version applies (`status.virtualPatchPacks`). With
+`cvePacks.source: builtin` the controller updates the packs it installed to its own version again; delete the objects you
+created yourself first.
 
 ## How new CVE rules arrive
 

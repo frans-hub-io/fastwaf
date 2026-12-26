@@ -18,13 +18,15 @@
 //! [`MAX_HANDSHAKES_PER_SOURCE`] per source address (IPv6: per /64). When the listener is
 //! full, the oldest connection that has not sent a byte yet is closed to make room.
 
+use fastwaf_core::Digest;
+use fastwaf_snapshot::tls::file_digest;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use rustls::RootCertStore;
@@ -229,17 +231,13 @@ fn load(cfg: &GatewayTlsConfig) -> Result<Loaded, TlsLoadError> {
     })
 }
 
-type Fingerprint = Vec<Option<(SystemTime, u64)>>;
+type Fingerprint = Vec<Option<Digest>>;
 
 fn fingerprint(cfg: &GatewayTlsConfig) -> Fingerprint {
     [&cfg.cert_file, &cfg.key_file, &cfg.client_ca_file]
         .into_iter()
         .flatten()
-        .map(|p| {
-            std::fs::metadata(p)
-                .ok()
-                .and_then(|m| Some((m.modified().ok()?, m.len())))
-        })
+        .map(|p| file_digest(p))
         .collect()
 }
 

@@ -1,0 +1,465 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwaflistenerpolicies.fastwaf.franshub.io
+  labels:
+    gateway.networking.k8s.io/policy: direct
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - gateway-api
+    - fastwaf
+    kind: FastWafListenerPolicy
+    listKind: FastWafListenerPolicyList
+    plural: fastwaflistenerpolicies
+    shortNames:
+    - fwlp
+    singular: fastwaflistenerpolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.targetRefs[*].name
+      name: Gateway
+      type: string
+    - jsonPath: .spec.targetRefs[*].sectionName
+      name: Listener
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            description: Limits and HTTP settings for the listeners of the target Gateways.
+            required:
+            - targetRefs
+            x-kubernetes-validations:
+            - rule: has(self.limits) || has(self.udp) || has(self.http)
+              message: limits, udp or http is required
+            properties:
+              targetRefs:
+                type: array
+                minItems: 1
+                maxItems: 16
+                description: Gateways in this namespace; with sectionName, one listener.
+                items:
+                  type: object
+                  required:
+                  - kind
+                  - name
+                  properties:
+                    group:
+                      type: string
+                      default: gateway.networking.k8s.io
+                      enum:
+                      - gateway.networking.k8s.io
+                      description: Group of the target.
+                    kind:
+                      type: string
+                      enum:
+                      - Gateway
+                      description: Kind of the target.
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Name of the target, in the namespace of this object.
+                    sectionName:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Listener name. Without it the policy applies to every listener of the Gateway, and a policy for one listener wins field by field.
+                  description: A Gateway, or one of its listeners.
+                x-kubernetes-validations:
+                - rule: 'self.all(a, self.exists_one(b, a.name == b.name && (has(a.sectionName) ? a.sectionName : '''') == (has(b.sectionName) ? b.sectionName : '''')))'
+                  message: targetRefs must be unique by name and sectionName
+              limits:
+                type: object
+                minProperties: 1
+                description: Connection limits of TCP and TLS listeners; the CIDR lists and the per-source rate also apply to UDP listeners.
+                properties:
+                  maxConnections:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Open connections per listener and proxy pod.
+                  maxConnectionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Open connections per source address (IPv6 per /64) and proxy pod.
+                  connectionRatePerSource:
+                    type: object
+                    required:
+                    - requests
+                    - periodMs
+                    description: 'New connections (UDP: new sessions) per source address and proxy pod.'
+                    properties:
+                      requests:
+                        type: integer
+                        minimum: 1
+                        maximum: 4294967295
+                        description: Connections per period.
+                      periodMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: Period in milliseconds.
+                      burst:
+                        type: integer
+                        minimum: 1
+                        maximum: 4294967295
+                        description: 'Burst size (default: requests).'
+                  allowCidrs:
+                    type: array
+                    maxItems: 64
+                    x-kubernetes-list-type: set
+                    description: When not empty, only sources in these CIDRs are accepted.
+                    items:
+                      type: string
+                      maxLength: 49
+                      x-kubernetes-validations:
+                      - rule: isCIDR(self)
+                        message: must be a CIDR, for example 198.51.100.0/24
+                  denyCidrs:
+                    type: array
+                    maxItems: 64
+                    x-kubernetes-list-type: set
+                    description: Sources in these CIDRs are refused; checked before allowCidrs.
+                    items:
+                      type: string
+                      maxLength: 49
+                      x-kubernetes-validations:
+                      - rule: isCIDR(self)
+                        message: must be a CIDR, for example 203.0.113.0/24
+                  idleTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 86400000
+                    description: A TCP connection with no byte in either direction for this long is closed (default 10 min).
+                  writeStallTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 600000
+                    description: A connection whose queued bytes make no write progress for this long is closed (default 30 s).
+                  socketBufferBytes:
+                    type: integer
+                    minimum: 4096
+                    maximum: 4194304
+                    description: SO_SNDBUF and SO_RCVBUF the proxy asks for on this listener's client sockets and its upstream sockets (UDP upstream sockets get SO_RCVBUF); the kernel doubles the value (default from the chart, 32768). At most the platform maximum, which defaults to 32768.
+                  maxSilentConnectionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Connections without a byte in either direction that one source address (IPv6 per /64) may hold per listener and proxy pod; a new one beyond it closes the source's oldest silent connection once that one has been silent for 2 s (default 16).
+                x-kubernetes-validations:
+                - rule: '!has(self.maxConnections) || !has(self.maxConnectionsPerSource) || self.maxConnectionsPerSource <= self.maxConnections'
+                  message: maxConnectionsPerSource must not exceed maxConnections
+              udp:
+                type: object
+                minProperties: 1
+                description: Session limits of UDP listeners.
+                properties:
+                  maxSessions:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per listener and proxy pod.
+                  maxSessionsPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per source address and proxy pod.
+                  idleTimeoutMs:
+                    type: integer
+                    minimum: 1000
+                    maximum: 3600000
+                    description: A session without a datagram for this long ends.
+                  maxDatagramBytes:
+                    type: integer
+                    minimum: 1
+                    maximum: 65507
+                    description: Larger datagrams are dropped (default 8192).
+                  replyRatio:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                    description: Bytes sent to a client are at most replyRatio times the bytes received from it plus replyAllowanceBytes (default 3).
+                  replyAllowanceBytes:
+                    type: integer
+                    minimum: 0
+                    maximum: 1048576
+                    description: See replyRatio (default 4096). Granted only once the session is confirmed; before that a client gets at most min(3, replyRatio) times the bytes received from it.
+                  maxUnconfirmedSessions:
+                    type: integer
+                    minimum: 1
+                    maximum: 1000000
+                    description: Sessions per listener and proxy pod that are not confirmed yet (no client datagram after the backend's first reply). When full, a new session closes an unconfirmed one of the source that holds the most of them (default a quarter of maxSessions).
+                x-kubernetes-validations:
+                - rule: '!has(self.maxSessions) || !has(self.maxSessionsPerSource) || self.maxSessionsPerSource <= self.maxSessions'
+                  message: maxSessionsPerSource must not exceed maxSessions
+                - rule: '!has(self.maxSessions) || !has(self.maxUnconfirmedSessions) || self.maxUnconfirmedSessions <= self.maxSessions'
+                  message: maxUnconfirmedSessions must not exceed maxSessions
+              http:
+                type: object
+                minProperties: 1
+                description: Settings of HTTP and HTTPS listeners. Alpha; fields may change. They have no effect on TCP, TLS and UDP listeners.
+                properties:
+                  timeouts:
+                    type: object
+                    minProperties: 1
+                    description: Timeouts in milliseconds.
+                    properties:
+                      requestHeaderMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: From the first byte of a request to the end of its header fields (default 10 s).
+                      bodyIdleMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: The longest pause while a request body is read (default 30 s).
+                      keepAliveMs:
+                        type: integer
+                        minimum: 1
+                        maximum: 86400000
+                        description: An open connection without a request in progress is closed after this long (default 60 s).
+                      requestMs:
+                        type: integer
+                        minimum: 0
+                        maximum: 86400000
+                        description: The whole request, for route rules without their own timeouts.request; 0 is no limit (default 0).
+                      backendRequestMs:
+                        type: integer
+                        minimum: 0
+                        maximum: 86400000
+                        description: One request to a backend, for route rules without their own timeouts.backendRequest; 0 is no limit (default 0).
+                    x-kubernetes-validations:
+                    - rule: '!has(self.requestMs) || !has(self.backendRequestMs) || self.requestMs == 0 || self.backendRequestMs <= self.requestMs'
+                      message: backendRequestMs must not exceed requestMs
+                  http2:
+                    type: object
+                    minProperties: 1
+                    description: HTTP/2 limits of client connections.
+                    properties:
+                      maxConcurrentStreams:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Open streams per connection (default 100).
+                      streamWindowBytes:
+                        type: integer
+                        minimum: 65535
+                        maximum: 16777216
+                        description: Receive window of one stream (default 65535).
+                      connectionWindowBytes:
+                        type: integer
+                        minimum: 65535
+                        maximum: 16777216
+                        description: Receive window of one connection (default 1048576).
+                      maxFrameBytes:
+                        type: integer
+                        minimum: 16384
+                        maximum: 1048576
+                        description: Largest frame accepted (default 16384).
+                      maxPendingResets:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Streams a client may reset before the proxy has finished with them; beyond that the connection is closed (default 20).
+                  headers:
+                    type: object
+                    minProperties: 1
+                    description: Limits of a request head, for HTTP/1.1 and HTTP/2.
+                    properties:
+                      maxCount:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Header fields (default 100).
+                      maxBytes:
+                        type: integer
+                        minimum: 1024
+                        maximum: 1048576
+                        description: Bytes of all header fields (default 32768).
+                      maxRequestLineBytes:
+                        type: integer
+                        minimum: 256
+                        maximum: 65536
+                        description: Bytes of the request line, or of the HTTP/2 path (default 8192).
+                  relaxations:
+                    type: array
+                    maxItems: 3
+                    x-kubernetes-list-type: set
+                    description: Strict HTTP/1.1 parsing rules this listener gives up for old clients. The request to the backend is always written anew without the relaxed form. An empty list on one listener undoes the list of the Gateway.
+                    items:
+                      type: string
+                      enum:
+                      - ChunkExtensions
+                      - FoldedHeaders
+                      - RepeatedContentLength
+                  clientAddress:
+                    type: object
+                    minProperties: 1
+                    description: Where the client address comes from. Without trustedProxies it is the peer of the connection.
+                    properties:
+                      proxyProtocol:
+                        type: boolean
+                        description: Every connection starts with a PROXY protocol header (version 1 or 2). Only peers in trustedProxies may connect.
+                      trustedProxies:
+                        type: array
+                        maxItems: 64
+                        x-kubernetes-list-type: set
+                        description: Peers whose PROXY protocol header and header fields are believed.
+                        items:
+                          type: string
+                          maxLength: 49
+                          x-kubernetes-validations:
+                          - rule: isCIDR(self) && cidr(self).prefixLength() > 0
+                            message: must be a CIDR with a prefix longer than 0, for example 198.51.100.0/24
+                      header:
+                        type: string
+                        enum:
+                        - None
+                        - XForwardedFor
+                        - Forwarded
+                        - XRealIp
+                        - Custom
+                        description: Request header with the client address; read only when the peer is one of trustedProxies.
+                      customHeader:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                        pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        description: Header name for header Custom.
+                      trustedHops:
+                        type: integer
+                        minimum: 0
+                        maximum: 16
+                        description: Hops trusted by position, counting the peer as the first (default 0).
+                    x-kubernetes-validations:
+                    - rule: '(has(self.header) && self.header == ''Custom'') == has(self.customHeader)'
+                      message: customHeader is required with header Custom and not allowed without it
+                  cache:
+                    type: object
+                    description: Memory of each proxy for responses that route policies allow to be cached. Without it nothing is cached. The memory is taken from the budget of the proxy, of which all caches together may use half.
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: false on one listener undoes the cache of the Gateway (default true).
+                      maxBytes:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                        maximum: 1073741824
+                        description: Memory for responses (default 67108864).
+                      maxEntryBytes:
+                        type: integer
+                        format: int64
+                        minimum: 1
+                        maximum: 1073741824
+                        description: The largest response that is stored; at most maxBytes (default 1048576).
+                      maxTtlSeconds:
+                        type: integer
+                        minimum: 1
+                        maximum: 2592000
+                        description: No response is served from the cache for longer (default 86400).
+                    x-kubernetes-validations:
+                    - rule: '!has(self.maxBytes) || !has(self.maxEntryBytes) || self.maxEntryBytes <= self.maxBytes'
+                      message: maxEntryBytes must not exceed maxBytes
+                  webSocketOverHttp2:
+                    type: boolean
+                    description: Offers WebSocket over HTTP/2 (RFC 8441) to clients (default false).
+                  http3:
+                    type: object
+                    description: Offers HTTP/3 on the UDP port with the number of the listener. HTTPS listeners only; a UDP listener keeps its port.
+                    properties:
+                      enabled:
+                        type: boolean
+                        description: false on one listener undoes the setting of the Gateway (default true).
+                      maxConnections:
+                        type: integer
+                        minimum: 1
+                        maximum: 100000
+                        description: Open HTTP/3 connections of the port per proxy, within limits.maxConnections (default 1000).
+                      maxConcurrentStreams:
+                        type: integer
+                        minimum: 1
+                        maximum: 1000
+                        description: Open requests per connection (default 100).
+                      advertisedPort:
+                        type: integer
+                        minimum: 1
+                        maximum: 65535
+                        description: The port clients are told about, when it differs from the port of the listener.
+                      advertisedSeconds:
+                        type: integer
+                        minimum: 0
+                        maximum: 31536000
+                        description: How long clients may remember the offer (default 86400). With 0 it is not made.
+          status:
+            type: object
+            description: 'Accepted: whether the settings apply to at least one listener.'
+            properties:
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - type
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  - lastTransitionTime
+                  properties:
+                    type:
+                      type: string
+                      maxLength: 316
+                    status:
+                      type: string
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                    reason:
+                      type: string
+                      maxLength: 1024
+                    message:
+                      type: string
+                      maxLength: 32768
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                    lastTransitionTime:
+                      type: string
+                      format: date-time

@@ -1,0 +1,180 @@
+[signatures]
+plain get: allow 0 allowed score 0/0
+sql injection in the query: block 403 signature_score score 5/5 rules 942100
+union select: block 403 signature_score score 20/5 rules 942270,942360,942100,942190
+script tag in the query: block 403 signature_score score 20/5 rules 941100,941110,941160,941390
+path traversal: block 403 signature_score score 25/5 rules 930100,930110,930110.full,930120,932160
+shell command: block 403 signature_score score 10/5 rules 930120,932160
+double encoded traversal: block 403 signature_score score 20/5 rules 930100,930110,930110.full,930120
+scanner user agent: block 403 signature_score score 5/5 rules 913100
+template expression in a header: block 403 signature_score score 5/5 rules 944150
+sql injection in a form: block 403 signature_score score 5/5 rules 942100
+sql injection in json: block 403 signature_score score 15/5 rules 942270,942100,942190
+malformed json: block 400 parse_error score 0/5
+unusual characters: allow 0 allowed score 0/0
+excluded path: block 403 signature_score score 5/5 rules 942100
+denied path: allow 0 allowed score 0/0
+allowed path: block 403 signature_score score 5/5 rules 942100
+custom signature: allow 0 allowed score 0/0
+virtual patch: allow 0 allowed score 0/0
+declared operation: allow 0 allowed score 0/0
+parameter above its maximum: allow 0 allowed score 0/0
+missing required parameter: allow 0 allowed score 0/0
+undeclared parameter: allow 0 allowed score 0/0
+undeclared method: allow 0 allowed score 0/0
+undeclared path: allow 0 allowed score 0/0
+valid body: allow 0 allowed score 0/0
+body of a wrong type: allow 0 allowed score 0/0
+undeclared body field: allow 0 allowed score 0/0
+path parameter of a wrong format: allow 0 allowed score 0/0
+
+[paranoid]
+plain get: allow 0 allowed score 0/0
+sql injection in the query: block 403 signature_score score 25/5 rules 932350,942180,942330,942390,942100
+union select: block 403 signature_score score 50/5 rules 932350,942270,942360,942200,942260,942361,942362,942480,942100,942190
+script tag in the query: block 403 signature_score score 28/5 rules 942431,941100,941110,941160,941390,941320
+path traversal: block 403 signature_score score 33/5 rules 930100,932236,942460,930110,930110.full,930120,932160
+shell command: block 403 signature_score score 15/5 rules 932236,930120,932160
+double encoded traversal: block 403 signature_score score 28/5 rules 920230,930100,930110,930110.full,930120,920272
+scanner user agent: block 403 signature_score score 5/5 rules 913100
+template expression in a header: block 403 signature_score score 10/5 rules 944150,944151
+sql injection in a form: block 403 signature_score score 40/5 rules 942180,942300,942440,942520,942100,932240,942390,942511
+sql injection in json: block 403 signature_score score 30/5 rules 942270,942200,942260,942480,942100,942190
+malformed json: block 400 parse_error score 0/5
+unusual characters: block 403 signature_score score 19/5 rules 942460,920272,942370,942430,942431
+excluded path: block 403 signature_score score 20/5 rules 942180,942330,942390,942100
+denied path: allow 0 allowed score 0/0
+allowed path: block 403 signature_score score 25/5 rules 932350,942180,942330,942390,942100
+custom signature: allow 0 allowed score 0/0
+virtual patch: allow 0 allowed score 0/0
+declared operation: allow 0 allowed score 0/0
+parameter above its maximum: allow 0 allowed score 0/0
+missing required parameter: allow 0 allowed score 0/0
+undeclared parameter: allow 0 allowed score 0/0
+undeclared method: allow 0 allowed score 0/0
+undeclared path: allow 0 allowed score 0/0
+valid body: allow 0 allowed score 0/0
+body of a wrong type: allow 0 allowed score 0/0
+undeclared body field: allow 0 allowed score 0/0
+path parameter of a wrong format: allow 0 allowed score 0/0
+
+[monitor]
+plain get: allow 0 allowed score 0/0
+sql injection in the query: log 0 signature_score score 5/5 would-be block rules 942100
+union select: log 0 signature_score score 20/5 would-be block rules 942270,942360,942100,942190
+script tag in the query: log 0 signature_score score 20/5 would-be block rules 941100,941110,941160,941390
+path traversal: log 0 signature_score score 25/5 would-be block rules 930100,930110,930110.full,930120,932160
+shell command: log 0 signature_score score 10/5 would-be block rules 930120,932160
+double encoded traversal: log 0 signature_score score 20/5 would-be block rules 930100,930110,930110.full,930120
+scanner user agent: log 0 signature_score score 5/5 would-be block rules 913100
+template expression in a header: log 0 signature_score score 5/5 would-be block rules 944150
+sql injection in a form: log 0 signature_score score 5/5 would-be block rules 942100
+sql injection in json: log 0 signature_score score 15/5 would-be block rules 942270,942100,942190
+malformed json: log 0 parse_error score 0/5 would-be block
+unusual characters: allow 0 allowed score 0/0
+excluded path: log 0 signature_score score 5/5 would-be block rules 942100
+denied path: allow 0 allowed score 0/0
+allowed path: log 0 signature_score score 5/5 would-be block rules 942100
+custom signature: allow 0 allowed score 0/0
+virtual patch: allow 0 allowed score 0/0
+declared operation: allow 0 allowed score 0/0
+parameter above its maximum: allow 0 allowed score 0/0
+missing required parameter: allow 0 allowed score 0/0
+undeclared parameter: allow 0 allowed score 0/0
+undeclared method: allow 0 allowed score 0/0
+undeclared path: allow 0 allowed score 0/0
+valid body: allow 0 allowed score 0/0
+body of a wrong type: allow 0 allowed score 0/0
+undeclared body field: allow 0 allowed score 0/0
+path parameter of a wrong format: allow 0 allowed score 0/0
+
+[strict]
+plain get: block 403 openapi_violation score 5/5
+sql injection in the query: block 403 openapi_violation score 10/5 rules 942100
+union select: block 403 openapi_violation score 25/5 rules 942270,942360,942100,942190
+script tag in the query: block 403 openapi_violation score 25/5 rules 941100,941110,941160,941390
+path traversal: block 403 openapi_violation score 30/5 rules 930100,930110,930110.full,930120,932160
+shell command: block 403 openapi_violation score 15/5 rules 930120,932160
+double encoded traversal: block 403 openapi_violation score 25/5 rules 930100,930110,930110.full,930120
+scanner user agent: block 403 openapi_violation score 10/5 rules 913100
+template expression in a header: block 403 openapi_violation score 10/5 rules 944150
+sql injection in a form: block 403 openapi_violation score 10/5 rules 942100
+sql injection in json: block 403 openapi_violation score 20/5 rules 942270,942100,942190
+malformed json: block 400 parse_error score 5/5
+unusual characters: block 403 openapi_violation score 5/5
+excluded path: block 403 openapi_violation score 10/5 rules 942100
+denied path: block 403 openapi_violation score 5/5
+allowed path: block 403 openapi_violation score 10/5 rules 942100
+custom signature: block 403 openapi_violation score 5/5
+virtual patch: block 403 openapi_violation score 5/5
+declared operation: allow 0 allowed score 0/0 operation listOrders
+parameter above its maximum: block 403 openapi_violation score 5/5 operation listOrders
+missing required parameter: block 403 openapi_violation score 5/5 operation listOrders
+undeclared parameter: block 403 openapi_violation score 5/5 operation listOrders
+undeclared method: block 403 openapi_violation score 5/5
+undeclared path: block 403 openapi_violation score 5/5
+valid body: allow 0 allowed score 0/0 operation createOrder
+body of a wrong type: block 403 openapi_violation score 5/5 operation createOrder
+undeclared body field: block 403 openapi_violation score 5/5 operation createOrder
+path parameter of a wrong format: block 403 openapi_violation score 5/5 operation getOrder
+
+[tuned]
+plain get: allow 0 allowed score 0/0
+sql injection in the query: block 403 signature_score score 5/5 rules 942100
+union select: block 403 signature_score score 20/5 rules 942270,942360,942100,942190
+script tag in the query: block 403 signature_score score 20/5 rules 941100,941110,941160,941390
+path traversal: block 403 signature_score score 25/5 rules 930100,930110,930110.full,930120,932160
+shell command: block 403 signature_score score 10/5 rules 930120,932160
+double encoded traversal: block 403 signature_score score 20/5 rules 930100,930110,930110.full,930120
+scanner user agent: block 403 signature_score score 5/5 rules 913100
+template expression in a header: block 403 signature_score score 5/5 rules 944150
+sql injection in a form: block 403 signature_score score 5/5 rules 942100
+sql injection in json: block 403 signature_score score 15/5 rules 942270,942100,942190
+malformed json: block 400 parse_error score 0/5
+unusual characters: allow 0 allowed score 0/0
+excluded path: log 0 allowed score 0/5 rules 942100
+denied path: block 403 static_deny score 0/5
+allowed path: allow 0 allowed score 0/0
+custom signature: allow 0 allowed score 0/0
+virtual patch: allow 0 allowed score 0/0
+declared operation: allow 0 allowed score 0/0
+parameter above its maximum: allow 0 allowed score 0/0
+missing required parameter: allow 0 allowed score 0/0
+undeclared parameter: allow 0 allowed score 0/0
+undeclared method: allow 0 allowed score 0/0
+undeclared path: allow 0 allowed score 0/0
+valid body: allow 0 allowed score 0/0
+body of a wrong type: allow 0 allowed score 0/0
+undeclared body field: allow 0 allowed score 0/0
+path parameter of a wrong format: allow 0 allowed score 0/0
+
+[custom]
+plain get: allow 0 allowed score 0/0
+sql injection in the query: block 403 signature_score score 5/5 rules 942100
+union select: block 403 signature_score score 20/5 rules 942270,942360,942100,942190
+script tag in the query: block 403 signature_score score 20/5 rules 941100,941110,941160,941390
+path traversal: block 403 signature_score score 25/5 rules 930100,930110,930110.full,930120,932160
+shell command: block 403 signature_score score 10/5 rules 930120,932160
+double encoded traversal: block 403 signature_score score 20/5 rules 930100,930110,930110.full,930120
+scanner user agent: block 403 signature_score score 5/5 rules 913100
+template expression in a header: block 403 signature_score score 5/5 rules 944150
+sql injection in a form: block 403 signature_score score 5/5 rules 942100
+sql injection in json: block 403 signature_score score 15/5 rules 942270,942100,942190
+malformed json: block 400 parse_error score 0/5
+unusual characters: allow 0 allowed score 0/0
+excluded path: block 403 signature_score score 5/5 rules 942100
+denied path: allow 0 allowed score 0/0
+allowed path: block 403 signature_score score 5/5 rules 942100
+custom signature: block 403 signature_score score 5/5 rules shop.0001
+virtual patch: block 403 virtual_patch score 0/5 rules shop-pack-0001
+declared operation: allow 0 allowed score 0/0
+parameter above its maximum: allow 0 allowed score 0/0
+missing required parameter: allow 0 allowed score 0/0
+undeclared parameter: allow 0 allowed score 0/0
+undeclared method: allow 0 allowed score 0/0
+undeclared path: allow 0 allowed score 0/0
+valid body: allow 0 allowed score 0/0
+body of a wrong type: allow 0 allowed score 0/0
+undeclared body field: allow 0 allowed score 0/0
+path parameter of a wrong format: allow 0 allowed score 0/0
+

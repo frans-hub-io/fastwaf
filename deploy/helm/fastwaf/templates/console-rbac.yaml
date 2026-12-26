@@ -8,7 +8,7 @@ metadata:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
 rules:
   - apiGroups: [fastwaf.franshub.io]
-    resources: [fastwafpolicies]
+    resources: [fastwafpolicies, fastwafapispecs, fastwafrulesets, fastwafinstallations]
     verbs: [get, list, watch]
   - apiGroups: [gateway.networking.k8s.io]
     resources: [gateways, httproutes, grpcroutes, gatewayclasses, referencegrants]
@@ -45,7 +45,7 @@ rules:
     verbs: [list, watch]
   - apiGroups: [""]
     resources: [configmaps]
-    resourceNames: [fastwaf-entitlements]
+    resourceNames: [fastwaf-entitlements{{ if .Values.feed.enabled }}, fastwaf-feed-state{{ end }}]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -72,6 +72,9 @@ metadata:
   labels:
     {{- include "fastwaf.componentLabels" (dict "root" . "component" "console") | nindent 4 }}
 rules:
+  - apiGroups: [fastwaf.franshub.io]
+    resources: [fastwafconsoleaccesses]
+    verbs: [get, list, watch]
   - apiGroups: [coordination.k8s.io]
     resources: [leases]
     verbs: [create]

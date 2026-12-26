@@ -329,6 +329,40 @@ pub fn pointer_path(ptr: &str) -> String {
         .collect()
 }
 
+/// The blocks of the inspection plugins that `s` sets, as paths in the settings.
+pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if let Some(ri) = &s.response_inspection {
+        if ri.validation.is_some() {
+            out.push("responseInspection.validation");
+        } else if ri.dlp.is_none() {
+            out.push("responseInspection");
+        }
+        if ri.dlp.is_some() {
+            out.push("responseInspection.dlp");
+        }
+    }
+    if let Some(p) = &s.protocols {
+        for (path, set) in [
+            ("protocols.graphql", p.graphql.is_some()),
+            ("protocols.grpc", p.grpc.is_some()),
+            ("protocols.websocket", p.websocket.is_some()),
+            ("protocols.ai", p.ai.is_some()),
+        ] {
+            if set {
+                out.push(path);
+            }
+        }
+    }
+    if s.ip_reputation.is_some() {
+        out.push("ipReputation");
+    }
+    if s.ddos_protection.is_some() {
+        out.push("ddosProtection");
+    }
+    out
+}
+
 fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField>) {
     let mut push = |path: String, feature: Feature| out.push(EnterpriseField { path, feature });
     if let Some(openapi) = &s.openapi {
@@ -346,18 +380,9 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
                 }
             }
         }
-        if openapi.violation_actions.is_some() {
-            push(
-                format!("{base}.openapi.violationActions"),
-                Feature::OpenapiViolationActions,
-            );
-        }
     }
     for (i, rl) in s.rate_limits.iter().flatten().enumerate() {
         let p = format!("{base}.rateLimits[{i}]");
-        if matches!(rl.key.as_str(), "jwtClaim" | "apiKey") || rl.identity.is_some() {
-            push(format!("{p}.key"), Feature::RatelimitIdentityKeys);
-        }
         if rl.distributed == Some(true) {
             push(format!("{p}.distributed"), Feature::RatelimitDistributed);
         }
@@ -367,22 +392,6 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
             format!("{base}.payloadCapture"),
             Feature::EventsPayloadCapture,
         );
-    }
-    if let Some(ri) = &s.response_inspection {
-        let dlp = ri.get("dlp").is_some();
-        let validation = ri.get("validation").is_some() || !dlp;
-        if validation {
-            push(
-                format!("{base}.responseInspection"),
-                Feature::ResponseValidation,
-            );
-        }
-        if dlp {
-            push(
-                format!("{base}.responseInspection.dlp"),
-                Feature::ResponseDlp,
-            );
-        }
     }
 }
 
@@ -443,24 +452,18 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
         .into_iter()
         .flatten()
     {
-        if let Some(openapi) = &mut s.openapi {
-            openapi.violation_actions = None;
-            if let Some(sources) = &mut openapi.sources {
-                sources.retain(|src| src.url.is_none() && src.git.is_none() && src.oci.is_none());
-                for src in sources.iter_mut() {
-                    src.refresh_interval = None;
-                    src.signature = None;
-                }
+        if let Some(sources) = s.openapi.as_mut().and_then(|o| o.sources.as_mut()) {
+            sources.retain(|src| src.url.is_none() && src.git.is_none() && src.oci.is_none());
+            for src in sources.iter_mut() {
+                src.refresh_interval = None;
+                src.signature = None;
             }
         }
         if let Some(rls) = &mut s.rate_limits {
-            rls.retain(|rl| !matches!(rl.key.as_str(), "jwtClaim" | "apiKey"));
             for rl in rls.iter_mut() {
                 rl.distributed = None;
-                rl.identity = None;
             }
         }
-        s.response_inspection = None;
         s.payload_capture = None;
     }
     out

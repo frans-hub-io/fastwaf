@@ -7,9 +7,12 @@
 //!
 //! What differs from a cluster:
 //!
-//! - `configMapRef` sources (OpenAPI, rule sets, CVE packs) read the ConfigMaps given in the
-//!   input; [`SpecFile`]s stand in for OpenAPI sources by name or file name. A policy that names
-//!   no OpenAPI source gets each spec file as a `file` source.
+//! - `apiSpecRef`, `ruleSetRefs` and `virtualPatchRefs` read the `FastWafApiSpec` and
+//!   `FastWafRuleSet` objects given in the input; [`SpecFile`]s stand in for OpenAPI sources by
+//!   name or file name. A policy that names no OpenAPI source gets each spec file as a `file`
+//!   source.
+//! - A `FastWafInstallation` named `default` in the input is applied over the configuration, as
+//!   in a cluster; one that is refused is left out with a note.
 //! - A Gateway, HTTPRoute or GRPCRoute that a policy targets but the input lacks is stood in by
 //!   a minimal object (a Gateway of class [`OFFLINE_CLASS`] with an `http` listener on port 80,
 //!   a route with one rule attached to a Gateway); a missing GatewayClass gets the controller
@@ -26,23 +29,26 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::Engine as _;
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
-use fastwaf_core::{BoxFut, Digest, Feature, GatewayKind, PolicyKey, RouteKind};
+use fastwaf_core::{BoxFut, Digest, Feature, GatewayKind, PluginRegistry, PolicyKey, RouteKind};
 use fastwaf_glue::GlueGenerator;
+use fastwaf_ir::plugins::ids;
 use fastwaf_snapshot::Manifest;
-use k8s_openapi::api::core::v1::ConfigMap;
 use kube::core::DynamicObject;
 use serde_json::{Value, json};
 
 use crate::analyze::{Analysis, analyze};
+use crate::apispec::{self, ApiSpecType, FastWafApiSpec, FastWafApiSpecSpec};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
-use crate::config::{ControllerConfig, RouteAttachment, Switch};
+use crate::config::{ControllerConfig, DistributedRateLimits, RouteAttachment, Switch};
 use crate::crd::{
     FastWafPolicy, FastWafPolicyStatus, FileSourceSpec, OpenApiSourceSpec, OpenApiSpec,
     PolicySettings,
 };
 use crate::entitlements::EntitlementState;
+use crate::installation::{self, FastWafInstallation, FastWafInstallationSpec, InForce};
 use crate::model::{
     ClassView, GATEWAY_GROUP, GatewayView, NsName, PolicyView, RouteKey, RouteParentStatusView,
     RouteView, World,
@@ -52,7 +58,8 @@ use crate::plugin::{
     ControllerPlugins, FetchedDocument, PolicySource, ReferenceGrantIndex, SourceCtx, SourceError,
     SourceKind, SourceLimits, SourceSpec,
 };
-use crate::sources::{FileSource, InlineSource, config_map_document};
+use crate::ruleset::{self, FastWafRuleSet};
+use crate::sources::{FileSource, InlineSource};
 use crate::status::{DeliveryState, StatusInput, policy_state, policy_status};
 
 /// GatewayClass of stand-in Gateways.
@@ -72,8 +79,8 @@ const FIRST_CREATED: i64 = 946_684_800;
 pub struct SpecFile {
     /// `openapi.sources[].name` this file stands in for (`NAME=`); `None` matches by file name.
     pub source: Option<String>,
-    /// File name (last path segment), matched against a `configMapRef` key, the last segment of
-    /// a `file` path, or a source name equal to the file stem.
+    /// File name (last path segment): its stem is matched against `apiSpecRef.name` and the
+    /// source name, the whole name against the last segment of a `file` path.
     pub file_name: String,
     /// Content.
     pub bytes: Vec<u8>,
@@ -114,9 +121,9 @@ impl SpecFile {
             return *name == src.name;
         }
         let last = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
-        src.config_map_ref
+        src.api_spec_ref
             .as_ref()
-            .is_some_and(|r| r.key == self.file_name)
+            .is_some_and(|r| r.name == self.stem())
             || src
                 .file
                 .as_ref()
@@ -144,8 +151,13 @@ pub struct OfflineInput {
     pub probe_routes: bool,
     /// Built-in rule set (default: the embedded CRS v4.31.0).
     pub builtin: Option<BuiltinRules>,
-    /// Installed CVE rule pack documents by key (`None`: no installed pack applies).
-    pub installed_packs: Option<BTreeMap<String, Vec<u8>>>,
+    /// CVE rule packs installed in the controller namespace for every policy, besides the
+    /// labelled `FastWafRuleSet` objects of that namespace in `documents`.
+    pub installed_packs: Vec<FastWafRuleSet>,
+    /// Data-plane plugins of this build; policies are compiled with them.
+    pub plugins: PluginRegistry,
+    /// Enterprise features to treat as licensed (offline tools read no license).
+    pub granted: BTreeSet<Feature>,
 }
 
 impl OfflineInput {
@@ -161,7 +173,9 @@ impl OfflineInput {
             gateway_kind: GatewayKind::EnvoyGateway,
             probe_routes: false,
             builtin: None,
-            installed_packs: None,
+            installed_packs: Vec::new(),
+            plugins: PluginRegistry::new(),
+            granted: BTreeSet::new(),
         }
     }
 }
@@ -368,7 +382,11 @@ fn known_kind(group: &str, kind: &str, api_version: &str) -> bool {
                 GATEWAY_GROUP,
                 "GatewayClass" | "Gateway" | "HTTPRoute" | "GRPCRoute" | "ReferenceGrant"
             )
-            | ("", "ConfigMap" | "Namespace")
+            | (
+                crate::crd::GROUP,
+                apispec::KIND | ruleset::KIND | installation::KIND
+            )
+            | ("", "Namespace")
     ) || (group == fastwaf_glue::kgateway::GROUP
         && matches!(kind, "GatewayExtension" | "TrafficPolicy")
         && api_version == fastwaf_glue::kgateway::API_VERSION)
@@ -420,6 +438,44 @@ fn check_names(v: &Value, group: &str, kind: &str) -> Result<(), String> {
                     format!("spec.targetRefs[{i}].sectionName"),
                 )?;
             }
+            for block in ["defaults", "overrides"] {
+                for (path, keys) in [
+                    ("/openapi/sources", Some("apiSpecRef")),
+                    ("/signatures/ruleSetRefs", None),
+                    ("/virtualPatchRefs", None),
+                    ("/ipReputation/ruleSetRefs", None),
+                ] {
+                    let refs = spec
+                        .and_then(|s| s.get(block))
+                        .and_then(|b| b.pointer(path))
+                        .and_then(Value::as_array);
+                    for (i, item) in refs.into_iter().flatten().enumerate() {
+                        let mut at = format!("spec.{block}{}[{i}]", path.replace('/', "."));
+                        let target = match keys {
+                            Some(k) => {
+                                at = format!("{at}.{k}");
+                                item.get(k)
+                            }
+                            None => Some(item),
+                        };
+                        let Some(target) = target else { continue };
+                        field(target, "name", false, format!("{at}.name"))?;
+                        field(target, "namespace", true, format!("{at}.namespace"))?;
+                    }
+                }
+                for path in [
+                    "/protocols/graphql/schemaRef",
+                    "/protocols/grpc/descriptorSetRef",
+                ] {
+                    let target = spec
+                        .and_then(|s| s.get(block))
+                        .and_then(|b| b.pointer(path));
+                    let Some(target) = target else { continue };
+                    let at = format!("spec.{block}{}", path.replace('/', "."));
+                    field(target, "name", false, format!("{at}.name"))?;
+                    field(target, "namespace", true, format!("{at}.namespace"))?;
+                }
+            }
         }
         (GATEWAY_GROUP, "Gateway") => {
             for (i, l) in list("listeners").into_iter().enumerate() {
@@ -463,9 +519,8 @@ pub fn controller_name_for(kind: GatewayKind) -> Option<&'static str> {
         .and_then(|g| g.controller_names().first().copied())
 }
 
-/// ConfigMaps and spec files for `configMapRef` and `file` sources.
+/// Spec files standing in for `file` sources.
 struct OfflineDocs {
-    config_maps: BTreeMap<NsName, ConfigMap>,
     specs: Vec<SpecFile>,
 }
 
@@ -487,63 +542,56 @@ impl OfflineDocs {
     }
 }
 
-/// `configMapRef` over the input ConfigMaps (and spec files standing in for OpenAPI sources).
-struct OfflineConfigMaps(Arc<OfflineDocs>);
-
-impl PolicySource for OfflineConfigMaps {
-    fn kind(&self) -> SourceKind {
-        SourceKind::ConfigMap
-    }
-
-    fn feature(&self) -> Option<Feature> {
-        None
-    }
-
-    fn fetch<'a>(
-        &'a self,
-        spec: &'a SourceSpec,
-        ctx: &'a SourceCtx,
-    ) -> BoxFut<'a, Result<FetchedDocument, SourceError>> {
-        Box::pin(async move {
-            let r = spec
-                .source
-                .config_map_ref
-                .as_ref()
-                .ok_or_else(|| SourceError::Invalid("configMapRef missing".into()))?;
+/// The `FastWafApiSpec` objects of the input, with those a spec file stands in for replaced by
+/// the file's content.
+fn api_specs(
+    inputs: &Inputs,
+    specs: &[SpecFile],
+    notes: &mut Vec<String>,
+) -> HashMap<NsName, Arc<FastWafApiSpec>> {
+    let mut out = inputs.api_specs.clone();
+    for p in &inputs.policies {
+        let sources = [&p.spec.defaults, &p.spec.overrides]
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.openapi.as_ref()?.sources.as_ref())
+            .flatten();
+        for src in sources {
+            let (Some(r), Some(file)) = (&src.api_spec_ref, specs.iter().find(|s| s.matches(src)))
+            else {
+                continue;
+            };
             let ns = r
                 .namespace
                 .clone()
-                .unwrap_or_else(|| ctx.policy.namespace.clone());
-            let shown = format!("configmap:{ns}/{}#{}", r.name, r.key);
-            if !ctx
-                .grants
-                .allows_config_map(&ctx.policy.namespace, &ns, &r.name)
-            {
-                return Err(SourceError::NotPermitted(format!(
-                    "{shown}: no ReferenceGrant"
-                )));
-            }
-            if let Some(s) = self.0.spec_for(&spec.source) {
-                if s.bytes.len() as u64 > ctx.limits.max_config_map_bytes {
-                    return Err(SourceError::Invalid(format!(
-                        "{shown}: larger than {} bytes",
-                        ctx.limits.max_config_map_bytes
-                    )));
+                .or_else(|| p.metadata.namespace.clone())
+                .unwrap_or_default();
+            let spec = match std::str::from_utf8(&file.bytes) {
+                Ok(text) => {
+                    if text.chars().count() > apispec::MAX_DOCUMENT_CHARS {
+                        notes.push(format!(
+                            "{} is larger than the document field of a FastWafApiSpec allows; use gzip in the cluster",
+                            file.file_name
+                        ));
+                    }
+                    FastWafApiSpecSpec {
+                        document: Some(text.to_owned()),
+                        ..FastWafApiSpecSpec::default()
+                    }
                 }
-                return Ok(OfflineDocs::spec_document(s, shown));
-            }
-            let cm = self
-                .0
-                .config_maps
-                .get(&(ns.clone(), r.name.clone()))
-                .ok_or_else(|| SourceError::NotFound(shown.clone()))?;
-            config_map_document(shown, cm, &r.key, &ctx.limits)
-        })
+                Err(_) => FastWafApiSpecSpec {
+                    r#type: ApiSpecType::Openapi,
+                    document: None,
+                    gzip: Some(base64::engine::general_purpose::STANDARD.encode(&file.bytes)),
+                },
+            };
+            let mut o = FastWafApiSpec::new(&r.name, spec);
+            o.metadata.namespace = Some(ns.clone());
+            o.metadata.uid = Some(format!("offline-file-{}", file.file_name));
+            out.insert((ns, r.name.clone()), Arc::new(o));
+        }
     }
-
-    fn refresh_interval(&self, _spec: &SourceSpec) -> Option<Duration> {
-        None
-    }
+    out
 }
 
 /// `file` sources: spec files first, then the configured file root.
@@ -604,7 +652,9 @@ struct Inputs {
     gateways: Vec<DynamicObject>,
     routes: Vec<(RouteKind, DynamicObject)>,
     grants: Vec<DynamicObject>,
-    config_maps: BTreeMap<NsName, ConfigMap>,
+    api_specs: HashMap<NsName, Arc<FastWafApiSpec>>,
+    rule_sets: HashMap<NsName, Arc<FastWafRuleSet>>,
+    installation: Option<FastWafInstallationSpec>,
     user: Vec<(usize, DynamicObject)>,
     kgateway_extensions: Vec<DynamicObject>,
     kgateway_traffic_policies: Vec<DynamicObject>,
@@ -624,7 +674,8 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
                 escaped(&kind)
             ));
         }
-        let namespaced = !matches!(kind.as_str(), "GatewayClass" | "Namespace");
+        let namespaced =
+            !matches!(kind.as_str(), "GatewayClass" | "Namespace") && kind != installation::KIND;
         complete_meta(&mut v, &input.default_namespace, i, namespaced);
         if let Err(e) = check_names(&v, &group, &kind) {
             if known_kind(&group, &kind, &api_version_of(&v)) {
@@ -672,11 +723,24 @@ fn sort_inputs(input: &OfflineInput, notes: &mut Vec<String>) -> Result<Inputs, 
                     .unwrap_or_default();
                 out.namespaces.insert(name, labels);
             }
-            ("", "ConfigMap") => {
-                let cm: ConfigMap =
+            (crate::crd::GROUP, apispec::KIND) => {
+                let o: FastWafApiSpec =
                     serde_json::from_value(v).map_err(|e| format!("{}: {e}", shown()))?;
-                let ns = cm.metadata.namespace.clone().unwrap_or_default();
-                out.config_maps.insert((ns, name), cm);
+                let ns = o.metadata.namespace.clone().unwrap_or_default();
+                out.api_specs.insert((ns, name), Arc::new(o));
+            }
+            (crate::crd::GROUP, ruleset::KIND) => {
+                let o: FastWafRuleSet =
+                    serde_json::from_value(v).map_err(|e| format!("{}: {e}", shown()))?;
+                let ns = o.metadata.namespace.clone().unwrap_or_default();
+                out.rule_sets.insert((ns, name), Arc::new(o));
+            }
+            (crate::crd::GROUP, installation::KIND) => {
+                let o: FastWafInstallation =
+                    serde_json::from_value(v).map_err(|e| format!("{}: {e}", shown()))?;
+                if name == installation::NAME {
+                    out.installation = Some(o.spec);
+                }
             }
             (fastwaf_glue::kgateway::GROUP, "GatewayExtension")
                 if api_version == fastwaf_glue::kgateway::API_VERSION =>
@@ -1114,23 +1178,32 @@ fn manual_attachments(world: &World, patches: &[DynamicObject]) -> Vec<ManualAtt
 }
 
 /// Runs the controller's resolution, plan and status over the input.
-pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
+pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
     let mut notes = Vec::new();
     let mut inputs = sort_inputs(&input, &mut notes)?;
     if inputs.policies.is_empty() {
         return Err("no FastWafPolicy in the input".to_owned());
     }
+    let in_force = match &inputs.installation {
+        None => InForce::helm(&input.config),
+        Some(spec) => installation::apply(&input.config, spec).unwrap_or_else(|e| {
+            notes.push(format!(
+                "FastWafInstallation {} refused, the configuration alone applies: {e}",
+                installation::NAME
+            ));
+            InForce::helm(&input.config)
+        }),
+    };
+    input.config = in_force.config;
     add_spec_sources(&mut inputs.policies, &input.specs, &mut notes);
     let (world, probes) = build_world(&input, &inputs, &mut notes)?;
     let cfg = &input.config;
 
     let docs = Arc::new(OfflineDocs {
-        config_maps: inputs.config_maps.clone(),
         specs: input.specs.clone(),
     });
     let plugins = ControllerPlugins {
         sources: vec![
-            Arc::new(OfflineConfigMaps(Arc::clone(&docs))),
             Arc::new(InlineSource),
             Arc::new(OfflineFiles {
                 docs: Arc::clone(&docs),
@@ -1142,6 +1215,7 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
         ],
         glue: fastwaf_glue::community_generators(),
         extensions: Vec::new(),
+        inspection: input.plugins.clone(),
     };
     let builtin = match input.builtin.clone() {
         Some(b) => b,
@@ -1155,6 +1229,18 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
         ..SourceLimits::default()
     };
     let mut resolver = Resolver::new(plugins.clone(), builtin, limits);
+    let distributed = cfg.data_plane.distributed_rate_limits.shared_data_plane;
+    let store = input.plugins.limiter_backend(ids::VALKEY).is_some();
+    if distributed && !store {
+        notes.push(
+            "distributed rate limits count in this process: offline tools have no shared store"
+                .to_owned(),
+        );
+    }
+    resolver.set_distributed_rate_limits(DistributedRateLimits {
+        shared_data_plane: distributed && store,
+        gateway_proxies: false,
+    });
     resolver.set_payload_keys(
         cfg.payload_capture
             .validate()
@@ -1166,26 +1252,41 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
             .map_err(|_| "client".to_owned())?,
     ))
     .map_err(|e| e.to_string())?;
+    let mut rule_sets = inputs.rule_sets.clone();
+    for (i, pack) in input.installed_packs.iter().enumerate() {
+        let mut o = pack.clone();
+        let name = o.metadata.name.clone().unwrap_or_default();
+        o.metadata.namespace = Some(cfg.pod.namespace.clone());
+        o.metadata
+            .uid
+            .get_or_insert_with(|| format!("offline-pack-{i}-{name}"));
+        o.metadata
+            .labels
+            .get_or_insert_default()
+            .insert(ruleset::LABEL_DEFAULT_PACK.to_owned(), "true".to_owned());
+        rule_sets.insert((cfg.pod.namespace.clone(), name), Arc::new(o));
+    }
+    let packs_installed = rule_sets
+        .iter()
+        .any(|((ns, _), o)| *ns == cfg.pod.namespace && o.is_default_pack());
     let env = FetchEnv {
         client: Some(client),
         grants: Arc::new(world.grants.clone()),
-        config_maps: Arc::new(HashMap::new()),
+        api_specs: Arc::new(api_specs(&inputs, &input.specs, &mut notes)),
+        rule_sets: Arc::new(rule_sets),
     };
     let live: HashSet<String> = world.policies.iter().map(|p| p.uid.clone()).collect();
     resolver.begin(&live);
-    let shown_packs = format!(
-        "configmap:{}/{}",
-        cfg.pod.namespace, cfg.cve_packs.config_map
-    );
-    if cfg.cve_packs.default == crate::config::OnOff::On
-        && let Some(packs) = &input.installed_packs
-    {
+    if packs_installed {
         resolver
-            .set_installed_docs(&shown_packs, Some(packs.clone()), Some("offline".into()))
+            .refresh_installed_packs(&cfg.cve_packs, &cfg.pod.namespace, &env)
             .await;
     }
     let now = crate::now();
-    let ent = EntitlementState::community();
+    let ent = EntitlementState {
+        granted: input.granted.clone(),
+        ..EntitlementState::community()
+    };
     let mut resolutions = BTreeMap::new();
     for p in &world.policies {
         let r = resolver.resolve_policy(p, &ent, None, &env, now).await;
@@ -1226,9 +1327,9 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
     };
     let first = plan_with(cfg.traefik.route_attachment);
     let the_plan = plan(&first, &mut resolver).await;
-    let mut all = resolver.take_objects();
+    let all = resolver.take_objects();
     let contents = the_plan
-        .snapshot_contents(&mut all, cfg.unmapped.action)
+        .snapshot_contents(&all, cfg.unmapped.action, in_force.runtime)
         .map_err(|e| e.to_string())?;
     let manifest = Manifest {
         format: fastwaf_snapshot::MANIFEST_FORMAT,
@@ -1251,7 +1352,7 @@ pub async fn run(input: OfflineInput) -> Result<OfflineResult, String> {
         Vec::new()
     };
 
-    let delivery = |_: &BTreeSet<Digest>| DeliveryState::Pending {
+    let delivery = |_: &crate::crd::ParentReference, _: &BTreeSet<Digest>| DeliveryState::Pending {
         message: NOT_DELIVERED.to_owned(),
     };
     let status_input = StatusInput {
@@ -1476,11 +1577,11 @@ metadata:
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn spec_files_stand_in_for_sources_and_missing_config_maps_fail() {
+    async fn spec_files_stand_in_for_sources_and_missing_api_specs_fail() {
         const SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
         let text = POLICY.replace(
             "mode: enforce-known",
-            "mode: enforce-known\n    openapi:\n      sources:\n        - name: orders\n          configMapRef: {name: orders-openapi, key: orders.json}",
+            "mode: enforce-known\n    openapi:\n      sources:\n        - name: orders\n          apiSpecRef: {name: orders-openapi}",
         );
         let r = run(input(&text)).await.unwrap();
         let failures = r.failures();
@@ -1515,6 +1616,56 @@ metadata:
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_openapi_source_without_a_document_is_an_error() {
+        let text = POLICY.replace(
+            "mode: enforce-known",
+            "mode: enforce-known\n    openapi:\n      sources:\n        - {name: orders, basePath: /api}",
+        );
+        let r = run(input(&text)).await.unwrap();
+        let failures = r.failures();
+        assert!(
+            failures.iter().flat_map(|(_, f)| f).any(|(t, _, m)| {
+                t == crate::status::RESOLVED_REFS && m.contains("exactly one of apiSpecRef")
+            }),
+            "{failures:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_installation_object_applies_over_the_configuration() {
+        let with = |spec: &str| {
+            input(&format!(
+                "{POLICY}---\napiVersion: fastwaf.franshub.io/v1alpha1\nkind: FastWafInstallation\nmetadata: {{name: default}}\nspec: {spec}\n"
+            ))
+        };
+        let r = run(with(
+            "{integrations: {envoyGateway: disabled}, audit: {stdout: false}}",
+        ))
+        .await
+        .unwrap();
+        assert!(r.plan.glue_objects.is_empty(), "no Envoy Gateway glue");
+        let (_, settings) = r
+            .objects
+            .iter()
+            .find(|(d, _)| **d == r.manifest.settings)
+            .unwrap();
+        let settings: fastwaf_ir::SettingsIr = serde_json::from_slice(settings).unwrap();
+        assert_eq!(settings.runtime.unwrap().audit_stdout, Some(false));
+
+        let r = run(with("{engine: {queueTimeoutMillis: 0}}"))
+            .await
+            .unwrap();
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.starts_with("FastWafInstallation default refused")),
+            "{:?}",
+            r.notes
+        );
+        assert!(!r.plan.glue_objects.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn gateway_targets_get_a_probe_route_when_asked() {
         let text = POLICY.replace("kind: HTTPRoute, name: orders", "kind: Gateway, name: edge");
         let mut i = input(&text);
@@ -1539,16 +1690,16 @@ metadata:
     #[test]
     fn documents_lists_and_unknown_kinds() {
         let docs = read_documents(
-            "kind: List\napiVersion: v1\nitems:\n  - {apiVersion: v1, kind: ConfigMap, metadata: {name: a}}\n---\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: x}\n",
+            "kind: List\napiVersion: v1\nitems:\n  - {apiVersion: v1, kind: Namespace, metadata: {name: a}}\n  - {apiVersion: fastwaf.franshub.io/v1alpha1, kind: FastWafApiSpec, metadata: {name: a}, spec: {document: x}}\n---\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: x}\n",
         )
         .unwrap();
-        assert_eq!(docs.len(), 2);
+        assert_eq!(docs.len(), 3);
         let mut notes = Vec::new();
         let i = OfflineInput::new(docs);
         let sorted = sort_inputs(&i, &mut notes).unwrap();
         assert!(
             sorted
-                .config_maps
+                .api_specs
                 .contains_key(&("default".into(), "a".into()))
         );
         assert!(notes[0].contains("ignored Deployment default/x"));

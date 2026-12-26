@@ -36,7 +36,7 @@ spec:
       enabled: true
       ruleSet: crs-v4
       ruleSetRefs:
-        - configMapRef: {name: shop-rules, key: rules.yaml}
+        - name: shop-rules
       detectionParanoia: 2
       blockingParanoia: 1
       inboundThreshold: 5
@@ -47,7 +47,7 @@ spec:
     openapi:
       sources:
         - name: orders
-          configMapRef: {name: orders-openapi, key: openapi.yaml}
+          apiSpecRef: {name: orders-openapi}
           basePath: /api
         - name: catalog
           file: {path: catalog/openapi.json}

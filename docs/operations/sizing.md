@@ -286,8 +286,8 @@ Size a limit for the replicas you normally run: to allow a client about R reques
 the replica count: sized for the minimum replicas, the limit is looser when the data plane scales out; sized for the
 maximum, it is stricter while fewer pods run. A new pod starts with empty counters and a removed pod's counters are
 gone; the other pods keep theirs. Where the exact number matters (a login endpoint, a paid quota), pin the data-plane
-replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise distributed limiter
-(later release) counts across pods.
+replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise
+[shared rate limits](../guides/shared-rate-limits.md) count across pods.
 
 `route` limits multiply the same way: a route limit of 1000 per second lets about 1000 per second through each pod.
 
@@ -327,6 +327,8 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 | Streams per data-plane pod | 10000 (`grpc.maxStreams`) | more are refused with `RESOURCE_EXHAUSTED` and the gateway applies its fail mode |
 | Concurrent evaluations per pod | CPUs of the pod (`evaluation.maxConcurrent`) | the rest wait in a queue of 256 (`maxQueued`) for up to 100 ms (`queueTimeoutMillis`), then get `overloaded` |
 | OpenAPI sources per policy | 16 | |
+| API model of a policy, all sources together | 24 MiB | also the limit of its rule set |
+| Different API models per namespace | 96 MiB | |
 | Exclusions, static rules, virtual patches per policy | 512, 256, 256 | |
 | Rate limits per policy, keys per limit and pod | 16, 65,536 | the least recently seen keys go first when a table is full |
 | CVE rule packs per policy, rules per pack, pack rules per policy | 16, 256, 1024 | |
@@ -336,3 +338,7 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 The controller is not on the request path. Two replicas give fast failover (lease 15 s). Compilation of very large
 specifications is serialized (`sources.maxConcurrentLargeImports: 1`), which bounds memory during reconcile.
 Limit the controller's scope with `controller.config.watchNamespaces` on large shared clusters.
+
+In clusters where teams create their own objects, limit how many each namespace may have with a Kubernetes
+`ResourceQuota`, for example `count/fastwafpolicies.fastwaf.franshub.io` and
+`count/httproutes.gateway.networking.k8s.io`. The controller keeps all of them in memory.

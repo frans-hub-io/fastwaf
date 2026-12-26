@@ -53,6 +53,9 @@ const CM_KEYS: [&str; 3] = [
 pub enum MigrateCommand {
     /// Translate ingress-nginx ModSecurity settings into FastWafPolicy objects.
     IngressNginx(IngressNginxArgs),
+    /// Turn manifests that keep documents in ConfigMaps into FastWafApiSpec and FastWafRuleSet
+    /// objects.
+    ConfigMaps(crate::migrate_objects::ConfigMapsArgs),
 }
 
 /// How generated policies name their HTTPRoutes.
@@ -1039,7 +1042,7 @@ pub fn policy_document(p: &FastWafPolicy) -> Value {
     v
 }
 
-fn report_text(items: &[ReportItem]) -> String {
+pub(crate) fn report_text(items: &[ReportItem]) -> String {
     let mut out = String::new();
     for i in items {
         let kind = match i.kind {
@@ -1122,7 +1125,7 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
     let mut code = ExitCode::SUCCESS;
     if !args.no_check && !t.policies.is_empty() {
         let docs: Vec<Value> = t.policies.iter().map(policy_document).collect();
-        let input = fastwaf_controller::offline::OfflineInput::new(docs);
+        let input = crate::tooling::new_input(docs);
         match crate::tooling::run_offline(input) {
             Ok(r) => {
                 for (k, list) in r.failures() {

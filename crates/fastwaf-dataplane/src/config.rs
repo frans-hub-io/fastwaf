@@ -192,132 +192,18 @@ pub struct ClientIpConfig {
     pub default: ClientIpRule,
     /// Rules per gateway kind, replacing the default for that kind.
     pub gateways: BTreeMap<GatewayKind, ClientIpRule>,
+    /// Rules of single Istio Gateways, replacing the rule of the kind.
+    pub istio_gateways: Vec<ClientIpGatewayIr>,
 }
 
-/// One client-address rule.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
-pub struct ClientIpRule {
-    /// CIDRs (or single addresses) of the proxies in front of the gateway.
-    pub trusted_proxies: Vec<String>,
-    /// Hops trusted by position, counting the gateway's peer as the first (Envoy
-    /// `xff_num_trusted_hops`).
-    pub trusted_hops: u8,
-    /// Header that carries the chain or the client address.
-    pub header: ForwardHeader,
-    /// Header name with `header: custom` (lowercase), e.g. `cf-connecting-ip`.
-    pub custom_header: String,
-    /// The gateway listener receives PROXY protocol (labels the peer source only).
-    pub proxy_protocol: bool,
-}
+pub use fastwaf_ir::{
+    ClientIpGatewayIr, ClientIpRuleIr as ClientIpRule, ForwardHeaderIr as ForwardHeader,
+    MAX_TRUSTED_HOPS, MAX_TRUSTED_PROXIES, parse_cidr,
+};
 
-impl Default for ClientIpRule {
-    fn default() -> Self {
-        ClientIpRule {
-            trusted_proxies: Vec::new(),
-            trusted_hops: 0,
-            header: ForwardHeader::XForwardedFor,
-            custom_header: String::new(),
-            proxy_protocol: false,
-        }
-    }
-}
-
-/// `clientIp.header`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ForwardHeader {
-    /// `X-Forwarded-For` (comma-separated chain).
-    XForwardedFor,
-    /// `Forwarded` (RFC 7239), the `for=` parameters.
-    Forwarded,
-    /// `X-Real-IP` (one address).
-    XRealIp,
-    /// `customHeader` (one address).
-    Custom,
-}
-
-/// Largest `clientIp.trustedProxies` list.
-pub const MAX_TRUSTED_PROXIES: usize = 64;
-/// Largest `clientIp.trustedHops`.
-pub const MAX_TRUSTED_HOPS: u8 = 16;
-
-impl ClientIpRule {
-    fn validate(&self, path: &str) -> Result<(), ConfigError> {
-        if self.trusted_proxies.len() > MAX_TRUSTED_PROXIES {
-            return Err(err(
-                &format!("{path}.trustedProxies"),
-                format!("at most {MAX_TRUSTED_PROXIES} entries"),
-            ));
-        }
-        for (i, c) in self.trusted_proxies.iter().enumerate() {
-            let p = format!("{path}.trustedProxies[{i}]");
-            let net = parse_cidr(c).ok_or_else(|| err(&p, "not a CIDR or an IP address"))?;
-            if net.prefix_len() == 0 {
-                return Err(err(&p, "would trust every client"));
-            }
-        }
-        if self.trusted_hops > MAX_TRUSTED_HOPS {
-            return Err(err(
-                &format!("{path}.trustedHops"),
-                format!("must be 0 to {MAX_TRUSTED_HOPS}"),
-            ));
-        }
-        let custom = self.custom_header.as_str();
-        match self.header {
-            ForwardHeader::Custom => {
-                let token = !custom.is_empty()
-                    && custom.len() <= 64
-                    && custom
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-                if !token {
-                    return Err(err(
-                        &format!("{path}.customHeader"),
-                        "with header: custom, a lowercase header name of letters, digits and '-'",
-                    ));
-                }
-                if matches!(
-                    custom,
-                    "x-forwarded-for"
-                        | "forwarded"
-                        | "host"
-                        | "x-forwarded-host"
-                        | "x-forwarded-uri"
-                ) {
-                    return Err(err(
-                        &format!("{path}.customHeader"),
-                        "not a single-address header",
-                    ));
-                }
-            }
-            _ if !custom.is_empty() => {
-                return Err(err(
-                    &format!("{path}.customHeader"),
-                    "only used with header: custom",
-                ));
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// The parsed `trustedProxies` (validated).
-    pub fn trusted_networks(&self) -> Vec<ipnet::IpNet> {
-        self.trusted_proxies
-            .iter()
-            .filter_map(|c| parse_cidr(c))
-            .collect()
-    }
-}
-
-/// Parses a CIDR or a single address (as a host network).
-pub fn parse_cidr(s: &str) -> Option<ipnet::IpNet> {
-    let s = s.trim();
-    s.parse::<ipnet::IpNet>()
-        .ok()
-        .or_else(|| s.parse::<std::net::IpAddr>().ok().map(ipnet::IpNet::from))
-        .map(|n| n.trunc())
+fn check_rule(rule: &ClientIpRule, path: &str) -> Result<(), ConfigError> {
+    rule.validate()
+        .map_err(|(field, m)| err(&format!("{path}.{field}"), m))
 }
 
 /// `tls.snapshot`.
@@ -663,12 +549,15 @@ impl DataPlaneConfig {
         self.payload_capture
             .validate()
             .map_err(|m| err("payloadCapture", &m))?;
-        self.client_ip.default.validate("clientIp")?;
+        check_rule(&self.client_ip.default, "clientIp")?;
         for (kind, rule) in &self.client_ip.gateways {
             if *kind == GatewayKind::Unknown {
                 return Err(err("clientIp.gateways", "unknown is not a gateway kind"));
             }
-            rule.validate(&format!("clientIp.gateways.{}", kind.as_str()))?;
+            check_rule(rule, &format!("clientIp.gateways.{}", kind.as_str()))?;
+        }
+        for (i, g) in self.client_ip.istio_gateways.iter().enumerate() {
+            check_rule(&g.rule, &format!("clientIp.istioGateways[{i}].rule"))?;
         }
         if self.grpc.max_message_bytes <= 16 * 1024 * 1024 {
             return Err(err(

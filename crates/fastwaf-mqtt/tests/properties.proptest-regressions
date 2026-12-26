@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 67df05581fc7137ce7528660830ce05a748653d59c27c31154391abb7d8c6668 # shrinks to input = (V311, [Garbage(ClientToServer, [62])]), cuts = [], script = [0]

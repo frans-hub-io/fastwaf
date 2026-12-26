@@ -6,19 +6,24 @@
     `console` feature. The Community image has no `console` subcommand; the chart renders the console only with
     `edition: enterprise` and `console.enabled: true`.
 
-The console is a web UI and API for one cluster: security events and request-id lookup, policies with their effective
+The console is a web UI and API for the cluster it runs in, and optionally an overview of
+[several clusters](#several-clusters): security events and request-id lookup, policies with their effective
 settings and where each value comes from, coverage of Gateways and routes, CVE packs and virtual patches, OpenAPI
-coverage, the license, and its own audit log. Users sign in with OIDC; roles come from an access file.
+coverage, the license, and its own audit log. Users sign in with OIDC; roles come from [`FastWafConsoleAccess` objects](#who-may-do-what).
 
 It is never in the request path. When the console is down, protection and the data plane's audit log are unchanged.
+
+![FastWAF console overview: inspected and blocked requests, block rate, latency and health of the cluster](../assets/screens/console-overview.webp)
+
+![FastWAF console event: why a request was blocked, step by step, and what to do next](../assets/screens/console-event.webp)
 
 ## How it fits
 
 - **Own namespace and identity.** The console runs as its own Deployment (two replicas by default) in
   `console.namespace` (default `fastwaf-console`), with its own ServiceAccount and NetworkPolicy.
 - **Read-only towards Kubernetes.** It reads policies, Gateway API objects and events; in the release namespace it may
-  list pods (to find the data plane) and read one ConfigMap, `fastwaf-entitlements`. It writes nothing to the cluster
-  and never reads the license Secret.
+  list pods (to find the data plane) and read ConfigMap `fastwaf-entitlements`, and `fastwaf-feed-state` when the
+  [rule feed](rule-feed.md) is on. It writes nothing to the cluster and never reads the license Secret.
 - **Event store.** PostgreSQL that you run (`console.database.mode: external`), or a bundled single PostgreSQL for
   trials (`trial`). Raw events can go to a GreptimeDB you run instead (`console.database.events.engine: greptimedb`);
   PostgreSQL then still holds counters, rollups and the console audit.
@@ -30,12 +35,18 @@ It is never in the request path. When the console is down, protection and the da
   with generations) and, once per API model, the operation catalogue (method, path template, operation id). It never
   receives rule bodies or specification documents. The overview shows the per-pod sync state and lists pods that run
   different snapshots for more than 90 seconds; data taken from a pod names the pod and the snapshot epoch and sequence.
-- **Policies with ConfigMap, file or remote sources.** The console reads no ConfigMap except `fastwaf-entitlements`, so
-  it plans such policies with stand-ins for the sources it cannot read (an empty OpenAPI document under the same name,
-  rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the effective
-  digest is then taken from the pods (marked `approximate`, with the stood-in sources listed), and the pods are
-  compared by contributing policies and generations instead of by digest. The operation table of such a specification
-  comes from the pods' operation catalogue.
+- **Policies with `FastWafApiSpec`, rule set, file or remote sources.** The console plans such policies with stand-ins for
+  the sources it does not read (an empty OpenAPI document under the same name,
+  rule sets and CVE pack references left out). Bindings, policy chains and merged settings stay exact; the answer is
+  marked `approximate` and lists the stood-in sources. The operation table of such a specification comes from the pods'
+  operation catalogue.
+- **Policy digests** always come from the pods: rule sets, specifications and the installation's settings enter the digest,
+  and the console does not have all of them. It compares the pods, and an event with the policies it ran under, by
+  contributing policies and generations.
+
+![FastWAF console events: top rules, routes, clients and reasons, and the list of decisions](../assets/screens/console-events.webp)
+
+![FastWAF console OpenAPI coverage: operations seen in traffic and violations by class](../assets/screens/console-coverage.webp)
 
 ## The entitlement summary
 
@@ -55,7 +66,7 @@ signatures or keys.
   "features": ["console", "export.siem"],
   "freeze": false,
   "clusterBinding": "matches",
-  "controllerVersion": "0.1.4",
+  "controllerVersion": "0.2.0",
   "mergeCodeVersion": "3",
   "updatedAt": "2026-12-13T10:00:00Z"
 }
@@ -102,8 +113,10 @@ console to the same minor version together; the chart refuses a `console.image.t
         --from-literal=username=fastwaf_$role --from-literal=password="$(openssl rand -hex 24)"
     done
     kubectl -n fastwaf-console create secret generic fastwaf-console-oidc --from-literal=client-secret=...
-    kubectl -n fastwaf-console create configmap fastwaf-console-access --from-file=access.yaml
     ```
+
+    Also create the Secret with the access token for the Enterprise image in this namespace, see
+    [Access to the Enterprise image](../editions.md#access-to-the-enterprise-image).
 
     Create the matching database and logins in your PostgreSQL first; the `owner` login owns the schema.
 
@@ -111,6 +124,8 @@ console to the same minor version together; the chart refuses a `console.image.t
 
     ```yaml
     edition: enterprise
+    imagePullSecrets:
+      - name: fastwaf-registry
     license:
       existingSecret: fastwaf-license
     console:
@@ -121,8 +136,6 @@ console to the same minor version together; the chart refuses a `console.image.t
         issuerUrl: https://idp.example.com/realms/example
         clientId: fastwaf-console
         existingSecret: fastwaf-console-oidc
-      access:
-        existingConfigMap: fastwaf-console-access
       database:
         external:
           host: db.example.com
@@ -184,6 +197,166 @@ keys `username` and `password`). The UI labels it "trial database". Use it for e
 The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted), so admission policies that forbid the
 `default` ServiceAccount admit it; rename it or use an existing one with `console.database.trial.serviceAccount`.
 
+## Who may do what
+
+Roles and their bindings are `FastWafConsoleAccess` objects in the console's namespace. The chart installs the CRD with
+the console. Nobody gets in without a binding, so apply the first one after the installation:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafConsoleAccess
+metadata:
+  name: platform
+  namespace: fastwaf-console
+spec:
+  bindings:
+    - subject: group:waf-admins
+      role: admin
+      global: true
+    - subject: group:shop-developers
+      role: viewer
+      scopes: [shop]
+  roles:
+    - name: event-exporter
+      description: Exports events for the data warehouse
+      permissions: [events:read, events:export]
+```
+
+- `subject` is `user:<name>`, `group:<name>` (as the identity provider sends them) or `token:<id>`.
+- A binding applies to the whole cluster (`global: true`) or to namespaces (`scopes`, or `["*"]` for every namespace).
+- Built-in roles: `support`, `viewer`, `security-engineer`, `platform-engineer`, `approver`, `auditor`, `admin`. They
+  cannot be redefined. The **Access** page lists their permissions.
+- Several objects are merged, so teams can keep their own. A custom role is defined in one object and usable in all.
+- A change takes effect within about 20 seconds, also for people who are signed in. A deleted binding ends their
+  access.
+- An entry that is not valid, such as a binding to an unknown role, grants nothing; the other entries apply. The
+  **Access** page, the console log and the metric `fastwaf_console_access_problems` name it. While the Kubernetes API
+  does not answer, the last known bindings stay.
+
+The console only reads these objects. Whoever may write them in this namespace decides who gets into the console, so
+grant that with Kubernetes RBAC as carefully as the `admin` role.
+
+## Change approval
+
+A person proposes a policy change in the console, another person approves it, and someone with rights in the cluster
+applies it. It is off until the console has a signing key:
+
+```sh
+openssl genpkey -algorithm ed25519 -out key.pem
+openssl pkey -in key.pem -pubout -out console-signing.pub
+kubectl -n fastwaf-console create secret generic fastwaf-console-signing --from-file=key.pem
+```
+
+```yaml
+console:
+  signing:
+    existingSecret: fastwaf-console-signing
+```
+
+Give `console-signing.pub` to the people and pipelines that apply changes, through a channel other than the console.
+
+1. **Propose** (`changes:propose`): choose a policy under **Changes → New change** and either a guided edit (mode,
+   threshold, paranoia level, exclusion, CVE pack) or the whole YAML. The preview shows the difference, the effective
+   settings of every route before and after, computed with the controller's own merge code, and what these routes
+   blocked in the last 24 hours. A policy the controller would refuse cannot be proposed. The change counts as
+   *weakening* unless every difference is known to be stricter.
+2. **Approve or reject** (`changes:approve`): never the author, whatever their role. Tokens can neither propose nor
+   decide, because a token does not say who used it. A proposal waits for 14 days.
+3. **Apply** within `console.changes.approvalValidHours` (24): export the signed file and run
+
+    ```sh
+    fastwaf console change apply change-14.json --public-key console-signing.pub
+    ```
+
+    with your own kubeconfig (`--dry-run` asks the API server without storing). The command refuses a file with a wrong
+    signature, an expired approval, another cluster's policy, and a policy that changed since the proposal. With GitOps,
+    `fastwaf console change verify` checks the same signature and prints the manifest to commit instead.
+
+The console then watches the policy: *applied* when the approved specification is in the cluster, *in effect* when
+every data-plane pod runs it, *superseded* when the policy changed to something else. If a proposed specification
+appears without an approval, the change is marked *applied without approval*.
+
+Every step is a new record: proposals, comments, decisions, exports and outcomes are never edited or deleted, and the
+database refuses to. The same steps are in the console's audit log. While the license is
+frozen, changes cannot be proposed or approved; a change that was approved before can still be exported.
+
+**Why a signed file.** The console has no write permission in the cluster, and approval does not add one: a console
+that could write policies would be a way to switch the WAF off. The person or pipeline that applies a change already has
+the right to edit the policy, and the signature shows them that two people agreed on exactly this content. Grant
+`update` and `patch` on `fastwafpolicies` with RBAC only to those who apply approved changes.
+
+## Compliance evidence
+
+![FastWAF console compliance evidence for PCI DSS 4.0 requirement 6.4](../assets/screens/console-evidence.webp)
+
+**Compliance evidence** (permission `evidence:read`, license feature `compliance.evidence`) reports on one cluster and a
+period of up to 400 days: coverage, policy modes, rule versions, decision totals, changes with their approvals. The
+facts are mapped to PCI DSS 4.0 requirement 6.4 and to the OWASP Top 10 (2021). Print it from the browser, or export it
+as signed JSON (needs the signing key of [change approval](#change-approval)) and check it anywhere:
+
+```sh
+fastwaf console evidence verify fastwaf-evidence.json --public-key console-signing.pub
+```
+
+How to read it:
+
+- Each cluster is recorded once an hour: the last report of the hour counts. *Observed in every hour* means that the
+  fact held in every hourly report of the period. An hour without a report, for example while the console was down, is
+  listed as a gap and counts against the period, never for it.
+- What happened between two hourly reports is not visible, except decisions, which are counted continuously.
+- Each PCI DSS element names what the report does not show, such as which applications are public-facing or whether
+  someone investigated an alert. Requirement 6.4.3 (payment page scripts) is outside what FastWAF does.
+- The OWASP table counts the rules in force per category. A category without rules says so.
+- Changes and approvals are recorded in the console of their own cluster. A report another console makes about that
+  cluster lists specifications that changed, without approvals.
+- The signature proves which console produced the report and that nobody changed it since. An assessor decides whether
+  a requirement is met.
+
+## Several clusters
+
+One console can show several clusters. Every cluster keeps its own console, which reports to the shared one, the hub.
+Connections go only from a cluster to the hub: the hub never connects to a cluster, holds no kubeconfig and cannot
+change anything there.
+
+1. On the hub, set `console.hub.enabled: true`. The hub is an ordinary console of its own cluster as well.
+2. In the hub's UI open **Clusters → Register a cluster**. This needs the `clusters:write` permission (role `admin`).
+   The credential is shown once; the hub stores only its hash.
+3. In the other cluster, store the credential and point its console to the hub:
+
+    ```sh
+    kubectl -n fastwaf-console create secret generic fastwaf-hub-credential --from-file=credential=./credential
+    ```
+
+    ```yaml
+    console:
+      federation:
+        hubUrl: https://waf-hub.example.com
+        existingSecret: fastwaf-hub-credential
+    ```
+
+    With `networkPolicy.enabled`, allow the connection in `console.networkPolicy.extraEgress`.
+
+A report is sent every five minutes (`console.federation.intervalSeconds`) and holds:
+
+- policies with mode, status, generation and digest, never their specification;
+- how many route rules are enforced, monitored, pending or without a policy, and the names of those without one;
+- rule set and CVE pack versions, the license state, component versions and the number of data-plane pods;
+- decision totals per hour, each marked complete or not;
+- the newest events since the last report, at most 500, with the client address reduced to its /24 or /48 network.
+  Set `console.federation.events: false` to keep events in the cluster. The hub keeps them for 7 days.
+
+**A cluster writes only as itself.** The hub takes the cluster from the credential and ignores anything in the report
+that names one. A credential opens no other part of the API, and users and API tokens cannot send reports. To rotate a
+credential, create a second one, install it, then revoke the first. Revoking applies to the next report; removing a
+cluster revokes all its credentials.
+
+**Silence is visible.** A cluster without a report for `console.hub.staleAfterMinutes` (15) is marked stale, its page
+says that the data is old, and totals name how many clusters they cover. Hours without complete counters are never
+presented as complete. When a connection was down, the next report fills in the missing hours of up to 30 days.
+
+Reading the overview needs `clusters:read` for the whole console; events of other clusters also need `events:read`.
+Namespace scopes apply only to the hub's own cluster.
+
 ## Access scope and limits
 
 - **Namespace scope.** A role granted in some namespaces only shows the policies, routes and spec counts of those
@@ -217,4 +390,5 @@ The pod runs under its own ServiceAccount `fastwaf-console-db` (no token mounted
 | console pods restart with "the console schema is not migrated" | the migration Job has not run or failed: `kubectl -n fastwaf-console logs job/fastwaf-console-migrate` |
 | live tail answers `429 too_many_streams` | the user or token already has three tails open on that replica, or the replica's limit of 200 tails is reached |
 | console pods fail with `events.maskKeyFile: ... at least 32 random bytes` | the mask key Secret is too short: create a new one with at least 32 random bytes |
+| a cluster stays at "no report yet" or turns stale | the reporting console logs why: `401` means the credential is unknown, expired or revoked, `404` that `console.hub.enabled` is off there; also check the egress rule |
 | `helm install` fails before any pod starts | `fastwaf console migrate` could not reach the database, or a referenced Secret is missing in the console namespace |

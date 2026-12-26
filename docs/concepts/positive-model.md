@@ -6,8 +6,8 @@ rejects the rest. FastWAF compiles your OpenAPI specifications into that descrip
 ## Inputs
 
 - Swagger 2.0, OpenAPI 3.0.x and 3.1.x, as YAML or JSON.
-- Several specifications per policy (up to 16); sources are a ConfigMap (up to 1 MiB, gzip allowed in `binaryData`),
-  an inline document (up to 256 KiB) or a file under the controller's spec root (for large documents).
+- Several specifications per policy (up to 16); sources are a
+  [`FastWafApiSpec`](../reference/configuration-objects.md#fastwafapispec) object (text up to 1 MiB, or gzip), an inline document (up to 256 KiB) or a file under the controller's spec root (for large documents).
   URL, Git and OCI sources, with refresh, pinning and signatures, are Enterprise features: see
   [Remote specification sources](remote-sources.md).
 - An optional `sha256` pins the document you expect.
@@ -87,10 +87,9 @@ and keep a narrower entry (`application/json` with its schema) for endpoints tha
 Multipart bodies matched this way are not parsed either, so their part names, file names and part headers are not
 inspected.
 
-## Per-class actions (Enterprise)
+## Per-class actions
 
-`openapi.violationActions` sets an action per violation class and overrides the mode's treatment of that class
-(feature `openapi.violationActions`):
+`openapi.violationActions` sets an action per violation class and overrides the mode's treatment of that class:
 
 | Action | Effect |
 |---|---|
@@ -194,12 +193,12 @@ status:
   back-references (see [Inputs](#inputs)). Changes to this list are in the [release notes](../release-notes.md).
 - **OpenAPI violations cannot be excluded.** [Exclusions](../operations/tuning-exclusions.md) remove findings of rules
   by rule id or family; a violation has no rule id, so no exclusion applies to it. To relax a violation, lower its score
-  with `openapi.violationScores`, set `x-fastwaf-mode` on the operation, or (Enterprise) use `openapi.violationActions`
+  with `openapi.violationScores`, set `x-fastwaf-mode` on the operation, or use `openapi.violationActions`
   with `log` or `ignore`; or correct the specification.
 - **Line-delimited JSON is not parsed per line.** An `application/x-ndjson` body is matched against the declared media
   types, but its lines are not validated against a schema, and the whole body is scanned as one text.
-- **Only the request side is imported.** Responses are not validated, and response bodies are not inspected (see
-  [What FastWAF does not inspect](limits.md)).
+- **Only the request side is checked by default.** The field `responseInspection.validation` compares responses
+  with the same document, see [Response inspection](../guides/response-inspection.md).
 - **Presence, not validity, of credentials.** `authMissing` means the header, query parameter or cookie that a security
   scheme names is absent; tokens are not verified.
 - **Remote and non-local `$ref` are not fetched** ([Inputs](#inputs)).

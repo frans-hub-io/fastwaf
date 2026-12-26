@@ -2,43 +2,48 @@
 
 FastWAF has two editions built from the same core.
 
-**Community** is Apache-2.0 and protects traffic completely. **Enterprise** adds management, scale, data-protection and
-compliance features, activated by an offline license file. There are no quantity limits in Community: no limit on
-requests, routes, policies, specifications or replicas.
+**Community** is Apache-2.0 and protects traffic completely: every inspection feature is in it. **Enterprise** adds
+management, scale and compliance features, activated by an offline license file. There are no quantity limits in
+Community: no limit on requests, routes, policies, specifications or replicas.
 
-The principle: *protecting traffic is free; managing, scaling, protecting data and proving compliance are paid.*
+The principle: *protecting traffic is free; managing it at scale and proving compliance are paid.*
 
 ## Feature comparison
 
 | Area | Community | Enterprise |
 |---|---|---|
-| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth | same |
+| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth and [FastWAF's own gateway](gateway/index.md) (preview) | same |
 | `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
 | CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`); the same rules in both editions, released in signed rule packs | yes | yes |
 | Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
-| Specification sources: ConfigMap, inline, file | yes | yes |
+| Specification sources: `FastWafApiSpec`, inline, file | yes | yes |
 | Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
+| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | yes | yes |
+| Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | yes | yes |
+| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) | yes | yes |
+| [IP reputation](guides/ip-reputation.md) with your own address lists, [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
+| [Rate limits per user or API key](guides/rate-limit-identity.md) | yes | yes |
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
-| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | | yes |
-| Response validation, data-loss prevention and masking, error and stack-trace leak protection | | yes (later release) |
-| GraphQL with a schema, gRPC with descriptors | | yes (later release) |
-| Distributed rate limiting, limits keyed by JWT claim or API key | | yes (later release) |
-| Signed virtual-patch feed: rules pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback, a response service level; IP reputation | | yes (later release) |
-| Adaptive layer-7 DDoS protection, MCP and LLM traffic inspection | | yes (later release) |
-| Management console for one cluster, read-only: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
+| [Shared rate limits](guides/shared-rate-limits.md): one count over all pods | | yes |
+| [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
+| Response service level for new CVE rules | | yes (later release) |
+| Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
-| Console multi-cluster overview, change approval, SIEM export, compliance evidence | | yes (later release) |
+| Console [multi-cluster overview](operations/console.md#several-clusters) | | yes |
+| Console [change approval](operations/console.md#change-approval) by a second person | | yes |
+| [SIEM export](operations/siem-export.md): syslog over TLS, Splunk HEC, HTTPS webhook; ECS and OCSF | | yes |
+| Console [roles and bindings](operations/console.md#who-may-do-what) as Kubernetes objects | | yes |
+| [Compliance evidence](operations/console.md#compliance-evidence): PCI DSS 4.0 6.4, OWASP Top 10; print or signed JSON | | yes |
 | Long-term support branches, support with a service level | | yes |
 
 CVE rule content is not held back from Community: every CVE rule is released in the Community rule pack. The
-Enterprise feed adds delivery (automatic, staged and pinned) and a service level, not different rules. See
+Enterprise feed adds delivery (automatic, staged and pinned), not different rules. See
 [how new rules arrive](operations/releases.md#how-new-cve-rules-arrive).
 
-"Later release" means planned after 0.1: the license can already grant these features, but the 0.1 Enterprise
-image implements only the items without that note. Check the release notes for what your version contains. What neither edition inspects in 0.1 is on
+"Later release" means planned: the license can already grant these features. What neither edition inspects is on
 [What FastWAF does not inspect](concepts/limits.md).
 
 ## Images
@@ -46,16 +51,75 @@ image implements only the items without that note. Check the release notes for w
 | Edition | Image |
 |---|---|
 | Community | `docker.io/franshub/fastwaf` |
-| Enterprise | `docker.io/franshub/fastwaf-enterprise` |
+| Enterprise | `docker.io/franshub/fastwaf-enterprise` (private, see [Access to the Enterprise image](#access-to-the-enterprise-image)) |
 
 The Community image contains no Enterprise code. The Enterprise image without a license behaves exactly like Community,
 so you can deploy it in advance. Both use the same chart and the same tag:
 
 ```yaml
 edition: enterprise
+imagePullSecrets:
+  - name: fastwaf-registry
 license:
   existingSecret: fastwaf-license
 ```
+
+## Access to the Enterprise image
+
+The Enterprise image is in a private Docker Hub repository. With your license you get an access token that can only pull
+this image. The chart and the Community image are public and need no token.
+
+1. Create the namespace if it does not exist yet, then store the token in a Secret in the namespace of the release. The
+   user name is always `franshub`; the token is the password. `read -rs` keeps the token out of the shell history:
+
+    ```sh
+    kubectl create namespace fastwaf-system
+    read -rs FASTWAF_TOKEN
+    kubectl -n fastwaf-system create secret docker-registry fastwaf-registry \
+      --docker-server=https://index.docker.io/v1/ --docker-username=franshub --docker-password="$FASTWAF_TOKEN"
+    unset FASTWAF_TOKEN
+    ```
+
+2. Name the Secret in your values and set the edition:
+
+    ```yaml
+    edition: enterprise
+    imagePullSecrets:
+      - name: fastwaf-registry
+    ```
+
+3. Install or upgrade with these values, then check that the pods start:
+
+    ```sh
+    helm upgrade --install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system \
+      --reset-then-reuse-values -f values.yaml
+    kubectl -n fastwaf-system get pods
+    ```
+
+The controller, the data plane and the rule feed use the Secret. The controller passes its name on to the proxies of
+[FastWAF's own gateway](gateway/index.md), which run in the same namespace, so the namespaces of your applications need
+no copy.
+
+The [console](operations/console.md) runs in a namespace of its own (`console.namespace`). If you enable it, create the
+Secret there under the same name as well.
+
+**A pod stays in `ImagePullBackOff`.** `kubectl -n fastwaf-system describe pod <pod>` shows the reason.
+`pull access denied` or `unauthorized` means that the Secret is missing, is in another namespace, has another server or
+user name, or that the token has expired.
+
+**Replacing a token.** Write the new token into the same Secret, in each namespace that has it. Pods that run are not affected and need no restart; the
+token is only used when a node pulls the image.
+
+```sh
+read -rs FASTWAF_TOKEN
+kubectl -n fastwaf-system create secret docker-registry fastwaf-registry \
+  --docker-server=https://index.docker.io/v1/ --docker-username=franshub --docker-password="$FASTWAF_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset FASTWAF_TOKEN
+```
+
+**Your own registry.** To keep a copy, for example for a cluster without internet access, copy the image there and set
+`image.enterpriseRepository` to its address. `imagePullSecrets` then names the Secret for your registry.
 
 ## The offline license
 
@@ -63,8 +127,9 @@ A license is a signed JSON file. Verification is entirely local.
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 -n fastwaf-system --reuse-values \
-  --set edition=enterprise --set license.existingSecret=fastwaf-license
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values \
+  --set edition=enterprise --set license.existingSecret=fastwaf-license \
+  --set 'imagePullSecrets[0].name=fastwaf-registry'
 ```
 
 - **A Secret, nothing else.** The controller reads the Secret through the API (a Role allows `get` on that one

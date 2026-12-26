@@ -111,6 +111,7 @@ fn issue_rank(reason: &str) -> u8 {
         "ExtensionRefMissing" => 3,
         "BufferLimitTooSmall" => 4,
         "AmbiguousRoute" => 5,
+        "FieldUnsupported" => 7,
         _ => 6,
     }
 }
@@ -125,8 +126,8 @@ pub struct StatusInput<'a> {
     pub resolutions: &'a BTreeMap<PolicyKey, PolicyResolution>,
     /// The plan.
     pub plan: &'a Plan,
-    /// Delivery state of contributions.
-    pub delivery: &'a dyn Fn(&BTreeSet<Digest>) -> DeliveryState,
+    /// Delivery state of the contributions to an ancestor.
+    pub delivery: &'a dyn Fn(&ParentReference, &BTreeSet<Digest>) -> DeliveryState,
     /// RFC 3339 now (new transitions).
     pub now: String,
     /// Packs installed with FastWAF apply by default (the pack condition then shows on every
@@ -294,11 +295,17 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
                 generation,
             )
         } else if let Some(first) = issues.iter().min_by_key(|i| issue_rank(i.reason)) {
+            // Every field without effect is named, also next to another problem.
+            let fields: String = issues
+                .iter()
+                .filter(|i| i.reason == "FieldUnsupported" && i.message != first.message)
+                .map(|i| format!("; {}", i.message))
+                .collect();
             cond(
                 PROGRAMMED,
                 false,
                 first.reason,
-                format!("{}{serving_note}", first.message),
+                format!("{}{fields}{serving_note}", first.message),
                 prog_gen,
             )
         } else {
@@ -311,7 +318,7 @@ pub fn policy_status(p: &PolicyView, input: &StatusInput<'_>) -> FastWafPolicySt
                     };
                     cond(PROGRAMMED, false, "Pending", msg, prog_gen)
                 }
-                Some(c) => match (input.delivery)(c) {
+                Some(c) => match (input.delivery)(anc, c) {
                     DeliveryState::Programmed { message } => {
                         let message = if serving_note.is_empty() {
                             message
@@ -616,7 +623,7 @@ mod tests {
             ..test_plan()
         };
         let resolutions = BTreeMap::new();
-        let delivery = |_: &BTreeSet<Digest>| DeliveryState::NoDataPlane;
+        let delivery = |_: &ParentReference, _: &BTreeSet<Digest>| DeliveryState::NoDataPlane;
         let input = StatusInput {
             controller_name: "c",
             analysis: &a,

@@ -9,17 +9,19 @@
 //! - `fastwaf version`: version and edition (`community`).
 //! - `fastwaf snapshot build`: [`devsnap::build_snapshot`].
 //! - `fastwaf controller`: [`fastwaf_controller::run_controller`] with the Community plugins.
-//! - `fastwaf crd`: the FastWafPolicy CRD.
+//! - `fastwaf crd`: the FastWAF CRDs.
 //! - `fastwaf rules gate`: [`gate::run_gate`], the mechanical gate for CVE rule packs.
 //! - `fastwaf compile`, `fastwaf glue`: [`compile_cmd`], over the controller's offline
 //!   reconcile ([`fastwaf_controller::offline`]).
 //! - `fastwaf test`: [`test_cmd`], HAR requests through the compiled snapshot.
 //! - `fastwaf conformance`: [`conformance`], go-ftw tests from OpenAPI specs.
 //! - `fastwaf migrate ingress-nginx`: [`migrate`].
+//! - `fastwaf migrate config-maps`: [`migrate_objects`].
 //! - `fastwaf snapshot inspect`: [`inspect`].
 //! - `fastwaf check-config`: [`check_config`].
 //! - `fastwaf explain`: [`explain`], an audit line explained (FW-R110).
 //! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
+//! - `fastwaf gateway controller|proxy|rbac`: [`gateway_cmd`], the L4 gateway.
 
 pub mod check_config;
 pub mod cli;
@@ -29,9 +31,11 @@ pub mod controller_cmd;
 pub mod devsnap;
 pub mod explain;
 pub mod gate;
+pub mod gateway_cmd;
 pub mod inspect;
 pub mod mcp;
 pub mod migrate;
+pub mod migrate_objects;
 pub mod test_cmd;
 pub mod tooling;
 pub mod wiring;
@@ -42,7 +46,9 @@ pub use wiring::{Licensing, Wiring};
 pub const EDITION: &str = "community";
 
 /// The plugin registry of the Community edition: the engine's built-in `sqli` and `xss`
-/// detectors are always available to rules, so no extra plugins are registered.
+/// detectors are always available to rules; [`fastwaf_inspect`] adds the inspection plugins.
 pub fn community_registry() -> fastwaf_core::PluginRegistry {
-    fastwaf_core::PluginRegistry::new()
+    let mut registry = fastwaf_core::PluginRegistry::new();
+    fastwaf_inspect::register(&mut registry);
+    registry
 }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Args;
-use fastwaf_core::{Digest, PluginRegistry};
+use fastwaf_core::Digest;
 use fastwaf_dataplane::source::{
     MANIFEST_FILE, OBJECTS_DIR, build_engine_snapshot, object_file_name,
 };
@@ -188,7 +188,7 @@ pub fn inspect_dir(dir: &Path, with_content: bool) -> InspectReport {
         match build_engine_snapshot(
             &manifest,
             &objects,
-            &PluginRegistry::new(),
+            &crate::tooling::plugins(),
             &CompileLimits::default(),
         ) {
             Ok(_) => report.builds = Some(true),
@@ -330,6 +330,7 @@ mod tests {
             baseline_policy: baseline,
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         })
         .unwrap();
         b.write_dir(dir, 0, 1).unwrap();

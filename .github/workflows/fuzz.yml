@@ -78,6 +78,42 @@ jobs:
           - crate: fastwaf-dataplane
             target: forward_auth_headers
             dict: ""
+          - crate: fastwaf-mqtt
+            target: decode_stream
+            dict: ""
+            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+          - crate: fastwaf-mqtt
+            target: session
+            dict: ""
+            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+          - crate: fastwaf-mqtt
+            target: roundtrip
+            dict: ""
+            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+          - crate: fastwaf-gw-proxy
+            target: client_hello
+            dict: ""
+          - crate: fastwaf-http-core
+            target: framing_vs_hyper
+            dict: ""
+          - crate: fastwaf-http-core
+            target: path_normalize
+            dict: ""
+          - crate: fastwaf-inspect
+            target: graphql
+            dict: ""
+          - crate: fastwaf-inspect
+            target: grpc
+            dict: ""
+          - crate: fastwaf-inspect
+            target: websocket
+            dict: ""
+          - crate: fastwaf-inspect
+            target: response_dlp
+            dict: ""
+          - crate: fastwaf-inspect
+            target: ai_traffic
+            dict: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -102,6 +138,7 @@ jobs:
           FUZZ_DIR: crates/${{ matrix.crate }}/fuzz
           TARGET: ${{ matrix.target }}
           DICT: ${{ matrix.dict }}
+          FLAGS: ${{ matrix.flags }}
         run: |
           case "$MINUTES" in
             ''|*[!0-9]*) echo "minutes must be a number" >&2; exit 1 ;;
@@ -119,6 +156,10 @@ jobs:
           opts=(-jobs=1 -rss_limit_mb=2048 -timeout=60 "-max_total_time=$((MINUTES * 60))")
           if [ -n "$DICT" ]; then
             opts+=("-dict=$FUZZ_DIR/$DICT")
+          fi
+          if [ -n "$FLAGS" ]; then
+            read -ra extra <<< "$FLAGS"
+            opts+=("${extra[@]}")
           fi
           cargo "+$NIGHTLY" fuzz run --fuzz-dir "$FUZZ_DIR" "$TARGET" "$corpus" "${seeds[@]}" -- "${opts[@]}"
       - if: ${{ failure() }}

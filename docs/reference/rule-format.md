@@ -22,7 +22,9 @@ rules:
     tags: [attack-generic]
 ```
 
-Reference a user rule set from a policy with `signatures.ruleSetRefs[].configMapRef`. Files are parsed with size and
+In the cluster the rules are the `spec.rules` of a
+[`FastWafRuleSet`](configuration-objects.md#fastwafruleset); `fastwaf migrate config-maps` turns a rule file into one.
+Reference it from a policy with `signatures.ruleSetRefs`. Rules are parsed with size and
 depth limits; an unknown transform, target or operator rejects the rule with a diagnostic.
 
 ## Rule fields
@@ -131,8 +133,8 @@ virtualPatches:
 
 ## CVE rule packs
 
-A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, loaded from the
-installation ConfigMap (on by default) or with `virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
+A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, held by a
+`FastWafRuleSet` of type `virtualPatches` and applied by default or with `virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
 loaded as a signature rule set, and a rule set cannot be loaded as a pack.
 
 ```yaml

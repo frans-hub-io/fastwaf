@@ -246,8 +246,18 @@ pub struct GlueSettings {
     pub response_headers: bool,
     /// Response body goes to the data plane (response processing, Enterprise).
     pub response_body: bool,
+    /// `responseInspection.maxBodyBytes` of buffered response inspection; 0 without it. The
+    /// gateway holds bodies back in the buffer it also uses for requests.
+    pub max_response_body_bytes: u64,
     /// `shadow: true` (only with `mode: monitor`).
     pub shadow: bool,
+}
+
+impl GlueSettings {
+    /// The largest body, request or response, that the gateway has to buffer.
+    pub fn max_buffered_bytes(&self) -> u64 {
+        self.max_body_bytes.max(self.max_response_body_bytes)
+    }
 }
 
 impl Default for GlueSettings {
@@ -260,6 +270,7 @@ impl Default for GlueSettings {
             request_body: true,
             response_headers: false,
             response_body: false,
+            max_response_body_bytes: 0,
             shadow: false,
         }
     }

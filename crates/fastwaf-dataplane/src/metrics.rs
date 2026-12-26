@@ -624,6 +624,13 @@ fn kind_label(kind: ObjectKind) -> &'static str {
         ObjectKind::Ruleset => "ruleset",
         ObjectKind::ApiModel => "api_model",
         ObjectKind::Extension => "extension",
+        ObjectKind::GwSettings
+        | ObjectKind::GwTopology
+        | ObjectKind::GwEndpoints
+        | ObjectKind::GwPolicy
+        | ObjectKind::GwClientCa
+        | ObjectKind::GwTlsCert
+        | ObjectKind::GwOidcCredentials => "gateway",
     }
 }
 

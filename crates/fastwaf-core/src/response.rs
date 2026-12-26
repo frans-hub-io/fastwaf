@@ -1,0 +1,179 @@
+//! Response processors (response validation, data-loss prevention): the hook the engine drives
+//! in the response phases.
+//!
+//! A processor compiles once per policy and opens one [`ResponseSession`] per response. The
+//! engine decompresses the body and calls the session with decoded bytes. A session never sees
+//! or changes the framing: it returns edits ([`ResponseOutput::replace`]) and the engine
+//! rewrites the body and the headers that describe it.
+//!
+//! Buffered delivery passes the whole body in one call. Streamed delivery passes windows: each
+//! holds the bytes the session kept back ([`ResponseOutput::hold`]) followed by new ones, so a
+//! pattern that spans two parts is still seen whole.
+
+use std::ops::Range;
+
+use bytes::Bytes;
+
+use crate::decision::Reason;
+use crate::decode::{Denial, PluginContext};
+use crate::error::{CompileError, InspectError};
+use crate::finding::{Finding, Findings};
+use crate::ids::{HeaderList, HeaderPair};
+use crate::phase::TxView;
+use crate::plugin::Feature;
+use crate::request::ResponseHead;
+
+/// Most bytes a session can hold back between two windows of a streamed body.
+pub const MAX_RESPONSE_HOLD: usize = 64 * 1024;
+
+/// A response processor plugin.
+pub trait ResponseProcessor: Send + Sync + 'static {
+    /// Plugin id.
+    fn id(&self) -> &'static str;
+    /// Enterprise feature, `None` for Community.
+    fn feature(&self) -> Option<Feature>;
+    /// Compiles the processor's object from the snapshot.
+    fn compile(
+        &self,
+        cx: &PluginContext<'_>,
+    ) -> Result<Box<dyn CompiledResponseProcessor>, CompileError>;
+}
+
+/// What a compiled response processor needs from the gateway.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ResponseNeeds {
+    /// The response body, not only the head.
+    pub body: bool,
+    /// The processor may change the body. A streamed response then loses its `content-length`
+    /// and content coding at the head, before anything is known about its body.
+    pub edits: bool,
+}
+
+/// A compiled response processor.
+pub trait CompiledResponseProcessor: Send + Sync {
+    /// What it needs.
+    fn needs(&self) -> ResponseNeeds;
+    /// Opens a session for one response.
+    fn begin(&self) -> Box<dyn ResponseSession>;
+}
+
+/// One response on its way through a processor.
+pub trait ResponseSession: Send {
+    /// The response head. Returns whether the session wants this response's body.
+    fn on_headers(
+        &mut self,
+        head: &ResponseHead<'_>,
+        tx: &TxView<'_>,
+        out: &mut ResponseOutput,
+    ) -> Result<bool, InspectError>;
+
+    /// A window of the decoded body. `end` is set with the last one; what the session holds
+    /// back is ignored then.
+    fn on_body(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        tx: &TxView<'_>,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError>;
+
+    /// Response trailers. Headers set or removed in `out` apply to the trailers.
+    fn on_trailers(
+        &mut self,
+        trailers: &HeaderList,
+        tx: &TxView<'_>,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
+        let _ = (trailers, tx, out);
+        Ok(())
+    }
+}
+
+/// What a session wants done with the part it was given.
+#[derive(Debug, Default)]
+pub struct ResponseOutput {
+    /// Findings, logged with the request. They never count toward the request's score.
+    pub findings: Findings,
+    /// Set when the response must not reach the client.
+    pub denial: Option<Denial>,
+    /// Headers (trailers) to set.
+    pub set_headers: Vec<HeaderPair>,
+    /// Headers (trailers) to remove, lowercase.
+    pub remove_headers: Vec<String>,
+    edits: Vec<BodyEdit>,
+    whole: Option<Bytes>,
+    hold: usize,
+}
+
+/// A range of the window and the bytes that take its place.
+pub type BodyEdit = (Range<usize>, Bytes);
+
+impl ResponseOutput {
+    /// Adds a finding.
+    pub fn finding(&mut self, finding: Finding) {
+        self.findings.push(finding);
+    }
+
+    /// Refuses the response; the first refusal stays.
+    pub fn deny(&mut self, reason: Reason, code: &'static str) {
+        self.denial.get_or_insert(Denial { reason, code });
+    }
+
+    /// Replaces `range` of the window. Ranges must be in order and must not overlap; one that
+    /// is not is ignored and reported as `false`.
+    pub fn replace(&mut self, range: Range<usize>, with: impl Into<Bytes>) -> bool {
+        let after = self.edits.last().map_or(0, |(r, _)| r.end);
+        if range.start > range.end || range.start < after {
+            return false;
+        }
+        self.edits.push((range, with.into()));
+        true
+    }
+
+    /// Replaces the whole body. Possible only while nothing of it was sent: with buffered
+    /// delivery.
+    pub fn replace_all(&mut self, with: impl Into<Bytes>) {
+        self.whole = Some(with.into());
+    }
+
+    /// Keeps the last `bytes` of the window back: they start the next window. At most
+    /// [`MAX_RESPONSE_HOLD`]. An edit that reaches into them is dropped with them, since the
+    /// session sees those bytes again.
+    pub fn hold(&mut self, bytes: usize) {
+        self.hold = bytes;
+    }
+
+    /// Takes the body changes: the edits, the replacement of the whole body and the held-back
+    /// length.
+    pub fn take_body(&mut self) -> (Vec<BodyEdit>, Option<Bytes>, usize) {
+        (
+            std::mem::take(&mut self.edits),
+            self.whole.take(),
+            std::mem::take(&mut self.hold),
+        )
+    }
+}
+
+/// Changes to a response the adapter applies, returned next to a phase's
+/// [`Step`](crate::phase::Step).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResponseChanges {
+    /// Headers (trailers) to set, replacing every value of the same name.
+    pub set_headers: Vec<HeaderPair>,
+    /// Headers (trailers) to remove, lowercase.
+    pub remove_headers: Vec<String>,
+    /// Bytes that replace the body: the part of this call when streamed, everything held back
+    /// so far when buffered. `None` forwards the body as it came.
+    pub body: Option<Bytes>,
+    /// With the head and [`Step::NeedBody`](crate::phase::Step): the body is wanted part by
+    /// part, and the head leaves before it. Otherwise head and body are held back until the
+    /// whole body is inspected.
+    pub streamed: bool,
+}
+
+impl ResponseChanges {
+    /// True when nothing changes.
+    pub fn is_empty(&self) -> bool {
+        self.set_headers.is_empty() && self.remove_headers.is_empty() && self.body.is_none()
+    }
+}

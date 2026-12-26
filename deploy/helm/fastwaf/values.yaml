@@ -19,6 +19,7 @@ controller:
       cpu: "1"
       memory: 1Gi
   config: {}
+  allowRoutePatch: false
   specVolumes: []
   extraEnv: []
   podAnnotations: {}
@@ -32,6 +33,7 @@ controller:
   priorityClassName: ""
 
 dataplane:
+  enabled: true
   replicas: 2
   resources:
     requests:
@@ -41,6 +43,15 @@ dataplane:
       cpu: "2"
       memory: 1Gi
   config: {}
+  distributedRateLimits:
+    enabled: false
+    url: ""
+    username: ""
+    passwordSecret: {}
+    caSecret: {}
+    keySecret: {}
+    keyPrefix: "fastwaf:rl"
+    timeoutMillis: 20
   autoscaling:
     enabled: true
     mode: cpu
@@ -167,11 +178,48 @@ networkPolicy:
       matchLabels:
         k8s-app: kube-dns
   otelEgress: []
+  siemEgress: []
+  feedEgress: []
+  valkeyEgress: []
   controllerExtraEgress: []
 
 license:
   existingSecret: ""
   key: license.json
+
+siem:
+  clusterName: ""
+  destinations: []
+
+feed:
+  enabled: false
+  schedule: "17 * * * *"
+  source:
+    url: ""
+    oci: ""
+    existingSecret: ""
+    credentials: false
+    customCa: false
+    allowedCIDRs: []
+  publicKey: ""
+  stagingHours: 24
+  virtualPatches:
+    enabled: true
+    packs: {}
+  ipReputation:
+    enabled: false
+    stage: block
+    version: ""
+    except: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: "1"
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
 
 payloadCapture:
   enabled: false
@@ -223,8 +271,7 @@ crds:
 
 cvePacks:
   install: true
-  source: chart
-  configMapName: fastwaf-cve-packs
+  source: builtin
   default: true
   packs:
     drupal:
@@ -272,8 +319,6 @@ console:
     existingSecret: ""
   staticTokens:
     existingSecret: ""
-  access:
-    existingConfigMap: ""
   database:
     mode: external
     external:
@@ -322,6 +367,7 @@ console:
     existingSecret: ""
     caBundle: ""
     dataPlaneCaBundle: ""
+    gatewayCaBundle: ""
     helm:
       caValidityDays: 3650
       certValidityDays: 365
@@ -347,19 +393,23 @@ console:
   git:
     requireProtectedBranch: true
     mappings: []
-  approvals:
-    gitops: repository
-  writeNamespaces: []
+  signing:
+    existingSecret: ""
+  changes:
+    approvalValidHours: 24
   networkPolicy:
     ingressFrom: []
-    federationFrom: []
     databaseEgress: []
     extraEgress: []
   hub:
     enabled: false
-    clusters: []
-  siem:
-    destinations: []
+    staleAfterMinutes: 15
+  federation:
+    hubUrl: ""
+    existingSecret: ""
+    caConfigMap: ""
+    intervalSeconds: 300
+    events: true
   migration:
     backoffLimit: 3
     activeDeadlineSeconds: 600
@@ -380,3 +430,89 @@ console:
   affinity: {}
   topologySpreadConstraints: []
   priorityClassName: ""
+
+gateway:
+  enabled: false
+  className: fastwaf
+  namespaces: []
+  tenancy:
+    allNamespaces: false
+    namespaces: []
+    namespaceSelector: {}
+    maxGatewaysPerNamespace: 8
+    maxRoutesPerNamespace: 64
+    maxBackendRefsPerRoute: 16
+    maxSnapshotObjects: 4096
+    allowUnmanagedEndpoints: false
+    identityProviderCIDRs: []
+    proxyMaxima:
+      replicas: 10
+      cpu: "4"
+      memory: 4Gi
+      serviceTypes:
+        - ClusterIP
+  parametersRef:
+    name: ""
+    namespace: ""
+  crds:
+    install: true
+  proxy:
+    replicas: 2
+    serviceType: LoadBalancer
+    limits:
+      maxConnections: 10000
+      maxConnectionsPerSource: 256
+      udpMaxSessions: 10000
+      udpMaxSessionsPerSource: 64
+      udpIdleTimeoutMs: 30000
+      udpMaxUnconfirmedSessions: 0
+      socketBufferBytes: 32768
+      maxSilentConnectionsPerSource: 16
+    limitMaxima:
+      maxConnections: 1000000
+      maxConnectionsPerSource: 1000000
+      idleTimeoutMs: 86400000
+      writeStallTimeoutMs: 600000
+      udpMaxSessions: 1000000
+      udpMaxSessionsPerSource: 1000000
+      udpIdleTimeoutMs: 3600000
+      udpMaxDatagramBytes: 65507
+      udpReplyRatio: 3
+      udpReplyAllowanceBytes: 4096
+      udpMaxUnconfirmedSessions: 1000000
+      socketBufferBytes: 32768
+      maxSilentConnectionsPerSource: 1000000
+      http2MaxConcurrentStreams: 1000
+      http2StreamWindowBytes: 16777216
+      http2ConnectionWindowBytes: 16777216
+      http2MaxFrameBytes: 1048576
+      httpHeaderBytes: 1048576
+      httpCacheBytes: 1073741824
+      http3MaxConnections: 100000
+    resources:
+      requests:
+        cpu: 250m
+        memory: 256Mi
+      limits:
+        cpu: "2"
+        memory: 1Gi
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+  networkPolicy:
+    monitoringSelectors: []
+  alerts:
+    snapshotStaleSeconds: 600
+    certExpiringDays: 14
+    overrideActiveFor: 1h
+  tls:
+    existingSecrets:
+      controller: ""
+      ca: ""
+    helm:
+      caValidityDays: 3650
+      certValidityDays: 730
+      renewBeforeDays: 180
+    proxyCertificates:
+      validityDays: 365
+      renewBeforeDays: 30

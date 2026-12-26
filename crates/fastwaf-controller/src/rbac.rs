@@ -172,18 +172,26 @@ const EG: &str = "gateway.envoyproxy.io";
 const KG: &str = "gateway.kgateway.dev";
 const ISTIO: &str = "networking.istio.io";
 const TRAEFIK: &str = "traefik.io";
+const FW: &str = crate::crd::GROUP;
 
 fn namespaced_watch_rules(traefik_patch: bool) -> Vec<Value> {
     let mut rules = vec![
         rule(&[GW], &["gateways", "httproutes", "grpcroutes"], &READ),
         rule(&[GW], &["gateways/status"], &["patch"]),
-        rule(&["fastwaf.franshub.io"], &["fastwafpolicies"], &READ),
         rule(
-            &["fastwaf.franshub.io"],
-            &["fastwafpolicies/status"],
+            &[FW],
+            &["fastwafpolicies", "fastwafapispecs", "fastwafrulesets"],
+            &READ,
+        ),
+        rule(
+            &[FW],
+            &[
+                "fastwafpolicies/status",
+                "fastwafapispecs/status",
+                "fastwafrulesets/status",
+            ],
             &["patch"],
         ),
-        rule(&[""], &["configmaps"], &READ),
     ];
     if traefik_patch {
         rules.push(rule(&[GW], &["httproutes"], &["patch"]));
@@ -251,6 +259,19 @@ fn cluster_glue_rules() -> Vec<Value> {
     ]
 }
 
+/// Names of the state ConfigMaps the controller updates.
+fn state_config_map_names() -> Vec<String> {
+    [
+        STATE_CONFIG_MAP,
+        LICENSE_STATE_CONFIG_MAP,
+        ENTITLEMENTS_CONFIG_MAP,
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .chain((0..crate::last_good::SLOTS).map(crate::last_good::slot_name))
+    .collect()
+}
+
 fn subject(o: &RbacOptions) -> Value {
     match &o.subject {
         RbacSubject::ServiceAccount(name) => {
@@ -286,6 +307,8 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
                         "metadata": {"name": sa, "namespace": o.namespace}}));
     }
     let mut cluster = vec![rule(&[GW], &["gatewayclasses", "referencegrants"], &READ)];
+    cluster.push(rule(&[FW], &["fastwafinstallations"], &READ));
+    cluster.push(rule(&[FW], &["fastwafinstallations/status"], &["patch"]));
     if scope.cluster_wide() {
         cluster.extend(cluster_glue_rules());
     }
@@ -339,17 +362,19 @@ pub fn rbac_objects(o: &RbacOptions) -> Vec<Value> {
             &["get", "update"],
         ),
         rule(&[""], &["pods"], &["list", "watch"]),
-        rule(&[""], &["configmaps"], &["get", "list", "watch", "create"]),
+        rule(&[""], &["configmaps"], &["get", "list", "create"]),
         named_rule(
             &[""],
             &["configmaps"],
-            &[
-                STATE_CONFIG_MAP.to_owned(),
-                LICENSE_STATE_CONFIG_MAP.to_owned(),
-                ENTITLEMENTS_CONFIG_MAP.to_owned(),
-            ],
+            &state_config_map_names(),
             &["update", "delete"],
         ),
+        rule(
+            &[FW],
+            &["fastwafrulesets"],
+            &["get", "list", "watch", "create", "patch", "delete"],
+        ),
+        rule(&[FW], &["fastwafrulesets/status"], &["patch"]),
         rule(&[GW], &["referencegrants"], &["create"]),
         named_rule(
             &[GW],
@@ -473,6 +498,10 @@ mod tests {
         assert!(!text.contains("configmaps"));
         let full = rbac_objects(&RbacOptions::default())[1].to_string();
         assert!(full.contains("fastwafpolicies"));
+        assert!(!full.contains("configmaps"));
+        for text in [&text, &full] {
+            assert!(text.contains("fastwafinstallations"));
+        }
     }
 
     fn find<'a>(objs: &'a [Value], kind: &str, ns: &str, name: &str) -> Option<&'a Value> {
@@ -580,14 +609,17 @@ mod tests {
             .iter()
             .find(|r| r["resources"][0] == "configmaps" && r.get("resourceNames").is_some())
             .unwrap()["resourceNames"];
+        let cm_names = cm_names.as_array().unwrap();
         assert_eq!(
-            cm_names,
-            &json!([
-                "fastwaf-controller-state",
-                "fastwaf-license-state",
-                "fastwaf-entitlements"
-            ])
+            cm_names[..3],
+            [
+                json!("fastwaf-controller-state"),
+                json!("fastwaf-license-state"),
+                json!("fastwaf-entitlements")
+            ]
         );
+        assert_eq!(cm_names[3], "fastwaf-last-good-0");
+        assert_eq!(cm_names.len(), 3 + crate::last_good::SLOTS);
         let rg_names = rules
             .iter()
             .find(|r| r["resources"][0] == "referencegrants" && r.get("resourceNames").is_some())

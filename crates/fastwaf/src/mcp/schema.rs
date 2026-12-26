@@ -39,7 +39,11 @@ pub struct SchemaReport {
 fn crd_schema() -> &'static Value {
     static S: OnceLock<Value> = OnceLock::new();
     S.get_or_init(|| {
-        let crd = serde_json::to_value(fastwaf_controller::crd::crd()).unwrap_or_default();
+        let crd = fastwaf_controller::crds()
+            .into_iter()
+            .find(|(_, c)| c.spec.names.kind == fastwaf_controller::crd::KIND)
+            .and_then(|(_, c)| serde_json::to_value(c).ok())
+            .unwrap_or_default();
         crd.pointer("/spec/versions/0/schema/openAPIV3Schema")
             .cloned()
             .unwrap_or(Value::Null)

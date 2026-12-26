@@ -1,0 +1,211 @@
+=== RUN   TestRunB
+    conformance.go:113: Running conformance tests with:
+    conformance.go:133:   GatewayClass: fastwaf
+    conformance.go:134:   Cleanup Base Resources: false
+    conformance.go:135:   Cleanup Test Resources: true
+    conformance.go:136:   Debug: false
+    conformance.go:137:   Enable All Features: false
+    conformance.go:138:   Supported Features: []
+    conformance.go:139:   ExemptFeatures: []
+    conformance.go:140:   ConformanceProfiles: [GATEWAY-TLS GATEWAY-TCP GATEWAY-UDP]
+Supported features for GatewayClass fastwaf: [ReferenceGrant TCPRoute TLSRoute TLSRouteModeTerminate UDPRoute Gateway]
+    suite.go:388: 2026-12-19T23:38:36.304382295Z: Test Setup: Ensuring GatewayClass has been accepted
+    suite.go:394: 2026-12-19T23:38:36.309275961Z: Test Setup: Applying base manifests
+    apply.go:302: 2026-12-19T23:38:36.316966878Z: Updating gateway-conformance-infra Namespace
+    apply.go:302: 2026-12-19T23:38:36.324641336Z: Updating same-namespace Gateway
+    apply.go:302: 2026-12-19T23:38:37.153292128Z: Updating same-namespace-with-https-listener Gateway
+    apply.go:302: 2026-12-19T23:38:37.171842295Z: Updating all-namespaces Gateway
+    apply.go:302: 2026-12-19T23:38:37.180864128Z: Updating backend-namespaces Gateway
+    apply.go:302: 2026-12-19T23:38:37.192364753Z: Updating infra-backend-v1 Service
+    apply.go:302: 2026-12-19T23:38:37.199598962Z: Updating infra-backend-v1 Deployment
+    apply.go:302: 2026-12-19T23:38:37.207571962Z: Updating infra-backend-v2 Service
+    apply.go:302: 2026-12-19T23:38:37.211658878Z: Updating infra-backend-v2 Deployment
+    apply.go:302: 2026-12-19T23:38:37.22401217Z: Updating infra-backend-v3 Service
+    apply.go:302: 2026-12-19T23:38:37.228096837Z: Updating infra-backend-v3 Deployment
+    apply.go:302: 2026-12-19T23:38:37.234574378Z: Updating tls-backend Service
+    apply.go:302: 2026-12-19T23:38:37.241085337Z: Updating tls-backend Deployment
+    apply.go:302: 2026-12-19T23:38:37.246997254Z: Updating tls-backend-2 Service
+    apply.go:302: 2026-12-19T23:38:37.251434337Z: Updating tls-backend-2 Deployment
+    apply.go:302: 2026-12-19T23:38:37.26031692Z: Updating gateway-conformance-app-backend Namespace
+    apply.go:302: 2026-12-19T23:38:37.265162462Z: Updating tls-backend Service
+    apply.go:302: 2026-12-19T23:38:37.26929017Z: Updating tls-backend Deployment
+    apply.go:302: 2026-12-19T23:38:37.275392545Z: Updating app-backend-v1 Service
+    apply.go:302: 2026-12-19T23:38:37.280546504Z: Updating app-backend-v1 Deployment
+    apply.go:302: 2026-12-19T23:38:37.285687087Z: Updating app-backend-v2 Service
+    apply.go:302: 2026-12-19T23:38:37.290993629Z: Updating app-backend-v2 Deployment
+    apply.go:302: 2026-12-19T23:38:37.298104587Z: Updating gateway-conformance-web-backend Namespace
+    apply.go:302: 2026-12-19T23:38:37.302823629Z: Updating web-backend Service
+    apply.go:302: 2026-12-19T23:38:37.306609337Z: Updating web-backend Deployment
+    apply.go:302: 2026-12-19T23:38:37.311611212Z: Updating grpc-infra-backend-v1 Service
+    apply.go:302: 2026-12-19T23:38:37.316697962Z: Updating grpc-infra-backend-v1 Deployment
+    apply.go:302: 2026-12-19T23:38:37.32686092Z: Updating grpc-infra-backend-v2 Service
+    apply.go:302: 2026-12-19T23:38:37.331092879Z: Updating grpc-infra-backend-v2 Deployment
+    apply.go:302: 2026-12-19T23:38:37.337904254Z: Updating grpc-infra-backend-v3 Service
+    apply.go:302: 2026-12-19T23:38:37.341943879Z: Updating grpc-infra-backend-v3 Deployment
+    apply.go:302: 2026-12-19T23:38:37.347579087Z: Updating udp-echo Service
+    apply.go:302: 2026-12-19T23:38:37.35238242Z: Updating udp-echo Deployment
+    apply.go:302: 2026-12-19T23:38:37.364981212Z: Updating tcp-backend Service
+    apply.go:302: 2026-12-19T23:38:37.373054587Z: Updating tcp-backend Deployment
+    suite.go:397: 2026-12-19T23:38:37.378212837Z: Test Setup: Applying programmatic resources
+    apply.go:244: 2026-12-19T23:38:37.526848795Z: Creating certificate 
+    apply.go:244: 2026-12-19T23:38:37.653343462Z: Creating tls-validity-checks-certificate 
+    apply.go:244: 2026-12-19T23:38:37.70388642Z: Creating web-backend-cm 
+    apply.go:244: 2026-12-19T23:38:37.764943795Z: Creating tls-validity-checks-ca-certificate 
+    apply.go:244: 2026-12-19T23:38:37.844294837Z: Creating tls-validity-checks-client-certificate 
+    apply.go:244: 2026-12-19T23:38:37.866671962Z: Creating tls-validity-checks-per-port-ca-certificate 
+    apply.go:244: 2026-12-19T23:38:37.88991417Z: Creating tls-validity-checks-per-port-client-certificate 
+    apply.go:244: 2026-12-19T23:38:37.924350045Z: Creating tls-checks-ca-certificate 
+    apply.go:244: 2026-12-19T23:38:37.977248837Z: Creating tls-checks-certificate 
+    apply.go:244: 2026-12-19T23:38:38.001453921Z: Creating tls-checks-client-certificate 
+    apply.go:244: 2026-12-19T23:38:38.041255087Z: Creating tls-passthrough-checks-certificate 
+    apply.go:244: 2026-12-19T23:38:38.102931087Z: Creating tls-passthrough-checks-certificate 
+    apply.go:244: 2026-12-19T23:38:38.151633337Z: Creating tls-terminate-checks-certificate 
+    apply.go:244: 2026-12-19T23:38:38.191076712Z: Creating mismatch-ca-certificate 
+    suite.go:436: 2026-12-19T23:38:38.195595754Z: Test Setup: Ensuring Gateways and Pods from base manifests are ready
+    helpers.go:301: 2026-12-19T23:38:38.199890462Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:38.200237546Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:38.200278379Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:38.746266504Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:38.746329796Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:38.746352046Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:38.847386921Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:38.847445671Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:38.847481046Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:38.851201671Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:38.851330588Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:38.851363004Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:38.953077754Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:38.953131046Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:38.953168671Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.048241671Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.048288296Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.048304671Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.149182546Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.149245254Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.149265338Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.199198879Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.199242171Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.199257671Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.299905379Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.299935463Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.299950879Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.402062505Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.402111921Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.402137421Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.501574921Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.501611755Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.501626505Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.59943863Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.599484046Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.599499921Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.699005588Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.699041713Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.699055713Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.798401796Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.798442755Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.798460213Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.899459755Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.899496838Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.899513588Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:39.999587921Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:39.999627421Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:39.999642338Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.09940663Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.099437797Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.099452047Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.201606838Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.201657338Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.201681422Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.29881113Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.298853172Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.298869588Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.400022505Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.40006938Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.400089338Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.49878888Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.498822088Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.498840838Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.599528255Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.599569838Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.599586297Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.698759838Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.698796672Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.698822672Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.79876588Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.798814964Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.798830505Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.899281505Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.899323547Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.899337797Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:40.999272255Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:40.999322339Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:40.999338714Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:41.099393464Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:41.099433214Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:41.099449255Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:41.19914488Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:41.199185922Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:38:41.199201922Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:38:41.299432214Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:38:41.299476422Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+[... 8874 lines omitted ...]
+    helpers.go:302: 2026-12-19T23:43:37.102446712Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.20363417Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.203660795Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.203671587Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.303879379Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.303914129Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.303926504Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.403313629Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.40334792Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.403360837Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.504699129Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.50473342Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.504747045Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.603185629Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.603220754Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.603234254Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.703581129Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.703620545Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.703639379Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.802378587Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.802413045Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.80242517Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:37.90336167Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:37.903381504Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:37.903390837Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:38.003048796Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:38.003086421Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:38.003098296Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    helpers.go:301: 2026-12-19T23:43:38.105335546Z: Programmed condition set to Status False with Reason Pending, expected Status True
+    helpers.go:301: 2026-12-19T23:43:38.105368379Z: Programmed was not in conditions list [[{Accepted True 2 2026-12-19 23:38:37 +0000 UTC Accepted Gateway accepted} {Programmed False 2 2026-12-19 23:33:00 +0000 UTC Pending waiting for a Ready data-plane pod to apply the current snapshot (0 of 1 pods Ready)}]]
+    helpers.go:302: 2026-12-19T23:43:38.105381504Z: gateway-conformance-infra/all-namespaces Gateway not Programmed yet
+    suite.go:442: 
+        	Error Trace:	/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/utils/kubernetes/helpers.go:329
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/utils/suite/suite.go:442
+        	            				/go/pkg/mod/sigs.k8s.io/gateway-api/conformance@v1.7.1/conformance.go:127
+        	            				/src/run_b_test.go:45
+        	            				/usr/local/go/src/runtime/asm_arm64.s:1039
+        	Error:      	Received unexpected error:
+        	            	context deadline exceeded
+        	Test:       	TestRunB
+        	Messages:   	error waiting for gateway-conformance-infra, gateway-conformance-app-backend, gateway-conformance-web-backend namespaces to be ready
+    conformance.go:154: Conformance report:
+        apiVersion: gateway.networking.k8s.io/v1
+        date: "2026-12-19T23:43:38Z"
+        gatewayAPIChannel: standard
+        gatewayAPIVersion: v1.7.1
+        implementation:
+          contact:
+          - https://github.com/frans-hub-io/fastwaf/issues
+          organization: FransHub
+          project: fastwaf-gateway
+          url: https://github.com/frans-hub-io/fastwaf
+          version: spike-1
+        kind: ConformanceReport
+        mode: default
+        profiles: null
+--- FAIL: TestRunB (302.21s)
+FAIL
+FAIL	github.com/frans-hub-io/fastwaf/tests/kind-gateway/conformance	302.276s
+FAIL

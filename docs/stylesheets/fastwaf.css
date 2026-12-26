@@ -907,3 +907,8 @@ body {
     transition: none;
   }
 }
+
+.md-typeset img[src*="assets/screens/"] {
+  border: 1px solid var(--fh-color-border-strong);
+  border-radius: 0;
+}

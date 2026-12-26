@@ -27,7 +27,7 @@ Configure it in one place:
    The gateway puts the real address into the connection address it reports to FastWAF. FastWAF then sees the source
    `gateway` or `peer` and needs no `clientIp` settings. See the "Client IP" section of each
    [gateway page](../gateways/index.md).
-2. **FastWAF's `clientIp` settings** in the data-plane configuration. Use them when the gateway cannot do it (Traefik)
+2. **FastWAF's `clientIp` settings**, in the `FastWafInstallation` object or the Helm values. Use them when the gateway cannot do it (Traefik)
    or when you want one setting for all gateways.
 
 Do not trust hops by count in both. If the gateway already removed one hop and FastWAF removes another, the address is
@@ -62,7 +62,11 @@ peer whatever the headers say.
 ## Configuration
 
 The keys live in the data-plane configuration (`dataplane.config.clientIp` in the chart; see
-[CLI](../reference/cli.md#data-plane-configuration) and [Helm values](../reference/helm-values.md)).
+[CLI](../reference/cli.md#data-plane-configuration) and [Helm values](../reference/helm-values.md)). `spec.clientIp` of the
+[`FastWafInstallation`](../reference/configuration-objects.md#fastwafinstallation) replaces them without a restart:
+`default` replaces the top-level rule, each `gateways.<kind>` replaces the rule of that kind, and `istioGateways` gives
+single Istio Gateways a rule of their own. The other gateways do not tell FastWAF which Gateway a request came through,
+so their rules are per kind; configure the client IP detection of the Gateway itself when two Gateways of a kind differ.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -89,7 +93,45 @@ dataplane:
           proxyProtocol: true
 ```
 
-A key set under `gateways.<kind>` replaces the default for that kind completely; it is not merged with the top-level
+The same in the `FastWafInstallation`, where the kinds are spelled `envoyGateway`, `kgateway`, `istio`, `traefik` and
+`externalAuth`:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafInstallation
+metadata:
+  name: default
+spec:
+  clientIp:
+    gateways:
+      traefik:
+        header: custom
+        customHeader: cf-connecting-ip
+        trustedProxies: [203.0.113.0/24]
+      envoyGateway:
+        proxyProtocol: true
+```
+
+Two Istio Gateways, one of them behind a CDN:
+
+```yaml
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafInstallation
+metadata:
+  name: default
+spec:
+  clientIp:
+    istioGateways:
+      - namespace: infra
+        name: public
+        rule:
+          header: custom
+          customHeader: cf-connecting-ip
+          trustedProxies: [203.0.113.0/24]
+```
+
+A rule under `istioGateways` applies to requests whose Gateway has a `FastWafPolicy` at any level, and replaces the rule
+of the kind completely. A key set under `gateways.<kind>` replaces the default for that kind completely; it is not merged with the top-level
 values.
 
 ## Source values

@@ -57,6 +57,9 @@ pub struct ControllerConfig {
     pub sources: SourceSettings,
     /// CVE rule packs installed with FastWAF.
     pub cve_packs: CvePackSettings,
+    /// The data plane's own values of the settings a `FastWafInstallation` can replace (shown
+    /// in its status; the data plane reads them from its configuration).
+    pub data_plane_defaults: DataPlaneDefaults,
     /// License Secret (Enterprise).
     pub license: LicenseSettings,
     /// Leader election.
@@ -103,6 +106,7 @@ impl Default for ControllerConfig {
             unmapped: UnmappedSettings::default(),
             sources: SourceSettings::default(),
             cve_packs: CvePackSettings::default(),
+            data_plane_defaults: DataPlaneDefaults::default(),
             license: LicenseSettings::default(),
             leader_election: LeaderElectionSettings::default(),
             listen: ListenSettings::default(),
@@ -135,6 +139,19 @@ pub struct DataPlaneSettings {
     pub cluster_domain: String,
     /// TLS from gateways to the data plane.
     pub tls: DataPlaneTlsSettings,
+    /// Where `rateLimits[].distributed` counts over all pods.
+    pub distributed_rate_limits: DistributedRateLimits,
+}
+
+/// `dataPlane.distributedRateLimits`: which pods have the shared store (`plugins.valkey` of
+/// their configuration). Off: such limits count per pod, with a warning in the policy status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct DistributedRateLimits {
+    /// Every pod of the shared data plane.
+    pub shared_data_plane: bool,
+    /// Every proxy of FastWAF's own gateway.
+    pub gateway_proxies: bool,
 }
 
 /// `dataPlane.tls`: TLS from gateways to the data-plane gRPC and HTTP listeners. The chart
@@ -186,6 +203,7 @@ impl Default for DataPlaneSettings {
             admin_port: 9090,
             cluster_domain: "cluster.local".to_owned(),
             tls: DataPlaneTlsSettings::default(),
+            distributed_rate_limits: DistributedRateLimits::default(),
         }
     }
 }
@@ -234,6 +252,9 @@ pub enum RouteAttachment {
 pub struct TraefikSettings {
     /// Attachment mode.
     pub route_attachment: RouteAttachment,
+    /// The controller holds the right to patch HTTPRoutes, so a `FastWafInstallation` may
+    /// choose `patch`.
+    pub allow_patch: bool,
 }
 
 /// `istio`.
@@ -351,23 +372,79 @@ pub enum OnOff {
     Off,
 }
 
-/// `cvePacks`: the CVE rule packs installed with FastWAF.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `cvePacks`: the CVE rule packs installed with FastWAF, `FastWafRuleSet` objects of the
+/// controller namespace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct CvePackSettings {
-    /// ConfigMap in the controller namespace whose keys each hold one pack document.
-    pub config_map: String,
-    /// `on`: every policy and the baseline policy apply every pack of the ConfigMap (a policy
-    /// opts out with `virtualPatchDefaults: false` or `virtualPatchOverrides`); `off`: packs
-    /// apply only through `virtualPatchRefs`.
+    /// `on`: every policy and the baseline policy apply every rule set of the controller
+    /// namespace that is labelled `fastwaf.franshub.io/default-pack: "true"` (a policy opts
+    /// out with `virtualPatchDefaults: false` or `virtualPatchOverrides`); `off`: packs apply
+    /// only through `virtualPatchRefs`.
     pub default: OnOff,
+    /// Who writes the rule sets.
+    pub source: PackSource,
+    /// Settings per built-in pack; a pack that is not listed is installed with stage `block`.
+    pub packs: BTreeMap<String, PackSettings>,
 }
 
-impl Default for CvePackSettings {
+/// `cvePacks.source`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PackSource {
+    /// The controller installs and updates the packs of its own version.
+    #[default]
+    Builtin,
+    /// The controller writes no packs and leaves the ones that exist to you.
+    External,
+}
+
+/// `cvePacks.packs.<name>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct PackSettings {
+    /// Installed.
+    pub enabled: bool,
+    /// Stage of the rule set.
+    pub stage: crate::crd::PatchStageSpec,
+}
+
+impl Default for PackSettings {
     fn default() -> Self {
-        CvePackSettings {
-            config_map: "fastwaf-cve-packs".to_owned(),
-            default: OnOff::On,
+        PackSettings {
+            enabled: true,
+            stage: crate::crd::PatchStageSpec::Block,
+        }
+    }
+}
+
+/// `dataPlaneDefaults`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct DataPlaneDefaults {
+    /// `evaluation.queueTimeoutMillis`.
+    pub queue_timeout_millis: u64,
+    /// `evaluation.wallCeilingMillis`.
+    pub wall_ceiling_millis: u64,
+    /// `audit.stdout`.
+    pub audit_stdout: bool,
+    /// `audit.payloadEnvelopes`.
+    pub audit_payload_envelopes: bool,
+    /// `clientIp` without `gateways`.
+    pub client_ip_default: fastwaf_ir::ClientIpRuleIr,
+    /// `clientIp.gateways`.
+    pub client_ip_gateways: BTreeMap<fastwaf_core::GatewayKind, fastwaf_ir::ClientIpRuleIr>,
+}
+
+impl Default for DataPlaneDefaults {
+    fn default() -> Self {
+        DataPlaneDefaults {
+            queue_timeout_millis: 100,
+            wall_ceiling_millis: 1000,
+            audit_stdout: true,
+            audit_payload_envelopes: false,
+            client_ip_default: fastwaf_ir::ClientIpRuleIr::default(),
+            client_ip_gateways: BTreeMap::new(),
         }
     }
 }
@@ -555,8 +632,13 @@ impl ControllerConfig {
         if self.data_plane.pod_selector.is_empty() {
             return Err(err("dataPlane.podSelector", "must not be empty"));
         }
-        if self.cve_packs.config_map.is_empty() || self.cve_packs.config_map.len() > 253 {
-            return Err(err("cvePacks.configMap", "must be a ConfigMap name"));
+        for name in self.cve_packs.packs.keys() {
+            if !fastwaf_rules::CVE_PACKS.iter().any(|(n, _)| n == name) {
+                return Err(err(
+                    "cvePacks.packs",
+                    format!("{name:?} is not a built-in pack"),
+                ));
+            }
         }
         if !matches!(self.log_format.as_str(), "json" | "text") {
             return Err(err("logFormat", "must be json or text"));
@@ -772,7 +854,7 @@ traefik: {routeAttachment: manual}
 targetConditions: true
 unmapped: {action: baseline}
 sources: {fileRoot: /etc/fastwaf/specs, maxSpecBytes: 8388608, maxConcurrentLargeImports: 1}
-cvePacks: {configMap: fastwaf-cve-packs, default: on}
+cvePacks: {default: on, source: builtin}
 license: {secretName: fastwaf-license, key: license.json}
 leaderElection: {leaseName: fastwaf-controller, leaseSeconds: 15, renewSeconds: 10}
 listen: {admin: 0.0.0.0:9090}
@@ -798,7 +880,7 @@ logFormat: json
         assert_eq!(cfg.gateways.istio, Switch::Off);
         let cfg = ControllerConfig::from_yaml(b"cvePacks: {default: off}").unwrap();
         assert_eq!(cfg.cve_packs.default, OnOff::Off);
-        assert_eq!(cfg.cve_packs.config_map, "fastwaf-cve-packs");
+        assert!(ControllerConfig::from_yaml(b"cvePacks: {packs: {nope: {}}}").is_err());
         assert!(ControllerConfig::from_yaml(b"cvePacks: {default: maybe}").is_err());
     }
 

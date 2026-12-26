@@ -194,7 +194,7 @@ impl PolicySource for TestUrlSource {
 /// Plugin id of the no-op extension and detector.
 pub const NOOP: &str = "noop-ext";
 
-/// A policy extension owning `/responseInspection/noop`; its object carries that value.
+/// A policy extension owning `/responseInspection/maxRatio`; its object carries that value.
 pub struct NoopExtension;
 
 impl PolicyExtension for NoopExtension {
@@ -203,11 +203,11 @@ impl PolicyExtension for NoopExtension {
     }
 
     fn feature(&self) -> Feature {
-        Feature::ResponseValidation
+        Feature::EventsPayloadCapture
     }
 
     fn fields(&self) -> &[&'static str] {
-        &["/responseInspection/noop"]
+        &["/responseInspection/maxRatio"]
     }
 
     fn compile(
@@ -220,7 +220,7 @@ impl PolicyExtension for NoopExtension {
                 plugin: NOOP.into(),
                 version: 1,
                 config: settings
-                    .pointer("/responseInspection/noop")
+                    .pointer("/responseInspection/maxRatio")
                     .cloned()
                     .unwrap_or_default(),
             },
@@ -256,7 +256,7 @@ impl Detector for NoopDetector {
     }
 
     fn feature(&self) -> Option<Feature> {
-        Some(Feature::ResponseValidation)
+        Some(Feature::EventsPayloadCapture)
     }
 
     fn compile(

@@ -9,7 +9,10 @@
 //! the data plane's HTTP/2 server rejects as a malformed authority (every request then fails
 //! closed; seen on kind with Istio 1.32).
 //!
-//! Route-level policies are `GatewayUnsupported` until §12 I1 confirms Istio's route names.
+//! Istio has no per-route extension point: route-level policies go into the route table of the
+//! Gateway's own filter ([`gateway_envoy_filter`]), which the data plane reads with the Envoy
+//! route name (`xds.route_name`) and the listener and host in `xds.route_metadata`. A
+//! per-policy filter for a route is therefore an error.
 //! Per installation: a `DestinationRule` with passive outlier detection on the data-plane host
 //! (Istio has no active health checks). With gateway TLS (`DataPlaneEndpoint::tls`) the same
 //! `DestinationRule` carries `trafficPolicy.tls` ([`destination_rule_tls`]): `MUTUAL` (or
@@ -40,7 +43,7 @@ pub const BINDING_METADATA_KEY: &str = "x-fastwaf-binding";
 /// Label Istio puts on the proxies of a Gateway API Gateway.
 pub const GATEWAY_NAME_LABEL: &str = "gateway.networking.k8s.io/gateway-name";
 /// ext_proc attributes the filter requests.
-pub const ATTRIBUTES: [&str; 2] = ["xds.route_name", "source.address"];
+pub const ATTRIBUTES: [&str; 3] = ["xds.route_name", "xds.route_metadata", "source.address"];
 /// Name of the installation-level `DestinationRule`.
 pub const DESTINATION_RULE_NAME: &str = "fastwaf-dataplane";
 
@@ -226,7 +229,7 @@ pub fn gateway_envoy_filter(
         listener_patches.push(json!({
             "applyTo": "LISTENER",
             "match": listener_match(e.port, false),
-            "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer_for(e.settings.max_body_bytes)}},
+            "patch": {"operation": "MERGE", "value": {"per_connection_buffer_limit_bytes": buffer_for(e.settings.max_buffered_bytes())}},
         }));
         out.binding_keys.push(BindingKey::Glue {
             namespace: namespace.to_owned(),
@@ -272,9 +275,7 @@ impl GlueGenerator for IstioGlue {
             if t.kind != TargetKind::Gateway {
                 return Err(GlueError::Unsupported {
                     target: t.display(),
-                    reason:
-                        "route-level policies on Istio wait for route-name confirmation (§12 I1)"
-                            .into(),
+                    reason: "Istio has one filter per Gateway for all route-level policies".into(),
                 });
             }
             if t.section_name.is_some() && t.listener_port.is_none() {
@@ -286,7 +287,7 @@ impl GlueGenerator for IstioGlue {
             by_gateway.entry(t.name.as_str()).or_default().push(t);
         }
         let single = by_gateway.len() == 1;
-        let buffer = buffer_for(input.settings.max_body_bytes);
+        let buffer = buffer_for(input.settings.max_buffered_bytes());
         let mut out = GlueOutput::default();
         for (gateway, targets) in by_gateway {
             let name = if single {

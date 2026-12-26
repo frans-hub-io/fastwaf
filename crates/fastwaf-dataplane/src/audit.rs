@@ -8,8 +8,9 @@
 //! sees every decision through [`DecisionExporter::observe`], logged or not.
 
 use std::io::Write;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
 use bytes::Bytes;
@@ -79,11 +80,33 @@ pub fn wrap_fields(fields: &[u8], at: SystemTime) -> String {
 /// Where audit events go.
 #[derive(Clone)]
 pub struct AuditSink {
-    stdout: Option<SyncSender<String>>,
+    stdout: Arc<AtomicBool>,
+    /// The stdout writer, started when stdout output is first on.
+    writer: Arc<OnceLock<Option<SyncSender<String>>>>,
     exporters: Vec<Arc<dyn DecisionExporter>>,
     line_wanted: bool,
-    payload_envelopes: bool,
+    payload_envelopes: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
+}
+
+fn spawn_writer() -> Option<SyncSender<String>> {
+    let (tx, rx) = sync_channel::<String>(QUEUE);
+    let spawned = std::thread::Builder::new()
+        .name("fastwaf-audit".into())
+        .spawn(move || {
+            let out = std::io::stdout();
+            while let Ok(line) = rx.recv() {
+                let mut lock = out.lock();
+                let _ = lock.write_all(line.as_bytes());
+                let _ = lock.write_all(b"\n");
+                while let Ok(more) = rx.try_recv() {
+                    let _ = lock.write_all(more.as_bytes());
+                    let _ = lock.write_all(b"\n");
+                }
+                let _ = lock.flush();
+            }
+        });
+    spawned.ok().map(|_| tx)
 }
 
 impl AuditSink {
@@ -93,38 +116,35 @@ impl AuditSink {
         exporters: Vec<Arc<dyn DecisionExporter>>,
         metrics: Arc<Metrics>,
     ) -> Self {
-        let stdout = stdout.then(|| {
-            let (tx, rx) = sync_channel::<String>(QUEUE);
-            let spawned = std::thread::Builder::new()
-                .name("fastwaf-audit".into())
-                .spawn(move || {
-                    let out = std::io::stdout();
-                    while let Ok(line) = rx.recv() {
-                        let mut lock = out.lock();
-                        let _ = lock.write_all(line.as_bytes());
-                        let _ = lock.write_all(b"\n");
-                        while let Ok(more) = rx.try_recv() {
-                            let _ = lock.write_all(more.as_bytes());
-                            let _ = lock.write_all(b"\n");
-                        }
-                        let _ = lock.flush();
-                    }
-                });
-            spawned.ok().map(|_| tx)
-        });
         AuditSink {
-            stdout: stdout.flatten(),
+            stdout: Arc::new(AtomicBool::new(stdout)),
+            writer: Arc::default(),
             line_wanted: exporters.iter().any(|e| e.wants_line()),
-            payload_envelopes: false,
+            payload_envelopes: Arc::default(),
             exporters,
             metrics,
         }
     }
 
     /// Puts payload envelopes on the stdout line too (`audit.payloadEnvelopes`).
-    pub fn with_payload_envelopes(mut self, on: bool) -> Self {
-        self.payload_envelopes = on;
+    pub fn with_payload_envelopes(self, on: bool) -> Self {
+        self.payload_envelopes.store(on, Ordering::Relaxed);
         self
+    }
+
+    /// Turns the stdout lines (`audit.stdout`) and the payload envelopes on them
+    /// (`audit.payloadEnvelopes`) on or off while events are written.
+    pub fn set_output(&self, stdout: bool, payload_envelopes: bool) {
+        self.payload_envelopes
+            .store(payload_envelopes, Ordering::Relaxed);
+        self.stdout.store(stdout, Ordering::Relaxed);
+    }
+
+    fn stdout(&self) -> Option<&SyncSender<String>> {
+        if !self.stdout.load(Ordering::Relaxed) {
+            return None;
+        }
+        self.writer.get_or_init(spawn_writer).as_ref()
     }
 
     /// True when an exporter observes decisions (Community registers none).
@@ -151,17 +171,18 @@ impl AuditSink {
     /// `audit.payloadEnvelopes` is set.
     pub fn emit_at(&self, event: &AuditEvent, at: SystemTime) {
         let otlp = fastwaf_observe::logs_active();
-        let line = if self.stdout.is_some() || self.line_wanted || otlp {
+        let stdout = self.stdout();
+        let line = if stdout.is_some() || self.line_wanted || otlp {
             audit_fields(event).map(|fields| AuditLine { fields, at })
         } else {
             None
         };
-        if self.stdout.is_some() || otlp {
+        if stdout.is_some() || otlp {
             let has_envelopes = event
                 .payload
                 .as_ref()
                 .is_some_and(|p| !p.envelopes.is_empty());
-            let out_fields = if has_envelopes && !self.payload_envelopes {
+            let out_fields = if has_envelopes && !self.payload_envelopes.load(Ordering::Relaxed) {
                 let mut e = event.clone();
                 if let Some(p) = e.payload.as_mut() {
                     p.envelopes.clear();
@@ -175,7 +196,7 @@ impl AuditSink {
             {
                 fastwaf_observe::emit_audit_log(AUDIT_TARGET, f, at);
             }
-            if let Some(tx) = &self.stdout {
+            if let Some(tx) = stdout {
                 match out_fields {
                     Some(f) => match tx.try_send(wrap_fields(&f, at)) {
                         Ok(()) => {}

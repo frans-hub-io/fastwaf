@@ -28,7 +28,9 @@ filters:
   a binding for each `FastWafPolicy` target, so the path works without generated objects.
 - The original request line comes from the path suffix appended by the gateway (the method of the call and the
   original path and query). A client-sent `X-Forwarded-Uri` is never used for this kind of binding.
-- Request-only: no response inspection and no streaming bodies.
+- Request-only: no response inspection and no streaming bodies. `responseInspection` and `ddosProtection` have no effect on
+  routes that call FastWAF through your own `ExternalAuth` filter, and the policy status cannot show it, because FastWAF
+  does not see such a filter as its own.
 - Keep `forwardBody.maxSize` at or below **65535**: some implementations store it as a 16-bit number (Envoy Gateway
   1.10 rejects larger values in a way that breaks its HTTPRoute handling, see above). The gateway sends at most
   `maxSize` bytes of a body (Gateway API truncates larger bodies), so FastWAF cannot inspect the rest: keep the

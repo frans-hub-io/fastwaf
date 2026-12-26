@@ -35,6 +35,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use arc_swap::ArcSwap;
 use fastwaf_core::{ClientIpSource, GatewayKind, HeaderList};
 use fastwaf_snapshot::proto::ClientIpObservation;
 use ipnet::IpNet;
@@ -148,11 +149,19 @@ impl Rule {
     }
 }
 
-/// Resolves client addresses with the `clientIp` configuration.
-#[derive(Clone, Debug)]
+/// Resolves client addresses with the `clientIp` configuration. The rules can be replaced
+/// while requests are served ([`ClientIpResolver::replace`]).
+#[derive(Debug)]
 pub struct ClientIpResolver {
+    rules: ArcSwap<Rules>,
+}
+
+#[derive(Debug)]
+struct Rules {
     default: Rule,
     per_kind: Vec<(GatewayKind, Rule)>,
+    /// Istio Gateways by namespace and name.
+    istio: HashMap<(String, String), Rule>,
 }
 
 /// Parses one chain entry: an IPv4 or IPv6 address, optionally with a port (`ip:port`,
@@ -253,30 +262,71 @@ pub fn is_private(ip: IpAddr) -> bool {
     }
 }
 
-impl ClientIpResolver {
-    /// Builds the resolver from a validated configuration.
-    pub fn from_config(cfg: &ClientIpConfig) -> Self {
-        ClientIpResolver {
+impl Rules {
+    fn from_config(cfg: &ClientIpConfig) -> Self {
+        Rules {
             default: Rule::from_config(&cfg.default),
             per_kind: cfg
                 .gateways
                 .iter()
                 .map(|(k, r)| (*k, Rule::from_config(r)))
                 .collect(),
+            istio: cfg
+                .istio_gateways
+                .iter()
+                .map(|g| {
+                    (
+                        (g.namespace.clone(), g.name.clone()),
+                        Rule::from_config(&g.rule),
+                    )
+                })
+                .collect(),
         }
     }
 
-    fn rule(&self, kind: GatewayKind) -> &Rule {
+    fn rule(&self, kind: GatewayKind, gateway: Option<&(String, String)>) -> &Rule {
+        if kind == GatewayKind::Istio
+            && let Some(rule) = gateway.and_then(|g| self.istio.get(g))
+        {
+            return rule;
+        }
         self.per_kind
             .iter()
             .find(|(k, _)| *k == kind)
             .map_or(&self.default, |(_, r)| r)
     }
+}
 
-    /// Resolves the client address of one request.
+impl ClientIpResolver {
+    /// Builds the resolver from a validated configuration.
+    pub fn from_config(cfg: &ClientIpConfig) -> Self {
+        ClientIpResolver {
+            rules: ArcSwap::from_pointee(Rules::from_config(cfg)),
+        }
+    }
+
+    /// Replaces the rules with those of a validated configuration.
+    pub fn replace(&self, cfg: &ClientIpConfig) {
+        self.rules.store(Arc::new(Rules::from_config(cfg)));
+    }
+
+    /// Resolves the client address of one request that came through a Gateway of `kind`.
     pub fn resolve(
         &self,
         kind: GatewayKind,
+        peer_kind: PeerKind,
+        peer: Option<IpAddr>,
+        headers: &dyn HeaderSource,
+    ) -> Resolution {
+        self.resolve_at(kind, None, peer_kind, peer, headers)
+    }
+
+    /// [`Self::resolve`] with the namespace and name of the Gateway, when the gateway's data
+    /// proves them.
+    pub fn resolve_at(
+        &self,
+        kind: GatewayKind,
+        gateway: Option<&(String, String)>,
         peer_kind: PeerKind,
         peer: Option<IpAddr>,
         headers: &dyn HeaderSource,
@@ -288,7 +338,8 @@ impl ClientIpResolver {
                 shared_peer: false,
             };
         };
-        let rule = self.rule(kind);
+        let rules = self.rules.load();
+        let rule = rules.rule(kind, gateway);
         let mut xff = xff_entries(headers);
         if peer_kind == PeerKind::Envoy && !xff.is_empty() {
             if peer.is_loopback() {

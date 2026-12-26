@@ -186,11 +186,6 @@ spec:
               mountPath: /etc/fastwaf/oidc
               readOnly: true
             {{- end }}
-            {{- if $c.access.existingConfigMap }}
-            - name: access
-              mountPath: /etc/fastwaf/access
-              readOnly: true
-            {{- end }}
             {{- if $c.staticTokens.existingSecret }}
             - name: tokens
               mountPath: /etc/fastwaf/tokens
@@ -200,6 +195,21 @@ spec:
             - name: mask-key
               mountPath: /etc/fastwaf/mask-key
               readOnly: true
+            {{- end }}
+            {{- if $c.signing.existingSecret }}
+            - name: signing-key
+              mountPath: /etc/fastwaf/signing
+              readOnly: true
+            {{- end }}
+            {{- if $c.federation.hubUrl }}
+            - name: hub-credential
+              mountPath: /etc/fastwaf/hub
+              readOnly: true
+            {{- if $c.federation.caConfigMap }}
+            - name: hub-ca
+              mountPath: /etc/fastwaf/hub-ca
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if $collectorTls }}
             - name: collector-tls
@@ -274,14 +284,6 @@ spec:
               - key: client-secret
                 path: client-secret
         {{- end }}
-        {{- if $c.access.existingConfigMap }}
-        - name: access
-          configMap:
-            name: {{ $c.access.existingConfigMap }}
-            items:
-              - key: access.yaml
-                path: access.yaml
-        {{- end }}
         {{- if $c.staticTokens.existingSecret }}
         - name: tokens
           secret:
@@ -300,6 +302,32 @@ spec:
               - key: mask-key
                 path: mask-key
         {{- end }}
+        {{- if $c.signing.existingSecret }}
+        - name: signing-key
+          secret:
+            secretName: {{ $c.signing.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: key.pem
+                path: key.pem
+        {{- end }}
+        {{- if $c.federation.hubUrl }}
+        - name: hub-credential
+          secret:
+            secretName: {{ $c.federation.existingSecret }}
+            defaultMode: 0440
+            items:
+              - key: credential
+                path: credential
+        {{- if $c.federation.caConfigMap }}
+        - name: hub-ca
+          configMap:
+            name: {{ $c.federation.caConfigMap }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- end }}
         {{- if $collectorTls }}
         - name: collector-tls
           secret:
@@ -316,6 +344,10 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+              {{- if include "fastwaf.consoleGatewayCa" . }}
+              - key: gateway-ca.crt
+                path: gateway-ca.crt
+              {{- end }}
         {{- end }}
         - name: tmp
           emptyDir:

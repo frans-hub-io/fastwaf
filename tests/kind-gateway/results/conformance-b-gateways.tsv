@@ -1,0 +1,4 @@
+all-namespaces	True/Accepted	False/Pending
+backend-namespaces	True/Accepted	False/Pending
+same-namespace	True/Accepted	False/Pending
+same-namespace-with-https-listener	True/Accepted	False/Pending

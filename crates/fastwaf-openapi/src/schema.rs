@@ -752,13 +752,18 @@ impl<'a> Ctx<'a> {
         Ok(s)
     }
 
-    /// Request-side fixes and derived flags after the arena is complete: `required` names of
-    /// `readOnly` properties are dropped, and `free_text` is derived.
+    /// Fixes for the imported side and derived flags after the arena is complete: `required`
+    /// names of `readOnly` properties (of `writeOnly` ones for responses) are dropped, and
+    /// `free_text` is derived.
     pub(crate) fn post_passes(&mut self) {
-        let read_only: Vec<bool> = self
+        let responses = self.responses.is_some();
+        let other_side: Vec<bool> = self
             .schemas
             .iter()
-            .map(|n| matches!(n, SchemaNode::Schema(s) if s.read_only))
+            .map(|n| {
+                matches!(n, SchemaNode::Schema(s)
+                    if if responses { s.write_only } else { s.read_only })
+            })
             .collect();
         let strict: Vec<bool> = self.pattern_info.iter().map(|i| i.is_strict()).collect();
         for node in &mut self.schemas {
@@ -770,7 +775,7 @@ impl<'a> Ctx<'a> {
                 o.required.retain(|name| {
                     !props
                         .get(name)
-                        .is_some_and(|id| read_only.get(id.0 as usize).copied().unwrap_or(false))
+                        .is_some_and(|id| other_side.get(id.0 as usize).copied().unwrap_or(false))
                 });
             }
             s.free_text = crate::pattern::derive_free_text(s, &strict);

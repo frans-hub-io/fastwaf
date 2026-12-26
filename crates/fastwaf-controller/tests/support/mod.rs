@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastwaf_controller::config::{
-    ControllerConfig, LeaderElectionSettings, PodIdentity, ReconcileSettings, RouteAttachment,
-    SnapshotTls,
+    ControllerConfig, LeaderElectionSettings, PackSource, PodIdentity, ReconcileSettings,
+    RouteAttachment, SnapshotTls,
 };
 use fastwaf_controller::{
     CommunityEntitlements, ControllerOptions, ControllerPlugins, Entitlements, FastWafPolicy,
@@ -363,7 +363,7 @@ pub async fn get(
     ns: &str,
     name: &str,
 ) -> Option<DynamicObject> {
-    dyn_api(client, api_version, kind, Some(ns))
+    dyn_api(client, api_version, kind, (!ns.is_empty()).then_some(ns))
         .get_opt(name)
         .await
         .ok()
@@ -371,7 +371,7 @@ pub async fn get(
 }
 
 pub async fn delete(client: &Client, api_version: &str, kind: &str, ns: &str, name: &str) {
-    let _ = dyn_api(client, api_version, kind, Some(ns))
+    let _ = dyn_api(client, api_version, kind, (!ns.is_empty()).then_some(ns))
         .delete(name, &DeleteParams::default())
         .await;
 }
@@ -670,6 +670,7 @@ impl Controller {
             status_millis: 300,
         };
         cfg.traefik.route_attachment = attach;
+        cfg.cve_packs.source = PackSource::External;
         cfg.log_format = "text".to_owned();
         if let Some(tune) = &setup.tune {
             tune(&mut cfg);

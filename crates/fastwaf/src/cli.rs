@@ -43,7 +43,8 @@ pub enum Command {
     Dataplane(DataplaneArgs),
     /// Run the controller (leader-elected; watches policies, writes glue, pushes snapshots).
     Controller(crate::controller_cmd::ControllerArgs),
-    /// Print the FastWafPolicy CustomResourceDefinition.
+    /// Print the FastWAF CustomResourceDefinitions (policies, API specs, rule sets and
+    /// installation settings).
     Crd,
     /// Print the version and edition.
     Version,
@@ -66,7 +67,7 @@ pub enum Command {
     Test(crate::test_cmd::TestArgs),
     /// Generate per-endpoint positive and negative go-ftw tests from the policy's OpenAPI specs.
     Conformance(crate::conformance::ConformanceArgs),
-    /// Translate another WAF's configuration into FastWafPolicy objects.
+    /// Translate another WAF's configuration, or older FastWAF manifests, into FastWAF objects.
     Migrate {
         /// Migration source.
         #[command(subcommand)]
@@ -83,6 +84,9 @@ pub enum Command {
     /// Run the read-only MCP server for AI agents (stdio or Streamable HTTP); cluster tools use
     /// your kubeconfig and RBAC and never write.
     Mcp(crate::mcp::McpArgs),
+    /// L4 gateway for TLSRoute, TCPRoute and UDPRoute with MQTT inspection: controller, proxy
+    /// and RBAC.
+    Gateway(crate::gateway_cmd::GatewayCommand),
 }
 
 /// `fastwaf rules …`.
@@ -215,6 +219,25 @@ pub struct DataplaneArgs {
     pub log_format: Option<String>,
 }
 
+/// Reads a data-plane configuration file.
+pub(crate) fn read_dataplane_config(path: &Path) -> Result<DataPlaneConfig, ConfigError> {
+    let meta = std::fs::metadata(path).map_err(|e| ConfigError {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    if meta.len() > fastwaf_dataplane::config::MAX_CONFIG_BYTES as u64 {
+        return Err(ConfigError {
+            path: path.display().to_string(),
+            message: "configuration file larger than 1 MiB".into(),
+        });
+    }
+    let bytes = std::fs::read(path).map_err(|e| ConfigError {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    DataPlaneConfig::from_yaml(&bytes)
+}
+
 /// Reads the configuration file and applies environment and flag overrides.
 pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, ConfigError> {
     let (path, explicit) = match &args.config {
@@ -222,21 +245,7 @@ pub fn load_dataplane_config(args: &DataplaneArgs) -> Result<DataPlaneConfig, Co
         None => (PathBuf::from(DEFAULT_DATAPLANE_CONFIG), false),
     };
     let mut cfg = if explicit || Path::new(&path).exists() {
-        let meta = std::fs::metadata(&path).map_err(|e| ConfigError {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })?;
-        if meta.len() > fastwaf_dataplane::config::MAX_CONFIG_BYTES as u64 {
-            return Err(ConfigError {
-                path: path.display().to_string(),
-                message: "configuration file larger than 1 MiB".into(),
-            });
-        }
-        let bytes = std::fs::read(&path).map_err(|e| ConfigError {
-            path: path.display().to_string(),
-            message: e.to_string(),
-        })?;
-        DataPlaneConfig::from_yaml(&bytes)?
+        read_dataplane_config(&path)?
     } else {
         DataPlaneConfig::default()
     };
@@ -532,6 +541,7 @@ fn clap_exit(e: &clap::Error) -> ExitCode {
 }
 
 fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
+    crate::tooling::use_wiring(wiring);
     match cli.command {
         Command::Dataplane(args) => run_dataplane(&args, wiring),
         Command::Controller(args) => crate::controller_cmd::run_controller_wired(&args, wiring),
@@ -553,10 +563,14 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::Migrate {
             command: crate::migrate::MigrateCommand::IngressNginx(args),
         } => crate::migrate::run_ingress_nginx(&args),
+        Command::Migrate {
+            command: crate::migrate::MigrateCommand::ConfigMaps(args),
+        } => crate::migrate_objects::run_config_maps(&args),
         Command::Glue(args) => crate::compile_cmd::run_glue(&args),
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),
+        Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd, wiring),
         Command::Snapshot {
             command: SnapshotCommand::Inspect(args),
         } => crate::inspect::run_inspect(&args),
@@ -642,6 +656,71 @@ mod tests {
             )),
             code(ExitCode::from(2)),
             "Community has no console role"
+        );
+    }
+
+    #[test]
+    fn gateway_subcommands_parse() {
+        use crate::gateway_cmd::GatewaySubcommand;
+        let cli = Cli::try_parse_from([
+            "fastwaf",
+            "gateway",
+            "proxy",
+            "--controller-san",
+            "fastwaf-gateway-controller.fastwaf-system.svc",
+            "--pod-name",
+            "fwgw-0",
+        ])
+        .unwrap();
+        let Command::Gateway(cmd) = cli.command else {
+            panic!("not a gateway command");
+        };
+        let GatewaySubcommand::Proxy(p) = cmd.command else {
+            panic!("not proxy");
+        };
+        assert_eq!(p.snapshot_listen, "0.0.0.0:9444".parse().unwrap());
+        assert_eq!(p.admin_listen, "0.0.0.0:9090".parse().unwrap());
+        assert_eq!(p.pod_name, "fwgw-0");
+
+        let cli = Cli::try_parse_from([
+            "fastwaf",
+            "gateway",
+            "controller",
+            "--namespace",
+            "fastwaf-system",
+            "--gateway-namespace",
+            "iot",
+            "--proxy-image",
+            "example.com/fastwaf:0.1.4",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Gateway(crate::gateway_cmd::GatewayCommand {
+                command: GatewaySubcommand::Controller(_)
+            })
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "fastwaf",
+                "gateway",
+                "controller",
+                "--namespace",
+                "x",
+                "--proxy-image",
+                "i"
+            ])
+            .is_err(),
+            "--gateway-namespace is required"
+        );
+        let w = crate::Wiring::community();
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "gateway", "--help"])),
+            code(ExitCode::SUCCESS)
+        );
+        assert_eq!(
+            code(main_with_args(&w, ["fastwaf", "gateway"])),
+            code(ExitCode::from(2))
         );
     }
 

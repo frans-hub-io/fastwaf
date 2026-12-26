@@ -1,0 +1,115 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafconsoleaccesses.fastwaf.franshub.io
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafConsoleAccess
+    listKind: FastWafConsoleAccessList
+    plural: fastwafconsoleaccesses
+    shortNames:
+    - fwca
+    singular: fastwafconsoleaccess
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.bindings[*].subject
+      name: Subjects
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: >-
+          Who may do what in the FastWAF console (Enterprise). The console merges every object of its own
+          namespace; write access to these objects decides who gets into the console.
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            x-kubernetes-validations:
+            - message: set roles or bindings
+              rule: has(self.roles) || has(self.bindings)
+            properties:
+              roles:
+                description: Custom roles, besides the built-in ones. A name is defined once in the namespace.
+                type: array
+                maxItems: 50
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - name
+                items:
+                  type: object
+                  required:
+                  - name
+                  - permissions
+                  properties:
+                    name:
+                      description: Role name.
+                      type: string
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                    description:
+                      description: What the role is for.
+                      type: string
+                      maxLength: 256
+                    permissions:
+                      description: Permissions such as `events:read`; `events:*` is every permission of a resource, `*` all of them.
+                      type: array
+                      minItems: 1
+                      maxItems: 64
+                      items:
+                        type: string
+                        maxLength: 64
+                        pattern: ^(\*|[a-z][a-z0-9-]*:(\*|[a-z][a-z0-9-]*))$
+              bindings:
+                description: Roles granted to people, groups of the identity provider and API tokens.
+                type: array
+                maxItems: 500
+                items:
+                  type: object
+                  required:
+                  - subject
+                  - role
+                  x-kubernetes-validations:
+                  - message: "set either scopes or global: true"
+                    rule: "(has(self.global) && self.global) != has(self.scopes)"
+                  properties:
+                    subject:
+                      description: "`user:<name>`, `group:<name>` as in the claims of the identity provider, or `token:<id>` of an API token."
+                      type: string
+                      maxLength: 256
+                      pattern: ^(user|group|token):.+$
+                    role:
+                      description: A built-in or custom role.
+                      type: string
+                      maxLength: 63
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                    global:
+                      description: The whole cluster.
+                      type: boolean
+                    scopes:
+                      description: Namespaces the role applies to; `*` alone is every namespace.
+                      type: array
+                      minItems: 1
+                      maxItems: 100
+                      items:
+                        type: string
+                        maxLength: 63
+                        pattern: ^(\*|[a-z0-9]([-a-z0-9]*[a-z0-9])?)$
+    served: true
+    storage: true

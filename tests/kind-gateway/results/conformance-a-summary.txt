@@ -1,0 +1,12 @@
+exit: 1
+   2993     helpers.go:296: gateway-conformance-infra/all-namespaces Gateway not Accepted yet
+      2 FAIL
+      1 FAIL	sigs.k8s.io/gateway-api/conformance	301.043s
+      1 === RUN   TestConformance
+      1 --- FAIL: TestConformance (301.02s)
+      1     suite.go:436: Test Setup: Ensuring Gateways and Pods from base manifests are ready
+      1     suite.go:397: Test Setup: Applying programmatic resources
+      1     suite.go:394: Test Setup: Applying base manifests
+      1     suite.go:388: Test Setup: Ensuring GatewayClass has been accepted
+      1     helpers.go:280: Error listing Gateways: Get "https://kind-api-server/apis/gateway.networking.k8s.io/v1/namespaces/gateway-conformance-infra/gateways": context deadline exceeded
+      1         	            	context deadline exceeded

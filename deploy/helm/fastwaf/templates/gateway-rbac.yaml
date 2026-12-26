@@ -1,0 +1,145 @@
+{{- if .Values.gateway.enabled }}
+{{- include "fastwaf.validate" . }}
+{{- $ns := .Release.Namespace }}
+{{- $labels := include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: fastwaf-gateway-proxy
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-proxy") | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fastwaf-gateway-controller
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses", "gateways", "httproutes", "grpcroutes", "tlsroutes", "tcproutes", "udproutes", "backendtlspolicies", "referencegrants"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses/status", "gateways/status", "httproutes/status", "grpcroutes/status", "tlsroutes/status", "tcproutes/status", "udproutes/status", "backendtlspolicies/status"]
+    verbs: ["update", "patch"]
+  - apiGroups: [""]
+    resources: ["services", "namespaces"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames: ["gateways.gateway.networking.k8s.io", "httproutes.gateway.networking.k8s.io", "grpcroutes.gateway.networking.k8s.io", "backendtlspolicies.gateway.networking.k8s.io", "tlsroutes.gateway.networking.k8s.io", "tcproutes.gateway.networking.k8s.io", "udproutes.gateway.networking.k8s.io"]
+    verbs: ["get"]
+  - apiGroups: ["fastwaf.franshub.io"]
+    resources: ["fastwafbrokerpolicies", "fastwaflistenerpolicies", "fastwaflisteneroverrides", "fastwafroutepolicies", "fastwafproxyconfigs"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["fastwaf.franshub.io"]
+    resources: ["fastwafbrokerpolicies/status", "fastwaflistenerpolicies/status", "fastwaflisteneroverrides/status", "fastwafroutepolicies/status"]
+    verbs: ["update", "patch"]
+  - apiGroups: ["", "events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: fastwaf-gateway-controller
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: fastwaf-gateway-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" $ }}
+    namespace: {{ $ns }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: fastwaf-gateway-override-editor
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["fastwaf.franshub.io"]
+    resources: ["fastwaflisteneroverrides"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fastwaf-gateway-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fastwaf-gateway-controller
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fastwaf-gateway-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" $ }}
+    namespace: {{ $ns }}
+{{- range $gns := (uniq .Values.gateway.namespaces | sortAlpha) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: fastwaf-gateway-controller-secrets
+  namespace: {{ $gns }}
+  labels:
+    {{- $labels | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["secrets", "configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: fastwaf-gateway-controller-secrets
+  namespace: {{ $gns }}
+  labels:
+    {{- $labels | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: fastwaf-gateway-controller-secrets
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "fastwaf.controllerName" $ }}
+    namespace: {{ $ns }}
+{{- end }}
+{{- end }}

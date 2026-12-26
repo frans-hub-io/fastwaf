@@ -7,9 +7,7 @@
 //! | Entry | Key (status messages) |
 //! |---|---|
 //! | an `openapi.sources[]` item with any Enterprise field (`url`, `git`, `oci`, `refreshInterval`, `signature`) | `spec.defaults.openapi.sources[<name>]` |
-//! | `openapi.violationActions` | `spec.defaults.openapi.violationActions` |
-//! | a `rateLimits[]` item with an identity key or `distributed: true` | `spec.defaults.rateLimits[<name>]` |
-//! | `responseInspection` | `spec.defaults.responseInspection` |
+//! | a `rateLimits[]` item with `distributed: true` | `spec.defaults.rateLimits[<name>]` |
 //! | `payloadCapture` | `spec.defaults.payloadCapture` |
 //! | a field owned by a policy extension (outside the fields above) | `spec.defaults.<pointer as dotted path>` |
 //!
@@ -135,13 +133,7 @@ struct StoredForm {
     entries: Vec<SubsetEntry>,
 }
 
-const CRD_POINTERS: [&str; 5] = [
-    "/openapi/sources",
-    "/openapi/violationActions",
-    "/rateLimits",
-    "/responseInspection",
-    "/payloadCapture",
-];
+const CRD_POINTERS: [&str; 3] = ["/openapi/sources", "/rateLimits", "/payloadCapture"];
 
 fn covered_by_crd(ptr: &str) -> bool {
     CRD_POINTERS
@@ -179,53 +171,18 @@ impl EnterpriseSubset {
                         });
                     }
                 }
-                if let Some(va) = &openapi.violation_actions {
-                    out.push(SubsetEntry {
-                        section,
-                        pointer: "/openapi/violationActions".into(),
-                        item: None,
-                        index: 0,
-                        features: BTreeSet::from([Feature::OpenapiViolationActions]),
-                        value: serde_json::to_value(va).unwrap_or_default(),
-                    });
-                }
             }
             for (i, rl) in s.rate_limits.iter().flatten().enumerate() {
-                let mut features = BTreeSet::new();
-                if matches!(rl.key.as_str(), "jwtClaim" | "apiKey") || rl.identity.is_some() {
-                    features.insert(Feature::RatelimitIdentityKeys);
-                }
                 if rl.distributed == Some(true) {
-                    features.insert(Feature::RatelimitDistributed);
-                }
-                if !features.is_empty() {
                     out.push(SubsetEntry {
                         section,
                         pointer: "/rateLimits".into(),
                         item: Some(rl.name.clone()),
                         index: i,
-                        features,
+                        features: BTreeSet::from([Feature::RatelimitDistributed]),
                         value: serde_json::to_value(rl).unwrap_or_default(),
                     });
                 }
-            }
-            if let Some(ri) = &s.response_inspection {
-                let dlp = ri.get("dlp").is_some();
-                let mut features = BTreeSet::new();
-                if ri.get("validation").is_some() || !dlp {
-                    features.insert(Feature::ResponseValidation);
-                }
-                if dlp {
-                    features.insert(Feature::ResponseDlp);
-                }
-                out.push(SubsetEntry {
-                    section,
-                    pointer: "/responseInspection".into(),
-                    item: None,
-                    index: 0,
-                    features,
-                    value: ri.clone(),
-                });
             }
             if let Some(pc) = &s.payload_capture {
                 out.push(SubsetEntry {
@@ -298,7 +255,19 @@ impl EnterpriseSubset {
         if bytes.len() > MAX_SUBSET_BYTES {
             return None;
         }
-        let form: StoredForm = serde_json::from_slice(bytes).ok()?;
+        let mut form: Value = serde_json::from_slice(bytes).ok()?;
+        // Another version may have stored features this one does not have (they need no license
+        // any more): the rest of the entry still counts.
+        if let Some(entries) = form.get_mut("entries").and_then(Value::as_array_mut) {
+            entries.retain_mut(|e| {
+                let Some(features) = e.get_mut("features").and_then(Value::as_array_mut) else {
+                    return true;
+                };
+                features.retain(|f| Feature::deserialize(f).is_ok());
+                !features.is_empty()
+            });
+        }
+        let form: StoredForm = serde_json::from_value(form).ok()?;
         if form.format != SUBSET_FORMAT {
             return None;
         }
@@ -871,5 +840,25 @@ mod tests {
         assert!(EnterpriseSubset::from_stored(&vec![b' '; MAX_SUBSET_BYTES + 1]).is_none());
         let empty = EnterpriseSubset::from_stored(br#"{"format":1,"entries":[]}"#).unwrap();
         assert!(empty.is_empty());
+    }
+
+    #[test]
+    fn a_stored_subset_with_features_of_another_version_is_read() {
+        let entry = |pointer: &str, features: &[&str]| {
+            serde_json::json!({"section": "defaults", "pointer": pointer,
+                "features": features, "value": {}})
+        };
+        let stored = serde_json::json!({"format": 1, "entries": [
+            entry("/a", &["openapi.violationActions", "openapi.remoteSources"]),
+            entry("/b", &["response.dlp"]),
+        ]});
+        let s = EnterpriseSubset::from_stored(stored.to_string().as_bytes()).unwrap();
+        let kept: Vec<_> = s
+            .entries
+            .values()
+            .map(|e| (&*e.pointer, &e.features))
+            .collect();
+        let features = BTreeSet::from([Feature::OpenapiRemoteSources]);
+        assert_eq!(kept, [("/a", &features)]);
     }
 }

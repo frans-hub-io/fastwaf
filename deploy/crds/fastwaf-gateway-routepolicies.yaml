@@ -1,0 +1,540 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafroutepolicies.fastwaf.franshub.io
+  labels:
+    gateway.networking.k8s.io/policy: direct
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - fastwaf
+    kind: FastWafRoutePolicy
+    listKind: FastWafRoutePolicyList
+    plural: fastwafroutepolicies
+    shortNames:
+    - fwrp
+    singular: fastwafroutepolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.ancestors[0].conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.ancestors[0].conditions[?(@.type=="Accepted")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        description: Optional features and authentication of the rules of HTTPRoutes and GRPCRoutes. Alpha; fields may change.
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            description: For each setting the policy of a rule counts, then the policy of the whole route. Of two policies with one target the older counts.
+            required:
+            - targetRefs
+            x-kubernetes-validations:
+            - rule: has(self.webSocket) || has(self.compression) || has(self.cache) || has(self.authentication)
+              message: set at least one of webSocket, compression, cache, authentication
+            - rule: '!self.targetRefs.exists(t, t.kind == ''GRPCRoute'') || !(has(self.webSocket) || has(self.compression) || has(self.cache) || (has(self.authentication) && has(self.authentication.oidc)))'
+              message: a GRPCRoute supports only authentication.jwt
+            properties:
+              targetRefs:
+                type: array
+                minItems: 1
+                maxItems: 16
+                items:
+                  type: object
+                  required:
+                  - kind
+                  - name
+                  properties:
+                    group:
+                      type: string
+                      default: gateway.networking.k8s.io
+                      enum:
+                      - gateway.networking.k8s.io
+                      description: Group of the target.
+                    kind:
+                      type: string
+                      enum:
+                      - HTTPRoute
+                      - GRPCRoute
+                      description: Kind of the target.
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Name of the target, in the namespace of this object.
+                    sectionName:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Name of one rule. Without it the policy applies to every rule of the route.
+                description: Routes the policy applies to.
+              webSocket:
+                type: object
+                description: Checks the frames of WebSocket connections and closes a connection that is over a limit. Without it frames are passed on as they are, unless a WAF policy reads them.
+                x-kubernetes-validations:
+                - rule: '!has(self.maxFrameBytes) || self.maxFrameBytes <= (has(self.maxMessageBytes) ? self.maxMessageBytes : 1048576)'
+                  message: maxFrameBytes must not be larger than maxMessageBytes
+                properties:
+                  maxFrameBytes:
+                    type: integer
+                    minimum: 125
+                    maximum: 16777216
+                    description: 'Largest frame. Default: maxMessageBytes.'
+                  maxMessageBytes:
+                    type: integer
+                    minimum: 125
+                    maximum: 16777216
+                    description: Largest message, all its frames together. Default 1048576.
+              compression:
+                type: object
+                description: Compresses responses the client accepts compressed.
+                properties:
+                  encodings:
+                    type: array
+                    minItems: 1
+                    maxItems: 2
+                    x-kubernetes-list-type: set
+                    items:
+                      type: string
+                      enum:
+                      - br
+                      - gzip
+                    description: Codings, the preferred one first. Default br, then gzip.
+                  types:
+                    type: array
+                    maxItems: 64
+                    items:
+                      type: string
+                      minLength: 3
+                      maxLength: 128
+                      pattern: ^[A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|\*)$
+                    description: 'Media types to compress, for example text/*. Default: common text types, JSON, JavaScript, XML and SVG.'
+                  minBytes:
+                    type: integer
+                    minimum: 0
+                    maximum: 1048576
+                    default: 1024
+                    description: Smaller responses are sent as they are.
+                  sensitive:
+                    type: boolean
+                    default: false
+                    description: Also compresses responses that are private or set a cookie. The size of such a response can tell an attacker about its content.
+              cache:
+                type: object
+                description: Keeps responses that are cacheable for every client, in the cache of the listener (spec.http.cache of FastWafListenerPolicy). No effect on a listener without one.
+                properties:
+                  keyHeaders:
+                    type: array
+                    maxItems: 32
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                      pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                    description: Request headers whose values are part of the key.
+                  ignoreHeaders:
+                    type: array
+                    maxItems: 32
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 256
+                      pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                    description: Request headers that never change the response, so a request with them may use the cache.
+              authentication:
+                type: object
+                description: Who may use the rules. A rule whose authentication cannot be set up answers 500.
+                x-kubernetes-validations:
+                - rule: has(self.jwt) != has(self.oidc)
+                  message: set either jwt or oidc
+                properties:
+                  jwt:
+                    type: object
+                    description: Accepts requests with a JSON Web Token of one of the issuers and answers 401 to others.
+                    required:
+                    - issuers
+                    properties:
+                      issuers:
+                        type: array
+                        minItems: 1
+                        maxItems: 16
+                        items:
+                          type: object
+                          required:
+                          - issuer
+                          - audiences
+                          - jwks
+                          properties:
+                            issuer:
+                              type: string
+                              minLength: 1
+                              maxLength: 1024
+                              description: Exact value of the claim iss.
+                            audiences:
+                              type: array
+                              minItems: 1
+                              maxItems: 16
+                              items:
+                                type: string
+                                minLength: 1
+                                maxLength: 1024
+                              description: The claim aud must have one of these.
+                            algorithms:
+                              type: array
+                              minItems: 1
+                              maxItems: 9
+                              items:
+                                type: string
+                                enum:
+                                - RS256
+                                - RS384
+                                - RS512
+                                - PS256
+                                - PS384
+                                - PS512
+                                - ES256
+                                - ES384
+                                - EdDSA
+                              description: Accepted signature algorithms. Default RS256 and ES256.
+                            jwks:
+                              type: object
+                              description: Keys of the issuer.
+                              x-kubernetes-validations:
+                              - rule: has(self.inline) != has(self.url)
+                                message: set either inline or url
+                              - rule: '!has(self.caCertificates) || has(self.url)'
+                                message: caCertificates needs url
+                              properties:
+                                inline:
+                                  type: string
+                                  minLength: 2
+                                  maxLength: 32768
+                                  description: The JSON Web Key Set itself.
+                                url:
+                                  type: string
+                                  minLength: 9
+                                  maxLength: 1024
+                                  pattern: ^https://[^/?#@\s]+[^#\s]*$
+                                  description: https address of the set. The proxies fetch it, from public addresses and the ranges the platform allows.
+                                caCertificates:
+                                  type: string
+                                  minLength: 1
+                                  maxLength: 16384
+                                  description: PEM certificates of the CAs to trust for this server, instead of the public ones.
+                            clockSkewSeconds:
+                              type: integer
+                              minimum: 0
+                              maximum: 300
+                              default: 30
+                              description: Tolerance for the times in a token.
+                        description: Issuers whose tokens are accepted.
+                      tokenSources:
+                        type: array
+                        minItems: 1
+                        maxItems: 8
+                        items:
+                          type: object
+                          required:
+                          - type
+                          x-kubernetes-validations:
+                          - rule: has(self.name) == (self.type != 'Bearer')
+                            message: Header and Cookie need a name, Bearer has none
+                          properties:
+                            type:
+                              type: string
+                              enum:
+                              - Bearer
+                              - Header
+                              - Cookie
+                              description: 'Bearer: the Authorization header. Header: the whole value of a header. Cookie: a cookie.'
+                            name:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                              description: Name of the header or cookie.
+                        description: Where the token is looked for, in this order. Default Bearer.
+                      optional:
+                        type: boolean
+                        default: false
+                        description: Lets requests without a token pass. A token that is not valid is refused all the same.
+                      claimHeaders:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required:
+                          - claim
+                          - header
+                          properties:
+                            claim:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              description: Name of the claim.
+                            header:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                              description: Header the backend gets the claim in. A header of the same name from the client is always removed.
+                        description: Claims of the token for the backend.
+                      forwardToken:
+                        type: boolean
+                        default: false
+                        description: Whether the backend gets the token.
+                  oidc:
+                    type: object
+                    description: Sends a browser without a session to an OpenID provider. Needs an HTTPS listener.
+                    required:
+                    - issuer
+                    - clientId
+                    - secretRef
+                    x-kubernetes-validations:
+                    - rule: '!has(self.callbackPath) || !has(self.logoutPath) || self.callbackPath != self.logoutPath'
+                      message: callbackPath and logoutPath must differ
+                    properties:
+                      issuer:
+                        type: string
+                        minLength: 9
+                        maxLength: 1024
+                        pattern: ^https://[^/?#@\s]+[^#\s]*$
+                        description: Issuer of the OpenID provider.
+                      endpoints:
+                        type: object
+                        description: Endpoints of the provider. Without them the proxies read them from the discovery document of the issuer.
+                        required:
+                        - authorization
+                        - token
+                        - jwks
+                        properties:
+                          authorization:
+                            type: string
+                            minLength: 9
+                            maxLength: 1024
+                            pattern: ^https://[^/?#@\s]+[^#\s]*$
+                            description: Authorization endpoint, which the browser opens.
+                          token:
+                            type: string
+                            minLength: 9
+                            maxLength: 1024
+                            pattern: ^https://[^/?#@\s]+[^#\s]*$
+                            description: Token endpoint.
+                          jwks:
+                            type: string
+                            minLength: 9
+                            maxLength: 1024
+                            pattern: ^https://[^/?#@\s]+[^#\s]*$
+                            description: Key set.
+                          endSession:
+                            type: string
+                            minLength: 9
+                            maxLength: 1024
+                            pattern: ^https://[^/?#@\s]+[^#\s]*$
+                            description: Ends the session at the provider on logout.
+                      caCertificates:
+                        type: string
+                        minLength: 1
+                        maxLength: 16384
+                        description: PEM certificates of the CAs to trust for this server, instead of the public ones.
+                      clientId:
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        description: Client id at the provider.
+                      secretRef:
+                        type: object
+                        description: Secret of type fastwaf.franshub.io/oidc in the namespace of this object, with the keys client-secret and cookie-key (32 bytes or more), and optionally cookie-key-previous.
+                        required:
+                        - name
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            description: Name of the Secret.
+                      scopes:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^\S+$
+                        description: Scopes besides openid.
+                      algorithms:
+                        type: array
+                        minItems: 1
+                        maxItems: 9
+                        items:
+                          type: string
+                          enum:
+                          - RS256
+                          - RS384
+                          - RS512
+                          - PS256
+                          - PS384
+                          - PS512
+                          - ES256
+                          - ES384
+                          - EdDSA
+                        description: Accepted signature algorithms. Default RS256 and ES256.
+                      cookieName:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                        pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        default: fastwaf-session
+                        description: Name of the session cookie, without its __Host- prefix.
+                      callbackPath:
+                        type: string
+                        maxLength: 1024
+                        pattern: ^/[^?#\s]*$
+                        default: /oauth2/callback
+                        description: Path the provider sends the browser back to; register it at the provider.
+                      logoutPath:
+                        type: string
+                        maxLength: 1024
+                        pattern: ^/[^?#\s]*$
+                        default: /oauth2/logout
+                        description: Path that ends the session.
+                      afterLogoutUrl:
+                        type: string
+                        minLength: 9
+                        maxLength: 1024
+                        pattern: ^https://[^/?#@\s]+[^#\s]*$
+                        description: Where the browser goes after the logout.
+                      sessionSeconds:
+                        type: integer
+                        minimum: 60
+                        maximum: 2592000
+                        default: 28800
+                        description: Longest time until the next login.
+                      claimHeaders:
+                        type: array
+                        maxItems: 16
+                        items:
+                          type: object
+                          required:
+                          - claim
+                          - header
+                          properties:
+                            claim:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              description: Name of the claim.
+                            header:
+                              type: string
+                              minLength: 1
+                              maxLength: 256
+                              pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                              description: Header the backend gets the claim in. A header of the same name from the client is always removed.
+                        description: Claims of the token for the backend.
+                      forwardAccessToken:
+                        type: boolean
+                        default: false
+                        description: Sends the access token to the backend in the Authorization header.
+          status:
+            type: object
+            description: State of the policy on each Gateway.
+            properties:
+              ancestors:
+                type: array
+                maxItems: 16
+                items:
+                  type: object
+                  required:
+                  - ancestorRef
+                  - controllerName
+                  properties:
+                    ancestorRef:
+                      type: object
+                      description: The Gateway.
+                      required:
+                      - name
+                      properties:
+                        group:
+                          type: string
+                          maxLength: 253
+                        kind:
+                          type: string
+                          maxLength: 253
+                        namespace:
+                          type: string
+                          maxLength: 253
+                        name:
+                          type: string
+                          maxLength: 253
+                        sectionName:
+                          type: string
+                          maxLength: 253
+                        port:
+                          type: integer
+                          format: int32
+                    controllerName:
+                      type: string
+                      maxLength: 253
+                      description: Controller that wrote the entry.
+                    conditions:
+                      type: array
+                      maxItems: 8
+                      x-kubernetes-list-type: map
+                      x-kubernetes-list-map-keys:
+                      - type
+                      items:
+                        type: object
+                        required:
+                        - type
+                        - status
+                        - lastTransitionTime
+                        properties:
+                          type:
+                            type: string
+                            maxLength: 316
+                          status:
+                            type: string
+                            enum:
+                            - 'True'
+                            - 'False'
+                            - Unknown
+                          reason:
+                            type: string
+                            maxLength: 1024
+                          message:
+                            type: string
+                            maxLength: 32768
+                          observedGeneration:
+                            type: integer
+                            format: int64
+                            minimum: 0
+                          lastTransitionTime:
+                            type: string
+                            format: date-time
+                      description: 'Accepted: whether the policy applies. ResolvedRefs: whether its Secret can be used.'
+                description: One entry per Gateway whose routes the policy targets.

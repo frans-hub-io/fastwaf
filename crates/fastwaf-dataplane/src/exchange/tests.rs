@@ -402,6 +402,8 @@ async fn engine_block_produces_a_contract_audit_event() {
             name: "orders".into(),
             rule: Some(0),
         }),
+        route_kind: None,
+        gateway_ref: None,
     };
     let rid = RequestId::parse(b"4f1c2e9a-7b3d-4e8f-9a21-6c5d0b7e3f18").expect("id");
     let mut headers = HeaderList::new();
@@ -483,6 +485,8 @@ async fn allows_are_not_audited_unless_sampled() {
         glue_kind: None,
         error: None,
         named: None,
+        route_kind: None,
+        gateway_ref: None,
     };
     let h = HeaderList::new();
     let hd = head(&h, b"/hello?x=world", true);
@@ -865,6 +869,8 @@ fn orders_route(policy: fastwaf_core::Digest) -> Resolved {
             name: "orders".into(),
             rule: Some(0),
         }),
+        route_kind: None,
+        gateway_ref: None,
     }
 }
 

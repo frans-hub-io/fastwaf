@@ -28,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, bail};
-use fastwaf_core::{Digest, GatewayKind, Mode, PluginRegistry, PolicyKey, RouteKind, Severity};
+use fastwaf_core::{Digest, GatewayKind, Mode, PolicyKey, RouteKind, Severity};
 use fastwaf_dataplane::SnapshotBuilder;
 use fastwaf_ir::{
     ApiModel, BindingTableIr, CaseVariantKeys, FailureMode, ForwardSource, GlueBindingIr, Level,
@@ -404,12 +404,8 @@ pub fn build_snapshot(
             .glue
             .iter()
             .map(|g| GlueBindingIr {
-                namespace: g.namespace.clone(),
-                name: g.name.clone(),
-                gateway_kind: g.gateway_kind,
-                glue_kind: g.glue_kind.clone(),
                 forward_source: g.forward_source,
-                policy,
+                ..GlueBindingIr::new(&g.namespace, &g.name, g.gateway_kind, &g.glue_kind, policy)
             })
             .collect(),
         unmapped: UnmappedBindingIr {
@@ -423,6 +419,7 @@ pub fn build_snapshot(
         baseline_policy: baseline,
         allow_sample_permille: p.allow_sample_permille.unwrap_or(0),
         test_mode: dev.test_mode.clone(),
+        runtime: None,
     })?;
     let sequence = u64::try_from(
         SystemTime::now()
@@ -432,7 +429,7 @@ pub fn build_snapshot(
     )
     .unwrap_or(u64::MAX);
     builder
-        .build(0, sequence, &PluginRegistry::new())
+        .build(0, sequence, &crate::tooling::plugins())
         .map_err(|e| anyhow::anyhow!("snapshot does not compile: {e}"))?;
     let manifest = builder
         .write_dir(out, 0, sequence)

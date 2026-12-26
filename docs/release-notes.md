@@ -1,5 +1,37 @@
 # Release notes
 
+## 0.2.0
+
+Published as `docker.io/franshub/fastwaf:0.2.0` and `ghcr.io/frans-hub-io/fastwaf:0.2.0` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.2.0.
+
+- **Every inspection feature is free.** Response validation and data-loss prevention, GraphQL, gRPC, WebSocket, MCP and
+  LLM traffic, IP reputation, adaptive layer-7 protection and rate limits per user or API key are part of Community.
+  Enterprise adds management, scale and compliance, see [Editions](editions.md).
+- **FastWAF's own gateway (preview)** serves the Gateway API without another gateway: HTTP, HTTPS, HTTP/3, gRPC, TCP,
+  TLS and MQTT, with authentication, caching, compression and CORS. See [Gateway](gateway/index.md).
+- **Configuration is Kubernetes objects.** `FastWafApiSpec`, `FastWafRuleSet` and `FastWafInstallation` replace
+  ConfigMaps and most Helm values. See [Configuration objects](reference/configuration-objects.md).
+- **Istio and Envoy Gateway.** Istio policies can target an `HTTPRoute`, a `GRPCRoute` or one named rule; gRPC streams
+  are inspected message by message.
+- **Console (Enterprise)** shows several clusters, prepares policy changes for approval by a second person and prints
+  compliance reports. New in Enterprise as well: SIEM export, shared rate limits over all pods and a signed rule feed.
+- **Limits per namespace and Gateway** keep one team from using up what all of them share.
+
+The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) lists every change.
+
+### Upgrading from 0.1.4
+
+Policies that name ConfigMaps must be converted first, see
+[Configuration in ConfigMaps](operations/upgrades.md#configuration-in-configmaps). Then:
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values
+```
+
+`--reset-then-reuse-values` keeps your values and takes the defaults of the new chart for the settings it adds.
+0.2.0 refuses values that no longer exist, see [Upgrades](operations/upgrades.md#chart-and-image).
+
 ## 0.1.4
 
 Published as `docker.io/franshub/fastwaf:0.1.4` and `ghcr.io/frans-hub-io/fastwaf:0.1.4` for `linux/amd64` and `linux/arm64`;

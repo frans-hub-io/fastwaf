@@ -1,12 +1,13 @@
 //! Reading the cluster with the caller's kubeconfig: FastWafPolicy objects, the Gateway API
-//! objects they attach to, the ConfigMaps they reference, and the controller's configuration
-//! and installed CVE packs. Only `get` and `list`; nothing is written.
+//! objects they attach to, the API specs and rule sets they reference, the installed CVE rule
+//! packs, and the controller's configuration with the installation settings. Only `get` and `list`; nothing is written.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use fastwaf_controller::config::ControllerConfig;
 use fastwaf_controller::model::gateway_api_resource;
+use fastwaf_controller::{apispec, installation, ruleset};
 use k8s_openapi::api::core::v1::ConfigMap;
 use kube::api::{Api, ApiResource, DynamicObject, ListParams};
 use kube::config::{KubeConfigOptions, Kubeconfig};
@@ -109,15 +110,17 @@ async fn list_docs(
     Ok(list
         .items
         .into_iter()
-        .filter_map(|mut o| {
-            o.metadata.managed_fields = None;
-            let mut v = serde_json::to_value(&o).ok()?;
-            let m = v.as_object_mut()?;
-            m.insert("apiVersion".into(), json!(ar.api_version));
-            m.insert("kind".into(), json!(ar.kind));
-            Some(v)
-        })
+        .filter_map(|o| document(o, ar))
         .collect())
+}
+
+fn document(mut o: DynamicObject, ar: &ApiResource) -> Option<Value> {
+    o.metadata.managed_fields = None;
+    let mut v = serde_json::to_value(&o).ok()?;
+    let m = v.as_object_mut()?;
+    m.insert("apiVersion".into(), json!(ar.api_version));
+    m.insert("kind".into(), json!(ar.kind));
+    Some(v)
 }
 
 /// FastWafPolicy objects, of one namespace or of all.
@@ -133,51 +136,57 @@ pub async fn list_policies(
 /// What the controller reads, gathered from the cluster for an offline reconcile.
 #[derive(Debug, Default)]
 pub struct ClusterWorld {
-    /// Policies, Gateway API objects and referenced ConfigMaps as documents.
+    /// Policies, Gateway API objects, referenced API specs and rule sets, installed CVE rule packs
+    /// and the FastWafInstallation as documents.
     pub documents: Vec<Value>,
     /// The controller's configuration, when readable.
     pub config: Option<ControllerConfig>,
-    /// Installed CVE packs by key, when readable.
-    pub installed_packs: Option<BTreeMap<String, Vec<u8>>>,
     /// The merge-code version the controller publishes, when readable.
     pub controller_merge_code: Option<String>,
     /// What could not be read and what was assumed instead.
     pub notes: Vec<String>,
 }
 
-/// `(namespace, name)` of every ConfigMap a policy references (`configMapRef`,
-/// `caConfigMapRef`), the namespace defaulting to the policy's.
-pub fn referenced_config_maps(policy: &Value) -> BTreeSet<(String, String)> {
-    fn walk(v: &Value, ns: &str, out: &mut BTreeSet<(String, String)>) {
-        match v {
-            Value::Object(m) => {
-                for (k, x) in m {
-                    if k.ends_with("onfigMapRef")
-                        && let Some(name) = x.get("name").and_then(Value::as_str)
-                    {
-                        let n = x
-                            .get("namespace")
-                            .and_then(Value::as_str)
-                            .unwrap_or(ns)
-                            .to_owned();
-                        out.insert((n, name.to_owned()));
-                    }
-                    walk(x, ns, out);
-                }
-            }
-            Value::Array(a) => a.iter().for_each(|x| walk(x, ns, out)),
-            _ => {}
-        }
-    }
-    let ns = policy
+/// `(kind, namespace, name)` of every FastWafApiSpec and FastWafRuleSet a policy references,
+/// the namespace defaulting to the policy's.
+pub fn referenced_objects(policy: &Value) -> BTreeSet<(&'static str, String, String)> {
+    let own = policy
         .pointer("/metadata/namespace")
         .and_then(Value::as_str)
         .unwrap_or("default");
     let mut out = BTreeSet::new();
-    if let Some(spec) = policy.get("spec") {
-        walk(spec, ns, &mut out);
+    for block in ["defaults", "overrides"] {
+        for (path, field, kind) in [
+            ("openapi/sources", "/apiSpecRef", apispec::KIND),
+            ("signatures/ruleSetRefs", "", ruleset::KIND),
+            ("virtualPatchRefs", "", ruleset::KIND),
+            ("ipReputation/ruleSetRefs", "", ruleset::KIND),
+            ("protocols/graphql/schemaRef", "", apispec::KIND),
+            ("protocols/grpc/descriptorSetRef", "", apispec::KIND),
+        ] {
+            let items = match policy.pointer(&format!("/spec/{block}/{path}")) {
+                Some(Value::Array(list)) => list.as_slice(),
+                Some(one) => std::slice::from_ref(one),
+                None => &[],
+            };
+            for r in items.iter().filter_map(|i| i.pointer(field)) {
+                if let Some(name) = r.get("name").and_then(Value::as_str) {
+                    let ns = r.get("namespace").and_then(Value::as_str).unwrap_or(own);
+                    out.insert((kind, ns.to_owned(), name.to_owned()));
+                }
+            }
+        }
     }
     out
+}
+
+/// The API resource of a FastWAF kind other than the policy.
+fn fastwaf_resource(kind: &str) -> ApiResource {
+    ApiResource {
+        kind: kind.to_owned(),
+        plural: format!("{}s", kind.to_ascii_lowercase()),
+        ..policy_resource()
+    }
 }
 
 async fn get_config_map(
@@ -189,19 +198,8 @@ async fn get_config_map(
     api.get_opt(name).await
 }
 
-fn config_map_doc(cm: ConfigMap) -> Option<Value> {
-    let mut v = serde_json::to_value(cm).ok()?;
-    let m = v.as_object_mut()?;
-    m.insert("apiVersion".into(), json!("v1"));
-    m.insert("kind".into(), json!("ConfigMap"));
-    if let Some(meta) = m.get_mut("metadata").and_then(Value::as_object_mut) {
-        meta.remove("managedFields");
-    }
-    Some(v)
-}
-
 /// Reads what the controller reads. Missing optional kinds (GRPCRoute, ReferenceGrant) and
-/// unreadable FastWAF ConfigMaps become notes; the policies and the Gateway API core kinds are
+/// unreadable FastWAF objects become notes; the policies and the Gateway API core kinds are
 /// required.
 pub async fn read_world(client: &Client, opts: &ClusterOptions) -> Result<ClusterWorld, ToolError> {
     let mut w = ClusterWorld::default();
@@ -227,20 +225,45 @@ pub async fn read_world(client: &Client, opts: &ClusterOptions) -> Result<Cluste
     }
     let mut wanted = BTreeSet::new();
     for p in &policies {
-        wanted.extend(referenced_config_maps(p));
+        wanted.extend(referenced_objects(p));
     }
     w.documents.extend(policies);
-    for (ns, name) in wanted {
-        match get_config_map(client, &ns, &name).await {
-            Ok(Some(cm)) => w.documents.extend(config_map_doc(cm)),
+    let packs = fastwaf_resource(ruleset::KIND);
+    match list_docs(client, &packs, Some(&opts.namespace)).await {
+        Ok(docs) => {
+            for d in &docs {
+                if let Some(name) = d.pointer("/metadata/name").and_then(Value::as_str) {
+                    wanted.remove(&(ruleset::KIND, opts.namespace.clone(), name.to_owned()));
+                }
+            }
+            w.documents.extend(docs);
+        }
+        Err(e) => w.notes.push(format!(
+            "installed CVE rule packs of namespace {} could not be read ({}); computed without them",
+            opts.namespace,
+            api_error("list", e)
+        )),
+    }
+    for (kind, ns, name) in wanted {
+        let ar = fastwaf_resource(kind);
+        let api: Api<DynamicObject> = Api::namespaced_with(client.clone(), &ns, &ar);
+        match api.get_opt(&name).await {
+            Ok(Some(o)) => w.documents.extend(document(o, &ar)),
             Ok(None) => w.notes.push(format!(
-                "ConfigMap {ns}/{name} referenced by a policy does not exist"
+                "{kind} {ns}/{name} referenced by a policy does not exist"
             )),
             Err(e) => w.notes.push(format!(
-                "ConfigMap {ns}/{name} referenced by a policy could not be read: {}",
+                "{kind} {ns}/{name} referenced by a policy could not be read: {}",
                 api_error("get", e)
             )),
         }
+    }
+    match list_docs(client, &fastwaf_resource(installation::KIND), None).await {
+        Ok(docs) => w.documents.extend(docs),
+        Err(e) => w.notes.push(format!(
+            "the FastWafInstallation could not be read ({}); the controller configuration alone applies",
+            api_error("list", e)
+        )),
     }
     let mut config = None;
     match get_config_map(client, &opts.namespace, &opts.controller_config_map).await {
@@ -267,31 +290,6 @@ pub async fn read_world(client: &Client, opts: &ClusterOptions) -> Result<Cluste
             "controller configuration {}/{} could not be read ({}); built-in defaults used",
             opts.namespace,
             opts.controller_config_map,
-            api_error("get", e)
-        )),
-    }
-    let packs_cm = config
-        .as_ref()
-        .map(|c| c.cve_packs.config_map.clone())
-        .unwrap_or_else(|| ControllerConfig::default().cve_packs.config_map);
-    match get_config_map(client, &opts.namespace, &packs_cm).await {
-        Ok(Some(cm)) => {
-            let mut packs = BTreeMap::new();
-            for (k, v) in cm.binary_data.iter().flatten() {
-                packs.insert(k.clone(), v.0.clone());
-            }
-            for (k, v) in cm.data.iter().flatten() {
-                packs.insert(k.clone(), v.clone().into_bytes());
-            }
-            w.installed_packs = Some(packs);
-        }
-        Ok(None) => w.notes.push(format!(
-            "no installed CVE packs ({}/{packs_cm} not found)",
-            opts.namespace
-        )),
-        Err(e) => w.notes.push(format!(
-            "installed CVE packs {}/{packs_cm} could not be read ({}); computed without them",
-            opts.namespace,
             api_error("get", e)
         )),
     }
@@ -328,20 +326,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_map_references_default_to_the_policy_namespace() {
-        let p = json!({"metadata": {"namespace": "shop", "name": "p"}, "spec": {"defaults": {
-            "openapi": {"sources": [{"name": "o", "configMapRef": {"name": "orders", "key": "o.yaml"}}]},
-            "signatures": {"ruleSetRefs": [{"configMapRef": {"name": "rules", "namespace": "sec", "key": "r"}}]},
-            "x": {"caConfigMapRef": {"name": "ca", "key": "ca.crt"}},
-        }}});
-        let refs = referenced_config_maps(&p);
+    fn object_references_default_to_the_policy_namespace() {
+        let p = json!({"metadata": {"namespace": "shop", "name": "p"}, "spec": {
+            "defaults": {
+                "openapi": {"sources": [{"name": "o", "apiSpecRef": {"name": "orders"}}, {"name": "i", "inline": "x"}]},
+                "signatures": {"ruleSetRefs": [{"name": "rules", "namespace": "sec"}]},
+                "protocols": {"graphql": {"schemaRef": {"name": "schema"}}},
+                "ipReputation": {"ruleSetRefs": [{"name": "lists"}]},
+            },
+            "overrides": {"virtualPatchRefs": [{"name": "strapi", "namespace": "sec"}]},
+        }});
+        let own = |k: &'static str, ns: &str, n: &str| (k, ns.to_owned(), n.to_owned());
         assert_eq!(
-            refs.into_iter().collect::<Vec<_>>(),
-            vec![
-                ("sec".to_owned(), "rules".to_owned()),
-                ("shop".to_owned(), "ca".to_owned()),
-                ("shop".to_owned(), "orders".to_owned()),
+            referenced_objects(&p).into_iter().collect::<Vec<_>>(),
+            [
+                own(apispec::KIND, "shop", "orders"),
+                own(apispec::KIND, "shop", "schema"),
+                own(ruleset::KIND, "sec", "rules"),
+                own(ruleset::KIND, "sec", "strapi"),
+                own(ruleset::KIND, "shop", "lists"),
             ]
         );
+        assert_eq!(fastwaf_resource(ruleset::KIND).plural, "fastwafrulesets");
     }
 }

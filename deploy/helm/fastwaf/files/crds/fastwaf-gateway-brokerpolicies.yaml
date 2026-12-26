@@ -1,0 +1,340 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: fastwafbrokerpolicies.fastwaf.franshub.io
+  labels:
+    gateway.networking.k8s.io/policy: direct
+spec:
+  group: fastwaf.franshub.io
+  names:
+    categories:
+    - gateway-api
+    - fastwaf
+    kind: FastWafBrokerPolicy
+    listKind: FastWafBrokerPolicyList
+    plural: fastwafbrokerpolicies
+    shortNames:
+    - fwbp
+    singular: fastwafbrokerpolicy
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.mqtt.default
+      name: Default
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].status
+      name: Accepted
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Accepted")].reason
+      name: Reason
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          apiVersion:
+            type: string
+          kind:
+            type: string
+          metadata:
+            type: object
+          spec:
+            type: object
+            description: MQTT inspection of the target routes.
+            required:
+            - targetRefs
+            properties:
+              targetRefs:
+                type: array
+                minItems: 1
+                maxItems: 16
+                description: TCPRoutes and TLSRoutes in this namespace.
+                items:
+                  type: object
+                  required:
+                  - kind
+                  - name
+                  properties:
+                    group:
+                      type: string
+                      default: gateway.networking.k8s.io
+                      enum:
+                      - gateway.networking.k8s.io
+                      description: Group of the target.
+                    kind:
+                      type: string
+                      enum:
+                      - TCPRoute
+                      - TLSRoute
+                      description: Kind of the target.
+                    name:
+                      type: string
+                      minLength: 1
+                      maxLength: 253
+                      pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                      description: Name of the target, in the namespace of this object.
+                  description: A route in this namespace.
+                x-kubernetes-validations:
+                - rule: self.all(a, self.exists_one(b, a.kind == b.kind && a.name == b.name))
+                  message: targetRefs must be unique by kind and name
+              mqtt:
+                type: object
+                description: 'MQTT policy. Without it every topic operation is denied. Supported brokers: Eclipse Mosquitto and EMQX. Topics are judged as the topic a message stands for: EMQX $delayed/<seconds>/<topic> publishes are judged on <topic> and $exclusive/<filter> subscriptions on <filter>. A topic or filter whose first level starts with $ (such as $SYS) is denied unless a rule names that first level. Brokers that give other $ prefixes a meaning are not supported.'
+                properties:
+                  default:
+                    type: string
+                    enum:
+                    - ALLOW
+                    - DENY
+                    description: Decision when no rule matches (default DENY).
+                  clients:
+                    type: object
+                    description: Client id and username lists. Entries are exact, or a prefix ending in one '*'.
+                    properties:
+                      allowIds:
+                        type: array
+                        maxItems: 256
+                        description: When not empty, only these client ids may connect.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[^*]*\*?$
+                      denyIds:
+                        type: array
+                        maxItems: 256
+                        description: Client ids that may not connect.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[^*]*\*?$
+                      allowUsernames:
+                        type: array
+                        maxItems: 256
+                        description: When not empty, only these usernames may connect.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[^*]*\*?$
+                      denyUsernames:
+                        type: array
+                        maxItems: 256
+                        description: Usernames that may not connect.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[^*]*\*?$
+                  rules:
+                    type: array
+                    maxItems: 1000
+                    description: Topic rules. A matching DENY rule wins over a matching ALLOW rule.
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys:
+                    - name
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - action
+                      - operations
+                      - topics
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          description: Unique rule name, written to audit events.
+                        action:
+                          type: string
+                          enum:
+                          - ALLOW
+                          - DENY
+                          description: Allow or deny.
+                        operations:
+                          type: array
+                          minItems: 1
+                          maxItems: 4
+                          x-kubernetes-list-type: set
+                          description: PUBLISH (client to broker), SUBSCRIBE (filters), DELIVER (broker to client) and WILL (the Will topic of CONNECT).
+                          items:
+                            type: string
+                            enum:
+                            - PUBLISH
+                            - SUBSCRIBE
+                            - DELIVER
+                            - WILL
+                        topics:
+                          type: array
+                          minItems: 1
+                          maxItems: 64
+                          x-kubernetes-list-type: set
+                          description: MQTT topic filters, at most 64 levels. '+' and '#' are whole levels, '#' only last; %c (client id), %u (username) and %cn (certificate identity, see identity) are whole levels. Write filters without a $share/<group>/, $queue/, $delayed/<seconds>/ or $exclusive/ prefix.
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 1024
+                            pattern: ^(?:(?:\+|%cn|%c|%u|(?:[^/#+%]|%+[^/#+%cu])*%*)/){0,63}(?:\+|%cn|%c|%u|#|(?:[^/#+%]|%+[^/#+%cu])*%*)$
+                            x-kubernetes-validations:
+                            - rule: '!self.startsWith(''$share/'') && !self.startsWith(''$queue/'') && !self.startsWith(''$delayed/'') && !self.startsWith(''$exclusive/'')'
+                              message: write the filter without its $share/<group>/, $queue/, $delayed/<seconds>/ or $exclusive/ prefix
+                        clients:
+                          type: array
+                          nullable: true
+                          maxItems: 256
+                          description: Client ids the rule is limited to (exact or a prefix ending in '*'); absent means every client.
+                          items:
+                            type: string
+                            minLength: 1
+                            maxLength: 256
+                            pattern: ^[^*]*\*?$
+                  maxQos:
+                    type: integer
+                    minimum: 0
+                    maximum: 2
+                    description: Highest QoS on PUBLISH, SUBSCRIBE and the Will (default 2).
+                  allowRetain:
+                    type: boolean
+                    description: Whether retained messages are allowed (default true).
+                  rateLimits:
+                    type: array
+                    maxItems: 16
+                    description: Publish rate limits, counted per PUBLISH.
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys:
+                    - name
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - key
+                      - requests
+                      - periodMs
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 128
+                          description: Unique name.
+                        key:
+                          type: string
+                          enum:
+                          - CLIENT_ID
+                          - SOURCE_IP
+                          description: Counted per client id or per source address (IPv6 per /64), in each proxy pod. A client chooses its client id, so CLIENT_ID limits hold only for clients that keep theirs; with identity set they count per certificate identity instead.
+                        requests:
+                          type: integer
+                          minimum: 1
+                          maximum: 4294967295
+                          description: Publishes per period.
+                        periodMs:
+                          type: integer
+                          minimum: 1
+                          maximum: 86400000
+                          description: Period in milliseconds, at most one day.
+                        burst:
+                          type: integer
+                          minimum: 1
+                          maximum: 4294967295
+                          description: 'Burst size (default: requests).'
+                  identity:
+                    type: object
+                    description: 'Binds the client to its verified client certificate. Needs a TLS listener that terminates TLS and verifies client certificates; a client without a value in source is refused. The identity is the value of source equal to the client id (bindClientId), else equal to the username (bindUsername), else the first one. Every message checks the binding, allow and deny, so a revoked certificate identity is closed at its next message whatever client id it uses. %cn in a topic is the identity; CLIENT_ID rate limits count per identity.'
+                    required:
+                    - source
+                    properties:
+                      source:
+                        type: string
+                        enum:
+                        - CN
+                        - DNS
+                        - URI
+                        description: The certificate field that names the client, the subject common name or a DNS or URI subject alternative name.
+                      bindClientId:
+                        type: boolean
+                        description: The CONNECT client id must equal a value of source.
+                      bindUsername:
+                        type: boolean
+                        description: The CONNECT username must equal a value of source.
+                      allow:
+                        type: array
+                        maxItems: 256
+                        description: When not empty, a value of source must match one of these (exact or a prefix ending in '*').
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 1024
+                          pattern: ^[^*]*\*?$
+                      deny:
+                        type: array
+                        maxItems: 256
+                        description: Certificate identities that are refused (exact or a prefix ending in '*'); a client with a value of source matching one is refused at CONNECT and closed at its next message.
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 1024
+                          pattern: ^[^*]*\*?$
+                  audit:
+                    type: object
+                    description: Audit of allowed operations. Denials are always audited.
+                    properties:
+                      allows:
+                        type: boolean
+                        description: Audit allowed operations.
+                      samplePermille:
+                        type: integer
+                        minimum: 0
+                        maximum: 1000
+                        description: Share of allowed operations audited, per mille.
+          status:
+            type: object
+            description: 'Accepted: whether the policy inspects at least one target route.'
+            properties:
+              conditions:
+                type: array
+                maxItems: 8
+                x-kubernetes-list-type: map
+                x-kubernetes-list-map-keys:
+                - type
+                items:
+                  type: object
+                  required:
+                  - type
+                  - status
+                  - lastTransitionTime
+                  properties:
+                    type:
+                      type: string
+                      maxLength: 316
+                    status:
+                      type: string
+                      enum:
+                      - 'True'
+                      - 'False'
+                      - Unknown
+                    reason:
+                      type: string
+                      maxLength: 1024
+                    message:
+                      type: string
+                      maxLength: 32768
+                    observedGeneration:
+                      type: integer
+                      format: int64
+                      minimum: 0
+                    lastTransitionTime:
+                      type: string
+                      format: date-time

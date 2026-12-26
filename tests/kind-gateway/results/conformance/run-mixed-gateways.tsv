@@ -1,0 +1,4 @@
+all-namespaces	True/Accepted	True/Programmed
+backend-namespaces	True/Accepted	True/Programmed
+same-namespace	True/Accepted	True/Programmed
+same-namespace-with-https-listener	True/Accepted	True/Programmed

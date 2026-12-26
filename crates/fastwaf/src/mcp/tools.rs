@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::cluster::{self, ClusterOptions};
 use super::{ToolError, ToolResult};
 use crate::tooling::{
-    HttpRequest, default_route, engine_snapshot, evaluate_detailed, parse_gateway_kind,
+    HttpRequest, default_route, engine_snapshot, evaluate_detailed, new_input, parse_gateway_kind,
     parse_route, resolve_route, route_text,
 };
 
@@ -50,7 +50,7 @@ pub struct ListPoliciesArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SpecArg {
     /// The `openapi.sources[].name` this document stands in for; without it the file name is
-    /// matched against the ConfigMap key or `file` path of a source.
+    /// matched against the `apiSpecRef` name or `file` path of a source.
     name: Option<String>,
     /// File name (default `<name>.yaml`, or `openapi.yaml`).
     file_name: Option<String>,
@@ -65,8 +65,8 @@ pub struct EffectiveArgs {
     /// The route, `[httproute/|grpcroute/]<namespace>/<name>[/rule/<index>]` (the audit log's
     /// `binding.ref` format), e.g. `httproute/shop/orders/rule/0`.
     route: String,
-    /// Multi-document YAML (FastWafPolicy objects with the Gateways, routes and ConfigMaps
-    /// they use) to compute from instead of the cluster. Missing Gateways and targeted routes
+    /// Multi-document YAML (FastWafPolicy objects with the Gateways, routes, FastWafApiSpec
+    /// and FastWafRuleSet objects they use) to compute from instead of the cluster. Missing Gateways and targeted routes
     /// get stand-ins.
     manifests: Option<String>,
     /// OpenAPI documents for the policies' OpenAPI sources (with `manifests`).
@@ -91,7 +91,8 @@ pub struct ExplainRuleArgs {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ValidateArgs {
     /// Multi-document YAML with one or more FastWafPolicy objects, optionally with the
-    /// Gateways, HTTPRoutes, GRPCRoutes, ReferenceGrants and ConfigMaps they use.
+    /// Gateways, HTTPRoutes, GRPCRoutes, ReferenceGrants, FastWafApiSpecs and
+    /// FastWafRuleSets they use.
     policy: String,
     /// OpenAPI documents for the policies' OpenAPI sources.
     specs: Option<Vec<SpecArg>>,
@@ -126,7 +127,7 @@ pub struct TestRequestArgs {
     /// policy.
     route: Option<String>,
     /// Multi-document YAML with the FastWafPolicy objects (and optionally Gateways, routes,
-    /// ConfigMaps) to evaluate against. Without it the cluster's objects are read.
+    /// API specs, rule sets) to evaluate against. Without it the cluster's objects are read.
     policy: Option<String>,
     /// OpenAPI documents for the policies' OpenAPI sources.
     specs: Option<Vec<SpecArg>>,
@@ -310,7 +311,7 @@ impl Tools {
         let gk = gateway_kind(kind)?;
         let mut world = match manifests {
             Some(text) => World {
-                input: OfflineInput::new(yaml_docs(text, "the YAML")?),
+                input: new_input(yaml_docs(text, "the YAML")?),
                 source: "manifests",
                 notes: Vec::new(),
                 controller_merge_code: None,
@@ -318,12 +319,11 @@ impl Tools {
             None => {
                 let client = self.client().await?;
                 let w = cluster::read_world(&client, &self.opts).await?;
-                let mut input = OfflineInput::new(w.documents);
+                let mut input = new_input(w.documents);
                 if let Some(c) = w.config {
                     input.config = c;
                 }
                 input.config.pod.namespace = self.opts.namespace.clone();
-                input.installed_packs = w.installed_packs;
                 World {
                     input,
                     source: "cluster",
@@ -645,6 +645,24 @@ fn effective_report(
                 "notes": notes,
             })
         }
+        BindingResolution::NoPolicy { .. } => json!({
+            "route": route_text(key),
+            "bound": false,
+            "binding": binding,
+            "explanation": "No FastWafPolicy covers this route (directly, through its Gateway or listener), so its requests pass.",
+            "mergeCodeVersion": merge,
+            "source": source,
+            "notes": notes,
+        }),
+        BindingResolution::Refused { .. } => json!({
+            "route": route_text(key),
+            "bound": false,
+            "binding": binding,
+            "explanation": "The route cannot be told apart from another one, so its requests are refused.",
+            "mergeCodeVersion": merge,
+            "source": source,
+            "notes": notes,
+        }),
         BindingResolution::Unmapped { reason } => {
             let unmapped = &result.plan.bindings.unmapped;
             let baseline = unmapped
@@ -846,7 +864,7 @@ async fn validate_policy(a: ValidateArgs) -> ToolResult {
         schema.insert(policy_name(p, "default"), super::schema::check_policy(p));
     }
     let schema_ok = schema.values().all(|r| r.errors.is_empty());
-    let mut input = OfflineInput::new(docs.clone());
+    let mut input = new_input(docs.clone());
     input.specs = specs;
     input.gateway_kind = gk;
     input.builtin = Some(crs()?);
@@ -1107,7 +1125,7 @@ spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults:
     openapi:
-      sources: [{name: orders, configMapRef: {name: orders-openapi, key: orders.yaml}}]
+      sources: [{name: orders, apiSpecRef: {name: orders-openapi}}]
 "#;
         let v = validate_policy(ValidateArgs {
             policy: missing_spec.into(),

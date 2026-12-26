@@ -170,12 +170,12 @@ Cluster tools act as the user of the kubeconfig. They need only reads:
 | Tool | Reads |
 |---|---|
 | `list_policies` | `list` `fastwafpolicies` (all namespaces, or the namespace given) |
-| `effective_settings`, `test_request` without YAML | `list` `fastwafpolicies`, `gatewayclasses`, `gateways`, `httproutes`, `grpcroutes`, `referencegrants` in all namespaces; `get` the ConfigMaps the policies reference; in the FastWAF namespace `get` the ConfigMaps `fastwaf-controller-config`, `fastwaf-cve-packs` and `fastwaf-entitlements` |
+| `effective_settings`, `test_request` without YAML | `list` `fastwafpolicies`, `gatewayclasses`, `gateways`, `httproutes`, `grpcroutes`, `referencegrants` in all namespaces; `list` `fastwafinstallations`; `get` the `fastwafapispecs` and `fastwafrulesets` the policies reference; in the FastWAF namespace `list` `fastwafrulesets` and `get` the ConfigMaps `fastwaf-controller-config` and `fastwaf-entitlements` |
 | `explain_rule`, `validate_policy`, `explain`, `test_request` with YAML | nothing |
 
 A refused read is a tool error with the API server's message, for example
 `list fastwafpolicies: the API server refused (403 Forbidden): ... cannot list resource "fastwafpolicies" ...`. When an
-optional ConfigMap cannot be read, the tool still answers and lists what it assumed instead in `notes` (built-in
+optional object cannot be read, the tool still answers and lists what it assumed instead in `notes` (built-in
 controller defaults, no installed CVE packs).
 
 A read-only role for an agent's own account:
@@ -187,7 +187,7 @@ metadata:
   name: fastwaf-mcp-reader
 rules:
   - apiGroups: ["fastwaf.franshub.io"]
-    resources: ["fastwafpolicies"]
+    resources: ["fastwafpolicies", "fastwafapispecs", "fastwafrulesets", "fastwafinstallations"]
     verbs: ["get", "list"]
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gatewayclasses", "gateways", "httproutes", "grpcroutes", "referencegrants"]
@@ -201,13 +201,12 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
-    resourceNames: ["fastwaf-controller-config", "fastwaf-cve-packs", "fastwaf-entitlements"]
+    resourceNames: ["fastwaf-controller-config", "fastwaf-entitlements"]
     verbs: ["get"]
 ```
 
-Bind both to the user or group with a ClusterRoleBinding and a RoleBinding. Policies whose OpenAPI specifications come
-from ConfigMaps also need `get` on those ConfigMaps in their namespaces; without it the tool reports the ConfigMap as
-unreadable in `notes` and computes without it.
+Bind both to the user or group with a ClusterRoleBinding and a RoleBinding. Without access to a `FastWafApiSpec` or
+`FastWafRuleSet` that a policy references, the tool reports the object as unreadable in `notes` and computes without it.
 
 ## Tools
 
@@ -269,12 +268,12 @@ Example (`{}` on a kind cluster with FastWAF installed from the chart; one polic
 | Argument | Type | Meaning |
 |---|---|---|
 | `route` | string, required | `[httproute/|grpcroute/]<namespace>/<name>[/rule/<index>]`, the audit log's `binding.ref` format |
-| `manifests` | string | multi-document YAML to compute from instead of the cluster: policies with the Gateways, routes and ConfigMaps they use (missing targets get stand-ins) |
+| `manifests` | string | multi-document YAML to compute from instead of the cluster: policies with the Gateways, routes, FastWafApiSpecs and FastWafRuleSets they use (missing targets get stand-ins) |
 | `specs` | array | OpenAPI documents for the policies' OpenAPI sources: `{name, fileName, content}` |
 | `gatewayKind` | string | gateway kind of stand-in GatewayClasses: `envoy-gateway` (default), `kgateway`, `istio`, `traefik` |
 
 Without `manifests` the tool reads what the controller reads (policies, GatewayClasses, Gateways, HTTPRoutes,
-GRPCRoutes, ReferenceGrants, the referenced ConfigMaps, the controller's configuration and installed CVE packs) and runs
+GRPCRoutes, ReferenceGrants, the referenced specs and rule sets, the FastWafInstallation, the controller's configuration and installed CVE packs) and runs
 the controller's own target analysis, [merge](../concepts/merging.md) and lowering over it, offline. The result has
 `bound` and the data plane's `binding` reference, the effective `policy` (most specific contributor and digest), the
 `chain` of contributing policies with their attachment levels (least specific first), `effective` (the effective
@@ -354,7 +353,7 @@ Example (`{"id": "942100"}`, shortened):
 
 | Argument | Type | Meaning |
 |---|---|---|
-| `policy` | string, required | multi-document YAML with one or more FastWafPolicy objects, optionally with the Gateways, routes, ReferenceGrants and ConfigMaps they use |
+| `policy` | string, required | multi-document YAML with one or more FastWafPolicy objects, optionally with the Gateways, routes, ReferenceGrants, FastWafApiSpecs and FastWafRuleSets they use |
 | `specs` | array | OpenAPI documents for the policies' OpenAPI sources |
 | `gatewayKind` | string | gateway kind of stand-in GatewayClasses |
 

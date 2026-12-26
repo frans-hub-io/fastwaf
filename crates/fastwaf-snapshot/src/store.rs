@@ -227,6 +227,7 @@ mod tests {
             baseline_policy: Digest::sha256(b"base"),
             allow_sample_permille: 0,
             test_mode: TestModeIr::default(),
+            runtime: None,
         })
     }
 

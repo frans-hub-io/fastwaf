@@ -1,0 +1,863 @@
+//! Merged settings → objects of the inspection plugins ([`fastwaf_ir::plugins`]):
+//! `responseInspection`, `rateLimits[].identity`, `protocols`, `ipReputation` and
+//! `ddosProtection`.
+//!
+//! A block that lacks a setting it needs (a policy of a Gateway may have to supply it) gives no
+//! object and a `policy.featureInactive` warning; a wrong value is an error.
+
+use std::collections::BTreeMap;
+
+use fastwaf_core::Diagnostic;
+use fastwaf_core::diag::codes;
+use fastwaf_ir::plugins::{
+    AdaptiveIr, AiTrafficIr, ApiKeyIr, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr,
+    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
+    LlmIr, McpIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
+    ResponseValidationIr, WebSocketIr, ids,
+};
+use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
+use serde_json::Value;
+
+use crate::crd::{
+    AiTrafficSpec, CheckActionSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec,
+    DlpSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, OversizeActionSpec,
+    PolicySettings, PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, WebSocketSpec,
+};
+use crate::lower::{Ctx, bad};
+
+/// Most public keys of one `jwks`.
+const MAX_KEYS: usize = 32;
+
+/// What the references of the inspection fields resolved to.
+#[derive(Clone, Debug, Default)]
+pub struct Documents {
+    /// Documented responses of every OpenAPI source.
+    pub responses: Vec<ResponseModelIr>,
+    /// `protocols.graphql.schemaRef`.
+    pub graphql_schema: Option<String>,
+    /// `protocols.grpc.descriptorSetRef`, in base64.
+    pub descriptor_set: Option<String>,
+    /// `ipReputation.ruleSetRefs`, packed.
+    pub addresses: Option<IpSetIr>,
+    /// Keys of `rateLimits[].identity.jwt.jwks`, by limit name.
+    pub keys: BTreeMap<String, Vec<Value>>,
+}
+
+/// The plugin objects of one policy.
+#[derive(Clone, Debug, Default)]
+pub struct Built {
+    /// Objects, in a fixed order.
+    pub extensions: Vec<ExtensionIr>,
+    /// `PolicyIr.response`: set when an object inspects responses.
+    pub response: Option<ResponseIr>,
+    /// Warnings.
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// The policy field a plugin object comes from, as it is written in a policy.
+pub fn field_of(plugin: &str) -> Option<&'static str> {
+    Some(match plugin {
+        ids::RESPONSE_VALIDATION => "responseInspection.validation",
+        ids::RESPONSE_DLP => "responseInspection.dlp",
+        ids::RATE_LIMIT_IDENTITY => "rateLimits[].identity",
+        ids::GRAPHQL => "protocols.graphql",
+        ids::GRPC => "protocols.grpc",
+        ids::WEBSOCKET => "protocols.websocket",
+        ids::AI_TRAFFIC => "protocols.ai",
+        ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
+        ids::ADAPTIVE => "ddosProtection",
+        _ => return None,
+    })
+}
+
+/// What the plugins of a policy need from a gateway beyond the request head.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    /// Request bodies.
+    pub request_body: bool,
+    /// Response heads.
+    pub response_headers: bool,
+    /// Response bodies.
+    pub response_body: bool,
+}
+
+/// What a plugin needs.
+fn needs_of(plugin: &str) -> Needs {
+    let mut n = Needs::default();
+    match plugin {
+        ids::RESPONSE_VALIDATION | ids::RESPONSE_DLP => {
+            n.response_headers = true;
+            n.response_body = true;
+        }
+        ids::ADAPTIVE => n.response_headers = true,
+        ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC => n.request_body = true,
+        _ => {}
+    }
+    n
+}
+
+/// What the plugins of `ir` need together.
+pub fn needs(ir: &PolicyIr) -> Needs {
+    let mut n = Needs::default();
+    for e in &ir.extensions {
+        let one = needs_of(&e.plugin);
+        n.request_body |= one.request_body;
+        n.response_headers |= one.response_headers;
+        n.response_body |= one.response_body;
+    }
+    n
+}
+
+/// The fields behind `plugins` that `gateway` cannot serve, with the reason. A gateway that asks the
+/// data plane only about requests has no response phase, and only FastWAF's own gateway passes
+/// the messages of WebSocket connections.
+pub fn unsupported(
+    plugins: &[String],
+    gateway: fastwaf_core::GatewayKind,
+) -> Vec<(&'static str, &'static str)> {
+    use fastwaf_core::GatewayKind as G;
+    let responses = matches!(
+        gateway,
+        G::EnvoyGateway | G::Kgateway | G::Istio | G::Fastwaf
+    );
+    plugins
+        .iter()
+        .filter_map(|plugin| {
+            let field = field_of(plugin)?;
+            if needs_of(plugin).response_headers && !responses {
+                Some((field, "it does not pass responses to FastWAF"))
+            } else if plugin == ids::WEBSOCKET && gateway != G::Fastwaf {
+                Some((
+                    field,
+                    "it does not pass the messages of WebSocket connections to FastWAF",
+                ))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+/// True unless the block says `enabled: false`.
+fn on(enabled: Option<bool>) -> bool {
+    enabled != Some(false)
+}
+
+/// `responseInspection.validation` when it is on.
+pub fn active_validation(s: &PolicySettings) -> Option<&ResponseValidationSpec> {
+    s.response_inspection
+        .as_ref()?
+        .validation
+        .as_ref()
+        .filter(|v| on(v.enabled))
+}
+
+/// `protocols.graphql` when it is on.
+pub fn active_graphql(s: &PolicySettings) -> Option<&GraphQlSpec> {
+    s.protocols
+        .as_ref()?
+        .graphql
+        .as_ref()
+        .filter(|v| on(v.enabled))
+}
+
+/// `protocols.grpc` when it is on.
+pub fn active_grpc(s: &PolicySettings) -> Option<&GrpcSpec> {
+    s.protocols
+        .as_ref()?
+        .grpc
+        .as_ref()
+        .filter(|v| on(v.enabled))
+}
+
+/// `ipReputation` when it is on.
+pub fn active_reputation(s: &PolicySettings) -> Option<&IpReputationSpec> {
+    s.ip_reputation.as_ref().filter(|v| on(v.enabled))
+}
+
+/// The key sets of the rate limits with key `jwtClaim`, by limit name.
+pub fn key_sets(s: &PolicySettings) -> impl Iterator<Item = (&str, &JwksSpec)> {
+    s.rate_limits.iter().flatten().filter_map(|r| {
+        let jwt = r.identity.as_ref()?.jwt.as_ref()?;
+        (r.key == "jwtClaim").then_some((r.name.as_str(), &jwt.jwks))
+    })
+}
+
+/// The signature keys of a JSON Web Key Set. Keys for encryption and of types FastWAF does not
+/// verify are left out, as identity providers list them next to signature keys; a set with a
+/// private or symmetric key is refused.
+pub fn read_key_set(text: &[u8]) -> Result<Vec<Value>, String> {
+    let set: Value = serde_json::from_slice(text).map_err(|_| "not JSON".to_owned())?;
+    let keys = set["keys"]
+        .as_array()
+        .ok_or("not a JSON Web Key Set: no list \"keys\"")?;
+    if keys
+        .iter()
+        .any(|k| k.get("d").is_some() || k.get("k").is_some())
+    {
+        return Err("it holds a private or symmetric key; only public keys belong here".to_owned());
+    }
+    let usable: Vec<Value> = keys
+        .iter()
+        .filter(|k| {
+            k.get("use").is_none_or(|u| u == "sig")
+                && matches!(
+                    (k["kty"].as_str(), k["crv"].as_str()),
+                    (Some("RSA"), _)
+                        | (Some("EC"), Some("P-256" | "P-384"))
+                        | (Some("OKP"), Some("Ed25519"))
+                )
+        })
+        .cloned()
+        .collect();
+    if usable.is_empty() {
+        return Err("it has no RSA, P-256, P-384 or Ed25519 signature key".to_owned());
+    }
+    if usable.len() > MAX_KEYS {
+        return Err(format!("it has more than {MAX_KEYS} signature keys"));
+    }
+    Ok(usable)
+}
+
+struct Builder {
+    cx: Ctx,
+    out: Built,
+}
+
+impl Builder {
+    fn push<T: serde::Serialize>(&mut self, plugin: &str, config: &T) {
+        match serde_json::to_value(config) {
+            Ok(config) => self.out.extensions.push(ExtensionIr {
+                plugin: plugin.to_owned(),
+                version: 1,
+                config,
+            }),
+            Err(e) => self
+                .cx
+                .errors
+                .push(bad(field_of(plugin).unwrap_or_default(), e.to_string())),
+        }
+    }
+
+    fn inactive(&mut self, field: &str, why: &str) {
+        self.out.warnings.push(
+            Diagnostic::warning(
+                codes::POLICY_FEATURE_INACTIVE,
+                format!("{field} has no effect: {why}"),
+            )
+            .with_source("policy")
+            .with_pointer(format!("/{}", field.replace('.', "/"))),
+        );
+    }
+
+    fn bytes(&mut self, v: &Option<crate::crd::Quantity>, at: &str, default: u32) -> u32 {
+        let n = self.cx.bytes(v, at, u64::from(default));
+        u32::try_from(n)
+            .ok()
+            .filter(|n| (1..=16 * 1024 * 1024).contains(n))
+            .unwrap_or_else(|| {
+                self.cx.errors.push(bad(at, "must be between 1 and 16Mi"));
+                default
+            })
+    }
+
+    fn response(&mut self, ri: &ResponseInspectionSpec, docs: &Documents) {
+        let before = self.out.extensions.len();
+        if let Some(v) = ri.validation.as_ref().filter(|v| on(v.enabled)) {
+            if docs.responses.is_empty() {
+                self.inactive(
+                    "responseInspection.validation",
+                    "the policy has no OpenAPI document that can be read",
+                );
+            } else {
+                let action = |a: Option<CheckActionSpec>| check(a);
+                self.push(
+                    ids::RESPONSE_VALIDATION,
+                    &ResponseValidationIr {
+                        models: docs.responses.clone(),
+                        undocumented_status: action(v.undocumented_status),
+                        content_type: action(v.content_type),
+                        body: action(v.body),
+                    },
+                );
+            }
+        }
+        if let Some(d) = ri.dlp.as_ref().filter(|d| on(d.enabled)) {
+            self.dlp(d);
+        }
+        if ri.validation.is_none() && ri.dlp.is_none() {
+            self.inactive("responseInspection", "it sets neither validation nor dlp");
+        }
+        if self.out.extensions.len() == before {
+            return;
+        }
+        let Some(mode) = ri.body_mode else {
+            self.cx.errors.push(bad(
+                "/responseInspection/bodyMode",
+                "bodyMode is required: buffered or streamed",
+            ));
+            return;
+        };
+        let mut ir = ResponseIr::new(match mode {
+            ResponseBodyModeSpec::Buffered => ResponseBodyMode::Buffered,
+            ResponseBodyModeSpec::Streamed => ResponseBodyMode::Streamed,
+        });
+        ir.max_body_bytes = self.cx.bytes(
+            &ri.max_body_bytes,
+            "/responseInspection/maxBodyBytes",
+            ir.max_body_bytes,
+        );
+        if ri.oversize_action == Some(OversizeActionSpec::AllowUninspected) {
+            ir.oversize_action = OversizeAction::AllowUninspected;
+        }
+        ir.content_types = ri.content_types.clone().unwrap_or_default();
+        ir.max_ratio = self
+            .cx
+            .int(ri.max_ratio, "/responseInspection/maxRatio", ir.max_ratio);
+        self.out.response = Some(ir);
+    }
+
+    fn dlp(&mut self, d: &DlpSpec) {
+        let rules: Vec<DlpRuleIr> = d
+            .rules
+            .iter()
+            .flatten()
+            .enumerate()
+            .filter_map(|(i, r)| self.dlp_rule(i, r))
+            .collect();
+        let leaks = d
+            .leaks
+            .as_ref()
+            .map(|l| LeaksIr {
+                stack_traces: l.stack_traces.unwrap_or(true),
+                database_errors: l.database_errors.unwrap_or(true),
+                any_status: l.any_status.unwrap_or(false),
+                action: match l.action {
+                    None | Some(LeakActionSpec::Log) => LeakActionIr::Log,
+                    Some(LeakActionSpec::Replace) => LeakActionIr::Replace,
+                    Some(LeakActionSpec::Block) => LeakActionIr::Block,
+                },
+            })
+            .filter(|l| l.stack_traces || l.database_errors);
+        if rules.is_empty() && leaks.is_none() {
+            self.inactive("responseInspection.dlp", "it sets neither rules nor leaks");
+        } else {
+            self.push(ids::RESPONSE_DLP, &DlpIr { rules, leaks });
+        }
+    }
+
+    fn dlp_rule(&mut self, i: usize, r: &DlpRuleSpec) -> Option<DlpRuleIr> {
+        let at = format!("/responseInspection/dlp/rules/{i}");
+        let detect = match (r.detect, &r.pattern) {
+            (Some(DlpDetectSpec::CardNumber), None) => DlpDetectIr::CardNumber,
+            (Some(DlpDetectSpec::Secrets), None) => DlpDetectIr::Secrets,
+            (Some(DlpDetectSpec::SignedTokens), None) => DlpDetectIr::SignedTokens,
+            (None, Some(p)) => DlpDetectIr::Pattern {
+                regex: p.regex.clone(),
+                max_length: self
+                    .cx
+                    .int(p.max_length, &format!("{at}/pattern/maxLength"), 256),
+            },
+            _ => {
+                self.cx
+                    .errors
+                    .push(bad(&at, "exactly one of detect, pattern is required"));
+                return None;
+            }
+        };
+        let action = match r.action {
+            None | Some(DlpActionSpec::Log) => DlpActionIr::Log,
+            Some(DlpActionSpec::Mask) => DlpActionIr::Mask {
+                keep_last: self.cx.int(r.keep_last, &format!("{at}/keepLast"), 0),
+            },
+            Some(DlpActionSpec::Block) => DlpActionIr::Block,
+        };
+        Some(DlpRuleIr {
+            name: r.name.clone(),
+            detect,
+            action,
+        })
+    }
+
+    fn identities(&mut self, s: &PolicySettings, docs: &Documents) {
+        let mut limits = BTreeMap::new();
+        for (i, r) in s.rate_limits.iter().flatten().enumerate() {
+            let Some(id) = &r.identity else { continue };
+            let at = format!("/rateLimits/{i}/identity");
+            let key = match (r.key.as_str(), &id.jwt, &id.api_key) {
+                ("jwtClaim", Some(j), None) => IdentityKeyIr::JwtClaim(JwtClaimIr {
+                    header: j.header.clone().unwrap_or_else(|| "authorization".into()),
+                    claim: j.claim.clone().unwrap_or_else(|| "sub".into()),
+                    issuers: j.issuers.clone().unwrap_or_default(),
+                    audiences: j.audiences.clone().unwrap_or_default(),
+                    keys: docs.keys.get(&r.name).cloned().unwrap_or_default(),
+                }),
+                ("apiKey", None, Some(k)) => match (&k.header, &k.query) {
+                    (Some(h), None) => IdentityKeyIr::ApiKey(ApiKeyIr::Header(h.clone())),
+                    (None, Some(q)) => IdentityKeyIr::ApiKey(ApiKeyIr::Query(q.clone())),
+                    _ => {
+                        self.cx.errors.push(bad(
+                            &format!("{at}/apiKey"),
+                            "exactly one of header, query is required",
+                        ));
+                        continue;
+                    }
+                },
+                // Reported with the rate limit itself.
+                _ => continue,
+            };
+            limits.insert(r.name.clone(), key);
+        }
+        if !limits.is_empty() {
+            self.push(ids::RATE_LIMIT_IDENTITY, &RateLimitIdentityIr { limits });
+        }
+    }
+
+    fn graphql(&mut self, g: &GraphQlSpec, docs: &Documents) {
+        let mut ir = GraphQlIr::new(g.paths.clone().unwrap_or_else(|| vec!["/graphql".into()]));
+        let at = |f: &str| format!("/protocols/graphql/{f}");
+        ir.schema = docs.graphql_schema.clone();
+        ir.max_depth = self.cx.int(g.max_depth, &at("maxDepth"), ir.max_depth);
+        ir.max_cost = self.cx.int(g.max_cost, &at("maxCost"), ir.max_cost);
+        ir.max_aliases = self
+            .cx
+            .int(g.max_aliases, &at("maxAliases"), ir.max_aliases);
+        ir.max_batch = self.cx.int(g.max_batch, &at("maxBatch"), ir.max_batch);
+        ir.max_tokens = self.cx.int(g.max_tokens, &at("maxTokens"), ir.max_tokens);
+        ir.default_list_size = self.cx.int(
+            g.default_list_size,
+            &at("defaultListSize"),
+            ir.default_list_size,
+        );
+        for (field, cost) in g.field_costs.iter().flatten() {
+            let cost = self
+                .cx
+                .int(Some(*cost), &format!("{}/{field}", at("fieldCosts")), 1);
+            ir.field_costs.insert(field.clone(), cost);
+        }
+        ir.introspection = g.introspection.unwrap_or(ir.introspection);
+        ir.persisted_queries = g.persisted_queries.unwrap_or(ir.persisted_queries);
+        ir.unknown_field = check(g.unknown_field);
+        self.push(ids::GRAPHQL, &ir);
+    }
+
+    fn grpc(&mut self, g: &GrpcSpec, docs: &Documents) {
+        let Some(set) = &docs.descriptor_set else {
+            self.inactive("protocols.grpc", "it names no descriptorSetRef");
+            return;
+        };
+        let mut ir = GrpcIr::new(set.clone());
+        let at = |f: &str| format!("/protocols/grpc/{f}");
+        ir.max_depth = self.cx.int(g.max_depth, &at("maxDepth"), ir.max_depth);
+        ir.max_message_bytes = self.bytes(
+            &g.max_message_bytes,
+            &at("maxMessageBytes"),
+            ir.max_message_bytes,
+        );
+        ir.max_messages = self
+            .cx
+            .int(g.max_messages, &at("maxMessages"), ir.max_messages);
+        ir.max_fields = self.cx.int(g.max_fields, &at("maxFields"), ir.max_fields);
+        ir.unknown_method = check(g.unknown_method);
+        ir.unknown_field = check(g.unknown_field);
+        self.push(ids::GRPC, &ir);
+    }
+
+    fn websocket(&mut self, w: &WebSocketSpec) {
+        let d = WebSocketIr::default();
+        let ir = WebSocketIr {
+            max_message_bytes: self.bytes(
+                &w.max_message_bytes,
+                "/protocols/websocket/maxMessageBytes",
+                d.max_message_bytes,
+            ),
+            max_messages_per_second: self.cx.int(
+                w.max_messages_per_second,
+                "/protocols/websocket/maxMessagesPerSecond",
+                d.max_messages_per_second,
+            ),
+            binary: w.binary.unwrap_or(d.binary),
+            to_client: w.to_client.unwrap_or(d.to_client),
+            require_json: w.require_json.unwrap_or(d.require_json),
+        };
+        self.push(ids::WEBSOCKET, &ir);
+    }
+
+    fn ai(&mut self, a: &AiTrafficSpec) {
+        if a.mcp.is_none() && a.llm.is_none() {
+            self.inactive("protocols.ai", "it sets neither mcp nor llm");
+            return;
+        }
+        let mcp = a.mcp.as_ref().map(|m| {
+            let at = |f: &str| format!("/protocols/ai/mcp/{f}");
+            let mut ir = McpIr::new(m.paths.clone().unwrap_or_else(|| vec!["/mcp".into()]));
+            ir.methods = m.methods.clone().unwrap_or_default();
+            ir.tools = m.tools.clone().unwrap_or_default();
+            ir.max_body_bytes =
+                self.bytes(&m.max_body_bytes, &at("maxBodyBytes"), ir.max_body_bytes);
+            ir.max_batch = self.cx.int(m.max_batch, &at("maxBatch"), ir.max_batch);
+            ir.max_argument_bytes = self.bytes(
+                &m.max_argument_bytes,
+                &at("maxArgumentBytes"),
+                ir.max_argument_bytes,
+            );
+            ir
+        });
+        let llm = a.llm.as_ref().map(|l| {
+            let at = |f: &str| format!("/protocols/ai/llm/{f}");
+            let mut ir = LlmIr::new(l.paths.clone().unwrap_or_else(|| {
+                ["/v1/chat/completions", "/v1/messages", "/v1/completions"]
+                    .map(str::to_owned)
+                    .to_vec()
+            }));
+            ir.models = l.models.clone().unwrap_or_default();
+            ir.max_body_bytes =
+                self.bytes(&l.max_body_bytes, &at("maxBodyBytes"), ir.max_body_bytes);
+            ir.max_messages = self
+                .cx
+                .int(l.max_messages, &at("maxMessages"), ir.max_messages);
+            ir.max_prompt_chars = self.cx.int(
+                l.max_prompt_chars,
+                &at("maxPromptChars"),
+                ir.max_prompt_chars,
+            );
+            ir.max_output_tokens = self.cx.int(
+                l.max_output_tokens,
+                &at("maxOutputTokens"),
+                ir.max_output_tokens,
+            );
+            ir
+        });
+        let score = a.prompt_injection.as_ref();
+        let prompt_injection = match score.and_then(|p| p.action) {
+            Some(PromptInjectionActionSpec::Ignore) => PromptInjectionIr::Off,
+            None | Some(PromptInjectionActionSpec::Count) => PromptInjectionIr::Count,
+            Some(PromptInjectionActionSpec::Score) => {
+                let at = "/protocols/ai/promptInjection/score";
+                match score.and_then(|p| p.score) {
+                    Some(n) => PromptInjectionIr::Score(self.cx.int(Some(n), at, 1)),
+                    None => {
+                        self.cx.errors.push(bad(at, "action score requires score"));
+                        return;
+                    }
+                }
+            }
+        };
+        self.push(
+            ids::AI_TRAFFIC,
+            &AiTrafficIr {
+                mcp,
+                llm,
+                prompt_injection,
+            },
+        );
+    }
+
+    fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
+        let Some(set) = &docs.addresses else {
+            self.inactive("ipReputation", "it names no ruleSetRefs");
+            return;
+        };
+        let mut ir = IpReputationIr::default();
+        for (name, c) in r.categories.iter().flatten() {
+            let at = format!("/ipReputation/categories/{name}");
+            let action = match (c.action, &c.tag, c.score) {
+                (ReputationActionKind::Log, None, None) => ReputationActionIr::Log,
+                (ReputationActionKind::Block, None, None) => ReputationActionIr::Block,
+                (ReputationActionKind::Tag, Some(t), None) => ReputationActionIr::Tag(t.clone()),
+                (ReputationActionKind::Score, None, Some(n)) => {
+                    ReputationActionIr::Score(self.cx.int(Some(n), &format!("{at}/score"), 1))
+                }
+                _ => {
+                    self.cx.errors.push(bad(
+                        &at,
+                        "action tag requires only tag, action score only score, the others neither",
+                    ));
+                    continue;
+                }
+            };
+            if !set.categories.contains_key(name) {
+                self.out.warnings.push(
+                    Diagnostic::warning(
+                        codes::POLICY_FEATURE_INACTIVE,
+                        format!(
+                            "ipReputation: no rule set has a category {name}; there are: {}",
+                            set.categories
+                                .keys()
+                                .take(16)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    )
+                    .with_source("policy")
+                    .with_pointer(at),
+                );
+            }
+            ir.categories.insert(name.clone(), action);
+        }
+        if ir.categories.is_empty() {
+            self.inactive("ipReputation", "it has no action in categories");
+            return;
+        }
+        self.push(ids::IP_REPUTATION, &ir);
+        self.push(ids::IP_REPUTATION_SET, set);
+    }
+}
+
+fn check(a: Option<CheckActionSpec>) -> CheckAction {
+    match a {
+        None | Some(CheckActionSpec::Log) => CheckAction::Log,
+        Some(CheckActionSpec::Block) => CheckAction::Block,
+    }
+}
+
+/// Builds the plugin objects of merged settings.
+pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnostic>> {
+    let mut b = Builder {
+        cx: Ctx::default(),
+        out: Built::default(),
+    };
+    if let Some(ri) = &s.response_inspection {
+        b.response(ri, docs);
+    }
+    b.identities(s, docs);
+    if let Some(g) = active_graphql(s) {
+        b.graphql(g, docs);
+    }
+    if let Some(g) = active_grpc(s) {
+        b.grpc(g, docs);
+    }
+    if let Some(p) = &s.protocols {
+        if let Some(w) = p.websocket.as_ref().filter(|w| on(w.enabled)) {
+            b.websocket(w);
+        }
+        if let Some(a) = p.ai.as_ref().filter(|a| on(a.enabled)) {
+            b.ai(a);
+        }
+    }
+    if let Some(r) = active_reputation(s) {
+        b.reputation(r, docs);
+    }
+    if let Some(d) = s.ddos_protection.as_ref().filter(|d| on(d.enabled)) {
+        let v = AdaptiveIr::default();
+        let at = |f: &str| format!("/ddosProtection/{f}");
+        let cx = &mut b.cx;
+        let ir = AdaptiveIr {
+            enforce: d.mode == Some(DdosModeSpec::Enforce),
+            min_requests_per_second: cx.int(
+                d.min_requests_per_second,
+                &at("minRequestsPerSecond"),
+                v.min_requests_per_second,
+            ),
+            rate_percent: cx.int(d.rate_percent, &at("ratePercent"), v.rate_percent),
+            latency_percent: cx.int(d.latency_percent, &at("latencyPercent"), v.latency_percent),
+            learning_seconds: cx.int(
+                d.learning_seconds,
+                &at("learningSeconds"),
+                v.learning_seconds,
+            ),
+            retry_after_seconds: cx.int(
+                d.retry_after_seconds,
+                &at("retryAfterSeconds"),
+                v.retry_after_seconds,
+            ),
+        };
+        b.push(ids::ADAPTIVE, &ir);
+    }
+    if b.cx.errors.is_empty() {
+        Ok(b.out)
+    } else {
+        Err(b.cx.errors)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fastwaf_core::GatewayKind;
+    use serde_json::json;
+
+    fn settings(v: Value) -> PolicySettings {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn plugins(b: &Built) -> Vec<&str> {
+        b.extensions.iter().map(|e| e.plugin.as_str()).collect()
+    }
+
+    #[test]
+    fn every_block_becomes_its_object() {
+        let s = settings(json!({
+            "responseInspection": {
+                "bodyMode": "streamed", "maxBodyBytes": "2Mi", "maxRatio": 20,
+                "validation": {"body": "block"},
+                "dlp": {"rules": [
+                    {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
+                    {"name": "ids", "pattern": {"regex": "EMP-[0-9]{6}"}, "action": "block"}
+                ], "leaks": {"action": "replace"}}
+            },
+            "rateLimits": [
+                {"name": "per-user", "key": "jwtClaim", "requests": 5,
+                 "identity": {"jwt": {"jwks": {"inline": "{}"}, "issuers": ["https://id.example.com"]}}},
+                {"name": "per-key", "key": "apiKey", "requests": 5, "identity": {"apiKey": {"header": "X-Api-Key"}}}
+            ],
+            "protocols": {
+                "graphql": {"maxDepth": 7, "fieldCosts": {"Query.search": 50}},
+                "grpc": {"maxMessageBytes": "1Mi", "unknownMethod": "block"},
+                "websocket": {"requireJson": true},
+                "ai": {"mcp": {"tools": ["search*"]}, "llm": {}, "promptInjection": {"action": "score", "score": 4}}
+            },
+            "ipReputation": {"categories": {"tor": {"action": "tag", "tag": "tor"}, "gone": {"action": "block"}}},
+            "ddosProtection": {"mode": "enforce", "ratePercent": 400}
+        }));
+        let docs = Documents {
+            responses: vec![ResponseModelIr::default()],
+            graphql_schema: Some("type Query { search: Int }".into()),
+            descriptor_set: Some("Cg==".into()),
+            addresses: Some(IpSetIr {
+                categories: BTreeMap::from([("tor".into(), Default::default())]),
+            }),
+            keys: BTreeMap::from([("per-user".into(), vec![json!({"kty": "RSA"})])]),
+        };
+        let b = build(&s, &docs).unwrap();
+        assert_eq!(
+            plugins(&b),
+            [
+                ids::RESPONSE_VALIDATION,
+                ids::RESPONSE_DLP,
+                ids::RATE_LIMIT_IDENTITY,
+                ids::GRAPHQL,
+                ids::GRPC,
+                ids::WEBSOCKET,
+                ids::AI_TRAFFIC,
+                ids::IP_REPUTATION,
+                ids::IP_REPUTATION_SET,
+                ids::ADAPTIVE
+            ]
+        );
+        let r = b.response.as_ref().unwrap();
+        assert_eq!(
+            (r.body_mode, r.max_body_bytes, r.max_ratio),
+            (ResponseBodyMode::Streamed, 2 << 20, 20)
+        );
+        let config = |id: &str| &b.extensions.iter().find(|e| e.plugin == id).unwrap().config;
+        assert_eq!(
+            config(ids::RESPONSE_DLP),
+            &json!({"rules": [
+                {"name": "cards", "detect": "cardNumber", "action": {"mask": {"keepLast": 4}}},
+                {"name": "ids", "detect": {"pattern": {"regex": "EMP-[0-9]{6}", "maxLength": 256}}, "action": "block"}
+            ], "leaks": {"stackTraces": true, "databaseErrors": true, "anyStatus": false, "action": "replace"}})
+        );
+        assert_eq!(
+            config(ids::RATE_LIMIT_IDENTITY)["limits"]["per-user"]["jwtClaim"]["claim"],
+            "sub"
+        );
+        assert_eq!(config(ids::GRAPHQL)["maxDepth"], 7);
+        assert_eq!(config(ids::GRPC)["maxMessageBytes"], 1 << 20);
+        assert_eq!(
+            config(ids::AI_TRAFFIC)["promptInjection"],
+            json!({"score": 4})
+        );
+        assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
+        assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
+        assert!(b.warnings[0].message.contains("category gone"));
+    }
+
+    #[test]
+    fn incomplete_blocks_warn_and_disabled_blocks_are_silent() {
+        let b = build(
+            &settings(json!({
+                "responseInspection": {"bodyMode": "buffered", "validation": {}, "dlp": {}},
+                "protocols": {"grpc": {}, "ai": {}},
+                "ipReputation": {"categories": {"tor": {"action": "block"}}}
+            })),
+            &Documents::default(),
+        )
+        .unwrap();
+        assert!(b.extensions.is_empty());
+        assert!(b.response.is_none());
+        assert_eq!(b.warnings.len(), 5, "{:?}", b.warnings);
+        let b = build(
+            &settings(json!({
+                "responseInspection": {"bodyMode": "buffered", "validation": {"enabled": false}, "dlp": {"enabled": false}},
+                "protocols": {"graphql": {"enabled": false}, "grpc": {"enabled": false}, "websocket": {"enabled": false}, "ai": {"enabled": false}},
+                "ipReputation": {"enabled": false}, "ddosProtection": {"enabled": false}
+            })),
+            &Documents::default(),
+        )
+        .unwrap();
+        assert!(b.extensions.is_empty() && b.warnings.is_empty(), "{b:?}");
+    }
+
+    #[test]
+    fn wrong_values_are_errors_with_their_place() {
+        let e = build(
+            &settings(json!({
+                "responseInspection": {"dlp": {"rules": [{"name": "a"}], "leaks": {}}},
+                "protocols": {"websocket": {"maxMessageBytes": "1Gi"}},
+                "ddosProtection": {"ratePercent": -1}
+            })),
+            &Documents::default(),
+        )
+        .unwrap_err();
+        let at: Vec<_> = e.iter().filter_map(|d| d.pointer.as_deref()).collect();
+        assert_eq!(
+            at,
+            [
+                "/responseInspection/dlp/rules/0",
+                "/responseInspection/bodyMode",
+                "/protocols/websocket/maxMessageBytes",
+                "/ddosProtection/ratePercent"
+            ]
+        );
+    }
+
+    #[test]
+    fn key_sets_keep_signature_keys_and_refuse_private_ones() {
+        let read = |v: Value| read_key_set(v.to_string().as_bytes());
+        let rsa = json!({"kty": "RSA", "use": "sig", "n": "AQAB", "e": "AQAB"});
+        let keys = read(json!({"keys": [
+            rsa, {"kty": "RSA", "use": "enc", "n": "x", "e": "y"}, {"kty": "EC", "crv": "secp256k1"}
+        ]}))
+        .unwrap();
+        assert_eq!(keys, [rsa]);
+        for bad in [
+            json!({"keys": []}),
+            json!({"keys": [{"kty": "oct", "k": "c2VjcmV0"}]}),
+            json!({"keys": [{"kty": "RSA", "n": "x", "e": "y", "d": "z"}]}),
+            json!([]),
+        ] {
+            assert!(read(bad).is_err());
+        }
+    }
+
+    #[test]
+    fn gateways_that_miss_a_phase_are_named_with_the_field() {
+        let mut ir = PolicyIr::with_defaults(fastwaf_core::Digest::sha256(b"x"));
+        for p in [ids::RESPONSE_DLP, ids::ADAPTIVE, ids::WEBSOCKET, ids::GRPC] {
+            ir.extensions.push(fastwaf_ir::ExtensionRef {
+                plugin: p.into(),
+                digest: fastwaf_core::Digest::sha256(p.as_bytes()),
+            });
+        }
+        let plugins: Vec<String> = ir.extensions.iter().map(|e| e.plugin.clone()).collect();
+        let fields =
+            |g| -> Vec<&str> { unsupported(&plugins, g).into_iter().map(|x| x.0).collect() };
+        assert!(fields(GatewayKind::Fastwaf).is_empty());
+        assert_eq!(fields(GatewayKind::Istio), ["protocols.websocket"]);
+        for g in [GatewayKind::Traefik, GatewayKind::ExternalAuth] {
+            assert_eq!(
+                fields(g),
+                [
+                    "responseInspection.dlp",
+                    "ddosProtection",
+                    "protocols.websocket"
+                ]
+            );
+        }
+        let n = needs(&ir);
+        assert!(n.request_body && n.response_headers && n.response_body);
+    }
+}

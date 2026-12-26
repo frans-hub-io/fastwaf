@@ -1,6 +1,6 @@
 {{- $d := .Values.dataplane -}}
 {{- $dpMin := ternary $d.autoscaling.minReplicas $d.replicas $d.autoscaling.enabled | int -}}
-{{- if ge $dpMin 2 }}
+{{- if and .Values.dataplane.enabled (ge $dpMin 2) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

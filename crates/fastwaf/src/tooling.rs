@@ -4,19 +4,21 @@
 //! data plane's lookup, and driving one request through an engine transaction as the data plane
 //! does.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use clap::Args;
 use fastwaf_controller::analyze::AttachKey;
 use fastwaf_controller::config::ControllerConfig;
 use fastwaf_controller::offline::{OfflineInput, OfflineResult, SpecFile, read_documents};
+use fastwaf_controller::ruleset::{self, FastWafRuleSet, RuleSetType};
 use fastwaf_core::{
-    Action, AdapterKind, BindingKey, BindingResolution, BodyChunk, GatewayKind, HeaderList, Phases,
-    PluginRegistry, Reason, RequestHead, RequestId, RouteKind, Step, TxMeta, Verdict,
+    Action, AdapterKind, BindingKey, BindingResolution, BodyChunk, Feature, GatewayKind,
+    HeaderList, Phases, PluginRegistry, Reason, RequestHead, RequestId, RouteKind, Step, TxMeta,
+    Verdict,
 };
 use fastwaf_dataplane::DataPlaneConfig;
 use fastwaf_dataplane::exchange::binding_ref;
@@ -26,6 +28,42 @@ use fastwaf_engine::{CompileLimits, PolicySelection, PolicySource, Transaction};
 use fastwaf_snapshot::EngineSnapshot;
 use serde::Serialize;
 
+/// What the offline subcommands of an edition know besides the Community engine.
+#[derive(Clone, Default)]
+struct Offline {
+    plugins: PluginRegistry,
+    granted: BTreeSet<Feature>,
+}
+
+static OFFLINE: OnceLock<Offline> = OnceLock::new();
+
+/// Takes the plugins and features of `wiring` for the offline subcommands of this process (the
+/// first call wins). Without it they work as the Community edition.
+pub fn use_wiring(wiring: &crate::Wiring) {
+    OFFLINE.get_or_init(|| Offline {
+        plugins: (wiring.registry)(),
+        granted: wiring.offline_features.iter().copied().collect(),
+    });
+}
+
+/// The data-plane plugins of the offline subcommands.
+pub fn plugins() -> PluginRegistry {
+    OFFLINE
+        .get()
+        .map(|o| o.plugins.clone())
+        .unwrap_or_else(crate::community_registry)
+}
+
+/// [`OfflineInput::new`] with the plugins and features of this edition.
+pub fn new_input(documents: Vec<serde_json::Value>) -> OfflineInput {
+    let mut input = OfflineInput::new(documents);
+    input.plugins = plugins();
+    if let Some(o) = OFFLINE.get() {
+        input.granted.clone_from(&o.granted);
+    }
+    input
+}
+
 /// Largest policy input file.
 const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -33,13 +71,14 @@ const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Args)]
 pub struct OfflineArgs {
     /// FastWafPolicy YAML or JSON (multi-document; may also hold the Gateways, GatewayClasses,
-    /// HTTPRoutes, GRPCRoutes, ReferenceGrants and ConfigMaps it uses). A directory reads every
-    /// `.yaml`, `.yml` and `.json` file in it. Repeatable.
+    /// HTTPRoutes, GRPCRoutes, ReferenceGrants, FastWafApiSpecs and FastWafRuleSets it uses, and
+    /// the FastWafInstallation). A directory reads every `.yaml`, `.yml` and `.json` file in
+    /// it. Repeatable.
     #[arg(long = "policy", required = true)]
     pub policies: Vec<PathBuf>,
     /// OpenAPI document standing in for a source of the policy, `[NAME=]FILE`: `NAME` is the
-    /// `openapi.sources[].name`; without it the file name is matched against the ConfigMap key,
-    /// the `file` path or a source name equal to the file stem. A policy that names no source
+    /// `openapi.sources[].name`; without it the file name is matched against the `file` path,
+    /// and the file stem against the `apiSpecRef` name and the source name. A policy that names no source
     /// gets every spec. Repeatable.
     #[arg(long = "spec")]
     pub specs: Vec<String>,
@@ -60,8 +99,8 @@ pub struct OfflineArgs {
     /// Root of `file` sources (default: the directory of the first `--policy`).
     #[arg(long)]
     pub file_root: Option<PathBuf>,
-    /// CVE rule pack file or directory installed with FastWAF (as the chart's
-    /// `fastwaf-cve-packs` ConfigMap); default: none. Repeatable.
+    /// CVE rule pack file or directory installed for every policy: rule files
+    /// (`VirtualPatchPack`) or FastWafRuleSet objects; default: none. Repeatable.
     #[arg(long = "cve-packs")]
     pub cve_packs: Vec<PathBuf>,
 }
@@ -125,27 +164,36 @@ pub fn read_document_files(paths: &[PathBuf]) -> Result<Vec<serde_json::Value>, 
     Ok(docs)
 }
 
-fn pack_docs(paths: &[PathBuf]) -> Result<Option<BTreeMap<String, Vec<u8>>>, String> {
-    if paths.is_empty() {
-        return Ok(None);
-    }
-    let mut out = BTreeMap::new();
+/// The CVE rule packs of `--cve-packs`, as rule sets.
+fn pack_docs(paths: &[PathBuf]) -> Result<Vec<FastWafRuleSet>, String> {
+    let mut out = Vec::new();
     for p in paths {
         for f in input_files(p)? {
-            let key = f
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            out.insert(key, read_limited(&f, 1024 * 1024)?);
+            let shown = f.display();
+            let bytes = read_limited(&f, 1024 * 1024)?;
+            let text = std::str::from_utf8(&bytes).map_err(|e| format!("{shown}: {e}"))?;
+            for doc in read_documents(text).map_err(|e| format!("{shown}: {e}"))? {
+                let object =
+                    if doc.get("kind").and_then(serde_json::Value::as_str) == Some(ruleset::KIND) {
+                        serde_json::from_value(doc).map_err(|e| e.to_string())
+                    } else {
+                        FastWafRuleSet::from_native(&doc, None)
+                    };
+                let object = object.map_err(|e| format!("{shown}: {e}"))?;
+                if object.spec.r#type != RuleSetType::VirtualPatches {
+                    return Err(format!("{shown}: not a CVE rule pack"));
+                }
+                out.push(object);
+            }
         }
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// Builds the offline input from the flags.
 pub fn offline_input(args: &OfflineArgs, probe_routes: bool) -> Result<OfflineInput, String> {
     let documents = read_document_files(&args.policies)?;
-    let mut input = OfflineInput::new(documents);
+    let mut input = new_input(documents);
     if let Some(path) = &args.config {
         let bytes = read_limited(path, fastwaf_controller::config::MAX_CONFIG_BYTES)?;
         input.config = ControllerConfig::from_yaml(&bytes)
@@ -191,7 +239,7 @@ pub fn run_offline(input: OfflineInput) -> Result<OfflineResult, String> {
 
 /// Builds the snapshot of an offline result with the data plane's builder.
 pub fn engine_snapshot(result: &OfflineResult) -> Result<EngineSnapshot, String> {
-    engine_snapshot_with(result, &PluginRegistry::new())
+    engine_snapshot_with(result, &plugins())
 }
 
 /// [`engine_snapshot`] with the given plugins (e.g. a different `local` limiter backend).
@@ -381,10 +429,14 @@ pub struct Decision {
 /// The audit `binding.ref` of a resolution, or `unmapped`.
 pub fn binding_text(resolved: &Resolved) -> String {
     match &resolved.resolution {
-        BindingResolution::Unmapped { .. } => "unmapped".to_owned(),
-        BindingResolution::Bound { .. } => binding_ref(resolved)
-            .reference
-            .unwrap_or_else(|| "bound".to_owned()),
+        BindingResolution::Unmapped { .. } | BindingResolution::Refused { .. } => {
+            "unmapped".to_owned()
+        }
+        BindingResolution::Bound { .. } | BindingResolution::NoPolicy { .. } => {
+            binding_ref(resolved)
+                .reference
+                .unwrap_or_else(|| "bound".to_owned())
+        }
     }
 }
 

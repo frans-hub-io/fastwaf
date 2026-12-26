@@ -91,6 +91,21 @@ Validation rules (CEL, evaluated by the API server):
 | `bodyLimits` | `!has(self.allowedContentTypes) \|\| self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `bodyLimits.decompression` | `!has(self.maxBytes) \|\| (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))` | maxBytes must be a positive integer or quantity |
 
+### ddosProtection
+
+Adaptive layer-7 protection.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `ddosProtection` | object |  |  |  |  |
+| `ddosProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `ddosProtection.latencyPercent` | integer (int64) |  |  | min 101; max 100000 | Response time in percent of the baseline that counts as distress (default 300). |
+| `ddosProtection.learningSeconds` | integer (int64) |  |  | min 10; max 86400 | Seconds of normal traffic before the baseline is used (default 600). |
+| `ddosProtection.minRequestsPerSecond` | integer (int64) |  |  | min 1; max 1000000000 | A route is judged only above this many requests per second (default 50). |
+| `ddosProtection.mode` | string |  |  | one of: `monitor`, `enforce` | Mode of `ddosProtection`. |
+| `ddosProtection.ratePercent` | integer (int64) |  |  | min 101; max 100000 | Rate in percent of the baseline that counts as an attack (default 300: three times). |
+| `ddosProtection.retryAfterSeconds` | integer (int64) |  |  | min 1; max 3600 | `Retry-After` of a shed request in seconds (default 10). |
+
 ### exclusions
 
 Rule exclusions.
@@ -120,6 +135,22 @@ Failure mode.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `failureMode` | string |  |  | one of: `failClosed`, `failOpen` |  |
+
+### ipReputation
+
+Actions for client addresses on reputation lists.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `ipReputation` | object |  |  |  |  |
+| `ipReputation.categories` | map[string]object |  |  | minProperties 1; maxProperties 64 | Action per category; categories without an entry are ignored. |
+| `ipReputation.categories.<key>.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `ipReputation.categories.<key>.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `ipReputation.categories.<key>.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `ipReputation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `ipReputation.ruleSetRefs` | []object |  |  | minItems 1; maxItems 8 | Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule feed installs. Another namespace needs a ReferenceGrant. |
+| `ipReputation.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `ipReputation.ruleSetRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 
 ### limits
 
@@ -178,18 +209,14 @@ Positive model from OpenAPI specs.
 |---|---|---|---|---|---|
 | `openapi` | object |  |  |  |  |
 | `openapi.sources` | []object |  |  | maxItems 16 | Specs (replace the whole list when merged). |
+| `openapi.sources[].apiSpecRef` | object |  |  |  | `FastWafApiSpec` object. Another namespace needs a ReferenceGrant. |
+| `openapi.sources[].apiSpecRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `openapi.sources[].apiSpecRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].basePath` | string |  |  | minLength 1; maxLength 1024; pattern `^/` | Base path override. |
-| `openapi.sources[].configMapRef` | object |  |  |  | ConfigMap key (≤ 1 MiB; gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `openapi.sources[].file` | object |  |  |  | File under the controller's spec root. |
 | `openapi.sources[].file.path` | string | yes |  | minLength 1; maxLength 1024 | Relative path under the spec root, no `..`. The first segment is the policy's namespace (`<namespace>/<file>`) or a directory shared with every namespace by the controller configuration (`sources.fileSourcesSharedDirs`). |
 | `openapi.sources[].git` | object |  |  |  | Git source (Enterprise). |
-| `openapi.sources[].git.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
-| `openapi.sources[].git.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].git.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].git.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].git.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].git.commit` | string |  |  | pattern `^[a-f0-9]{40}$` | Commit to pin (40 hex digits). With `ref`, the ref must point at this commit; without it, the commit is fetched directly. |
 | `openapi.sources[].git.path` | string | yes |  | minLength 1; maxLength 1024 | Path of the document in the repository. |
 | `openapi.sources[].git.ref` | string |  |  | minLength 1; maxLength 255; pattern `^[A-Za-z0-9._/-]+$` | Branch, tag or full ref (`refs/heads/main`); default the remote `HEAD`. |
@@ -200,10 +227,7 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].matchHosts` | boolean |  |  |  | Match `:authority` against the spec's server hosts (default false). |
 | `openapi.sources[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Source name (unique in the list). |
 | `openapi.sources[].oci` | object |  |  |  | OCI source (Enterprise). |
-| `openapi.sources[].oci.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots. |
-| `openapi.sources[].oci.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].oci.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].oci.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].oci.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].oci.digest` | string |  |  | pattern `^sha256:[a-f0-9]{64}$` | Manifest digest to pin (`sha256:...`): the manifest is fetched by this digest and must hash to it (a tag in `reference` is then informational). |
 | `openapi.sources[].oci.file` | string |  |  | minLength 1; maxLength 255 | Layer to read: the one whose `org.opencontainers.image.title` annotation equals this name; default the only layer. |
 | `openapi.sources[].oci.plainHttp` | boolean |  |  |  | Plain HTTP to the registry (only when the controller allows `http`). |
@@ -214,20 +238,14 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].sha256` | string |  |  | pattern `^[a-f0-9]{64}$` | Expected sha256 of the document (hex). |
 | `openapi.sources[].signature` | object |  |  |  | Signature verification of remote sources (Enterprise). |
 | `openapi.sources[].signature.path` | string |  |  | minLength 1; maxLength 1024 | `git` sources: path of the detached signature in the repository (default `<path>.sig`). |
-| `openapi.sources[].signature.publicKeyRef` | object | yes |  |  | Public key (PEM, ECDSA P-256 or Ed25519); cross-namespace only with a ReferenceGrant. |
-| `openapi.sources[].signature.publicKeyRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].signature.publicKeyRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].signature.publicKeyRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].signature.publicKey` | string | yes |  | minLength 1; maxLength 8192 | Public key (PEM, ECDSA P-256 or Ed25519, at most 8 KiB). |
 | `openapi.sources[].signature.url` | string |  |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | `url` sources: URL of the detached signature (default `<url>.sig`). |
 | `openapi.sources[].url` | object |  |  |  | URL source (Enterprise). |
-| `openapi.sources[].url.caConfigMapRef` | object |  |  |  | CA bundle (PEM) trusted instead of the public roots; cross-namespace only with a ReferenceGrant. |
-| `openapi.sources[].url.caConfigMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `openapi.sources[].url.caConfigMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `openapi.sources[].url.caConfigMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `openapi.sources[].url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
 | `openapi.sources[].url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
 | `openapi.sources[].url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `openapi.sources[].url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
-| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class (Enterprise `openapi.violationActions`): `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
+| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class: `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
 | `openapi.violationScores` | object |  |  |  | Score per violation class. |
 | `openapi.violationScores.authMissing` | integer (int64) |  |  | min 0; max 1000 | Authentication missing. |
 | `openapi.violationScores.bodySchema` | integer (int64) |  |  | min 0; max 1000 | Body schema. |
@@ -242,10 +260,17 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `openapi.sources` | `self.all(a, self.exists_one(b, a.name == b.name))` | source names must be unique |
-| `openapi.sources[]` | `[has(self.configMapRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of configMapRef, inline, file, url, git, oci is required |
+| `openapi.sources[]` | `[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of apiSpecRef, inline, file, url, git, oci is required |
 | `openapi.sources[].file.path` | `!self.startsWith('/') && !self.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
 | `openapi.sources[].git` | `!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
+| `openapi.sources[].git` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].git.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
+| `openapi.sources[].oci` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].oci.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `openapi.sources[].refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
+| `openapi.sources[].signature.publicKey` | `self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')` | publicKey must hold a PEM public key |
+| `openapi.sources[].url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `openapi.sources[].url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
 | `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
@@ -264,6 +289,78 @@ installation's public key; only the holder of the private key can read it.
 | `payloadCapture.maxSnippets` | integer (int64) |  |  | min 1; max 4 | Most snippets per event, 1–4 (default 2). |
 | `payloadCapture.neverFields` | []string |  |  | maxItems 32 | Extra field-name patterns never captured (regular expressions, case-insensitive; on top of the built-in list). Lists of all levels are joined. |
 
+### protocols
+
+GraphQL, gRPC, WebSocket and AI traffic.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `protocols` | object |  |  |  |  |
+| `protocols.ai` | object |  |  |  | Model Context Protocol servers and LLM APIs. |
+| `protocols.ai.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.ai.llm` | object |  |  |  | LLM APIs with a JSON body in the common chat, messages or completion form. |
+| `protocols.ai.llm.maxBodyBytes` | int or string |  |  |  | Longest request body (default 4Mi). |
+| `protocols.ai.llm.maxMessages` | integer (int64) |  |  | min 1; max 1000000 | Most messages in one request (default 1000). |
+| `protocols.ai.llm.maxOutputTokens` | integer (int64) |  |  | min 0; max 1000000000 | Most output tokens a request may ask for; 0 is no limit (default). |
+| `protocols.ai.llm.maxPromptChars` | integer (int64) |  |  | min 1; max 100000000 | Most characters of prompt text (default 1000000). |
+| `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
+| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`); `/*` at the end covers everything below. |
+| `protocols.ai.mcp` | object |  |  |  | Model Context Protocol servers. |
+| `protocols.ai.mcp.maxArgumentBytes` | int or string |  |  |  | Longest `arguments` of a tool call (default 256Ki). |
+| `protocols.ai.mcp.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most messages in a batch (default 20). |
+| `protocols.ai.mcp.maxBodyBytes` | int or string |  |  |  | Longest request body (default 1Mi). |
+| `protocols.ai.mcp.methods` | []string |  |  | minItems 1; maxItems 256 | Allowed methods; an entry that ends with `*` is a prefix (default every method). |
+| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below. |
+| `protocols.ai.mcp.tools` | []string |  |  | minItems 1; maxItems 256 | Tools a `tools/call` may name; same form (default every tool). |
+| `protocols.ai.promptInjection` | object |  |  |  | Signals of prompt injection in tool arguments and prompts. |
+| `protocols.ai.promptInjection.action` | string |  |  | one of: `ignore`, `count`, `score` | What a prompt-injection signal does. |
+| `protocols.ai.promptInjection.score` | integer (int64) |  |  | min 1; max 1000 | Score of a finding. |
+| `protocols.graphql` | object |  |  |  | GraphQL endpoints. |
+| `protocols.graphql.defaultListSize` | integer (int64) |  |  | min 1; max 100000 | Items assumed for a list field without a `first`, `last` or `limit` argument (default 10). |
+| `protocols.graphql.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.graphql.fieldCosts` | map[string]integer (int64) |  |  | maxProperties 256 | Cost of single fields as `Type.field`, or `field` without a schema (default 1 each). |
+| `protocols.graphql.introspection` | boolean |  |  |  | Allow `__schema` and `__type` (default false). |
+| `protocols.graphql.maxAliases` | integer (int64) |  |  | min 0; max 100000 | Most aliased fields with fragments expanded (default 30). |
+| `protocols.graphql.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most operations in one batch (default 10). |
+| `protocols.graphql.maxCost` | integer (int64) |  |  | min 1; max 1000000000 | Highest total cost (default 10000). |
+| `protocols.graphql.maxDepth` | integer (int64) |  |  | min 1; max 1000 | Deepest field nesting with fragments expanded (default 15). |
+| `protocols.graphql.maxTokens` | integer (int64) |  |  | min 1; max 1000000 | Most tokens in one document (default 10000). |
+| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below. Bodies with the type `application/graphql` are inspected on every path. |
+| `protocols.graphql.persistedQueries` | boolean |  |  |  | Allow requests that name a stored query by its hash without its text (default false). |
+| `protocols.graphql.schemaRef` | object |  |  |  | `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and list sizes come only from `first`, `last` and `limit` arguments. |
+| `protocols.graphql.schemaRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `protocols.graphql.schemaRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `protocols.graphql.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.grpc` | object |  |  |  | gRPC, gRPC-Web and Connect messages. |
+| `protocols.grpc.descriptorSetRef` | object |  |  |  | `FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy. |
+| `protocols.grpc.descriptorSetRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `protocols.grpc.descriptorSetRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `protocols.grpc.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.grpc.maxDepth` | integer (int64) |  |  | min 1; max 100 | Deepest message nesting (default 32). |
+| `protocols.grpc.maxFields` | integer (int64) |  |  | min 1; max 10000000 | Most fields and elements in one message (default 100000). |
+| `protocols.grpc.maxMessageBytes` | int or string |  |  |  | Longest message, as sent and decompressed (default 4Mi). |
+| `protocols.grpc.maxMessages` | integer (int64) |  |  | min 0; max 1000000000 | Most messages in one request; 0 is no limit (default). |
+| `protocols.grpc.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.grpc.unknownMethod` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.websocket` | object |  |  |  | Messages of WebSocket connections. Only FastWAF's own gateway passes them. |
+| `protocols.websocket.binary` | boolean |  |  |  | Allow binary messages from the client (default true). |
+| `protocols.websocket.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.websocket.maxMessageBytes` | int or string |  |  |  | Longest message, decompressed (default 1Mi). |
+| `protocols.websocket.maxMessagesPerSecond` | integer (int64) |  |  | min 0; max 1000000 | Most messages per second from one client connection; 0 is no limit (default). |
+| `protocols.websocket.requireJson` | boolean |  |  |  | Refuse text messages of the client that are not JSON (default false). |
+| `protocols.websocket.toClient` | boolean |  |  |  | Inspect messages of the backend too (default false). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `protocols.ai.llm` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
+| `protocols.ai.mcp` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
+| `protocols.ai.mcp` | `!has(self.maxArgumentBytes) \|\| (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))` | maxArgumentBytes must be between 1 and 16Mi |
+| `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `protocols.grpc` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
+| `protocols.websocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
+
 ### rateLimits
 
 Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
@@ -272,9 +369,26 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 |---|---|---|---|---|---|
 | `rateLimits` | []object |  |  | maxItems 16 |  |
 | `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
-| `rateLimits[].distributed` | boolean |  |  |  | Distributed counting (Enterprise). |
-| `rateLimits[].identity` | string |  |  | minLength 1; maxLength 256 | JWT claim or API key header for identity keys (Enterprise). |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute` (Community); `jwtClaim`, `apiKey` (Enterprise). |
+| `rateLimits[].distributed` | boolean |  |  |  | Count over all data-plane pods in the shared store of the installation (Enterprise `ratelimit.distributed`). While the store does not answer, each pod counts on its own. |
+| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `jwtClaim` and `apiKey` comes from. |
+| `rateLimits[].identity.apiKey` | object |  |  |  | Key `apiKey`: where the key is. |
+| `rateLimits[].identity.apiKey.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header that carries the key. |
+| `rateLimits[].identity.apiKey.query` | string |  |  | minLength 1; maxLength 128 | Query parameter that carries the key. |
+| `rateLimits[].identity.fallbackKey` | string |  |  | one of: `clientIP`, `route`, `clientIPAndRoute` | Key of requests without an identity. |
+| `rateLimits[].identity.jwt` | object |  |  |  | Key `jwtClaim`: a claim of a verified token. |
+| `rateLimits[].identity.jwt.audiences` | []string |  |  | minItems 1; maxItems 16 | Accepted `aud` values (default any). |
+| `rateLimits[].identity.jwt.claim` | string |  |  | minLength 1; maxLength 256 | Claim that identifies the caller, a string or an integer (default `sub`). |
+| `rateLimits[].identity.jwt.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the token, with or without `Bearer` (default `authorization`). |
+| `rateLimits[].identity.jwt.issuers` | []string |  |  | minItems 1; maxItems 16 | Accepted `iss` values (default any). |
+| `rateLimits[].identity.jwt.jwks` | object | yes |  |  | Public keys that verify the token. |
+| `rateLimits[].identity.jwt.jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
+| `rateLimits[].identity.jwt.jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
+| `rateLimits[].identity.jwt.jwks.url` | object |  |  |  | Address of the key set. The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
+| `rateLimits[].identity.jwt.jwks.url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
+| `rateLimits[].identity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
+| `rateLimits[].identity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `rateLimits[].identity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
+| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`. |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
 | `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
@@ -283,16 +397,62 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `rateLimits[]` | `(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))` | key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim |
+| `rateLimits[]` | `(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))` | key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey |
+| `rateLimits[].identity` | `has(self.jwt) != has(self.apiKey)` | exactly one of jwt, apiKey is required |
+| `rateLimits[].identity.apiKey` | `has(self.header) != has(self.query)` | exactly one of header, query is required |
+| `rateLimits[].identity.jwt.jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
+| `rateLimits[].identity.jwt.jwks` | `!has(self.refreshInterval) \|\| has(self.url)` | refreshInterval is only used with url |
+| `rateLimits[].identity.jwt.jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
+| `rateLimits[].identity.jwt.jwks.url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `rateLimits[].identity.jwt.jwks.url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `rateLimits[].key` | `self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']` | unknown key |
 | `rateLimits[].period` | `duration(self) >= duration('1ms')` | period must be at least 1ms |
 
 ### responseInspection
 
-Response inspection (Enterprise, 0.2).
+Response inspection: validation against the OpenAPI documents, data-loss
+prevention, error details.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `responseInspection` | object |  |  |  |  |
+| `responseInspection.bodyMode` | string |  |  | one of: `buffered`, `streamed` | Delivery of response bodies. |
+| `responseInspection.contentTypes` | []string |  |  | minItems 1; maxItems 32 | Media ranges whose bodies are inspected; replaces the built-in list of text types (text, JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole. |
+| `responseInspection.dlp` | object |  |  |  | Data that must not leave, and error details of the application . |
+| `responseInspection.dlp.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `responseInspection.dlp.leaks` | object |  |  |  | Stack traces and database errors. |
+| `responseInspection.dlp.leaks.action` | string |  |  | one of: `log`, `replace`, `block` | What a response with error details does. |
+| `responseInspection.dlp.leaks.anyStatus` | boolean |  |  |  | Look at every response, not only at those with a status of 400 and above (default false). |
+| `responseInspection.dlp.leaks.databaseErrors` | boolean |  |  |  | Look for database error messages (default true). |
+| `responseInspection.dlp.leaks.stackTraces` | boolean |  |  |  | Look for stack traces (default true). |
+| `responseInspection.dlp.rules` | []object |  |  | maxItems 64 | Data patterns, in order; where several match the same place, the first one acts. |
+| `responseInspection.dlp.rules[].action` | string |  |  | one of: `log`, `mask`, `block` | What a data match does. |
+| `responseInspection.dlp.rules[].detect` | string |  |  | one of: `cardNumber`, `secrets`, `signedTokens` | Built-in data detector. |
+| `responseInspection.dlp.rules[].keepLast` | integer (int64) |  |  | min 0; max 4 | `mask`: characters left readable at the end, 0–4 (default 0). |
+| `responseInspection.dlp.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key); findings carry `dlp.<name>`. |
+| `responseInspection.dlp.rules[].pattern` | object |  |  |  | Your own pattern. |
+| `responseInspection.dlp.rules[].pattern.maxLength` | integer (int64) |  |  | min 1; max 4096 | Longest match in bytes, 1–4096 (default 256). |
+| `responseInspection.dlp.rules[].pattern.regex` | string | yes |  | minLength 1; maxLength 1024 | Regular expression in linear syntax; it must not match the empty string. |
+| `responseInspection.maxBodyBytes` | int or string |  |  |  | `buffered`: the longest body that is held back, as sent and after decompression, 1Ki–16Mi (default 1Mi). |
+| `responseInspection.maxRatio` | integer (int64) |  |  | min 1; max 100000 | Largest ratio of decompressed to compressed size (default 100). |
+| `responseInspection.oversizeAction` | string |  |  | one of: `block`, `allowUninspected` | Oversize action. |
+| `responseInspection.validation` | object |  |  |  | Check responses against the policy's OpenAPI documents. |
+| `responseInspection.validation.body` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.contentType` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `responseInspection.validation.undocumentedStatus` | string |  |  | one of: `log`, `block` | What a failed check does. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `responseInspection` | `has(self.bodyMode)` | bodyMode is required: buffered or streamed |
+| `responseInspection` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
+| `responseInspection` | `!has(self.contentTypes) \|\| self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | contentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
+| `responseInspection.dlp.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | dlp rules must be unique by name |
+| `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |
+| `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| (has(self.action) && self.action == 'mask')` | keepLast is only used with action mask |
 
 ### shadow
 
@@ -318,11 +478,9 @@ Signature (rule set) settings.
 | `signatures.inboundThreshold` | integer (int64) |  |  | min 1; max 1000 | Inbound anomaly threshold 1–1000 (default 5). |
 | `signatures.inspectVendorCookies` | boolean |  |  |  | Inspect the values of well-known third-party vendor cookies such as Akamai `_abck` or Mixpanel `mp_*_mixpanel` (default false: their values are not scanned by signatures unless the operation declares the cookie). |
 | `signatures.ruleSet` | string |  |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Embedded rule set (default `crs-v4`). |
-| `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | User rule sets. |
-| `signatures.ruleSetRefs[].configMapRef` | object | yes |  |  | ConfigMap holding a native rule file (`rules.fastwaf.franshub.io/v1`). |
-| `signatures.ruleSetRefs[].configMapRef.key` | string | yes |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData` (gzip allowed in `binaryData`). |
-| `signatures.ruleSetRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `signatures.ruleSetRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
+| `signatures.ruleSetRefs` | []object |  |  | maxItems 8 | Custom signatures: `FastWafRuleSet` objects of type `signatures`. Another namespace needs a ReferenceGrant. |
+| `signatures.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `signatures.ruleSetRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 | `signatures.typeAware` | boolean |  |  |  | Type-aware scanning (default true). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -403,24 +561,21 @@ Turns off whole packs or single pack rules (the only way to skip a pack rule).
 
 ### virtualPatchRefs
 
-CVE rule packs (`kind: VirtualPatchPack`) loaded from ConfigMaps into the virtual-patch
-stage: a single hit blocks, before routing, and no signature tuning mutes them (≤ 16,
-unique by `pack`).
+CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
+virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
+them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `virtualPatchRefs` | []object |  |  | maxItems 16 |  |
-| `virtualPatchRefs[].configMapRef` | object | yes |  |  | ConfigMap holding the pack; cross-namespace only with a ReferenceGrant. |
-| `virtualPatchRefs[].configMapRef.key` | string |  |  | minLength 1; maxLength 253; pattern `^[-._a-zA-Z0-9]+$` | Key in `data` or `binaryData`; default `<pack>.yaml`. |
-| `virtualPatchRefs[].configMapRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | ConfigMap name. |
-| `virtualPatchRefs[].configMapRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
-| `virtualPatchRefs[].pack` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Pack id; must equal the pack document's `metadata.name` (merge key). |
+| `virtualPatchRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
+| `virtualPatchRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.pack == b.pack))` | virtualPatchRefs must be unique by pack |
+| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.name == b.name))` | virtualPatchRefs must be unique by name |
 
 ### virtualPatches
 

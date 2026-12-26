@@ -1,0 +1,57 @@
+{{- if and .Values.gateway.enabled .Values.metrics.prometheusRule.enabled }}
+{{- $ns := .Release.Namespace }}
+{{- $a := .Values.gateway.alerts }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: fastwaf-gateway
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+    {{- with .Values.metrics.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: fastwaf-gateway
+      rules:
+        - alert: FastWafGatewaySnapshotStale
+          expr: max by (namespace, pod) (fastwaf_gw_snapshot_age_seconds{namespace="{{ $ns }}"}) > {{ $a.snapshotStaleSeconds }}
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway proxy has no controller confirmation of its snapshot
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} has served its last-good snapshot for {{ "{{ $value | humanizeDuration }}" }} without a controller confirming it. Open sessions are not affected; new or changed Gateways, routes, policies, certificates and overrides wait until a gateway controller is back.
+        - alert: FastWafGatewayCertificateExpiring
+          expr: min by (namespace, pod, listener) (fastwaf_gw_cert_not_after_seconds{namespace="{{ $ns }}"}) - time() < {{ mul $a.certExpiringDays 86400 }}
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway listener certificate expires soon
+            description: The certificate of listener {{ "{{ $labels.listener }}" }} on pod {{ "{{ $labels.pod }}" }} expires in {{ "{{ $value | humanizeDuration }}" }}. Expired certificates keep being served; renew the Secret.
+        - alert: FastWafGatewayListenerOverride
+          expr: max by (gateway, listener, mode) (fastwaf_gw_override_active{namespace="{{ $ns }}", gateway!=""}) > 0
+          for: {{ $a.overrideActiveFor }}
+          labels:
+            severity: info
+          annotations:
+            summary: A FastWAF gateway listener runs under an override
+            description: Listener {{ "{{ $labels.listener }}" }} of Gateway {{ "{{ $labels.gateway }}" }} has been in {{ "{{ $labels.mode }}" }} mode for at least {{ $a.overrideActiveFor }}. List the overrides with kubectl get fastwaflisteneroverrides -A and delete the one that is no longer needed.
+        - alert: FastWafGatewayMemoryPressure
+          expr: max by (namespace, pod) (fastwaf_gw_memory_guard_state{namespace="{{ $ns }}"}) >= 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: FastWAF gateway proxy is close to its memory limit
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} has used at least 75 % of its memory limit for 5 minutes. New connections take the place of idle ones or are refused, and from 87 % the proxy closes connections. Look for clients or backends that do not read, or raise gateway.proxy.resources.limits.memory.
+        - alert: FastWafGatewayMemoryGuardOff
+          expr: min by (namespace, pod) (fastwaf_gw_memory_guard_state{namespace="{{ $ns }}"}) == -1
+          for: 15m
+          labels:
+            severity: info
+          annotations:
+            summary: FastWAF gateway proxy runs without its memory guard
+            description: Gateway proxy pod {{ "{{ $labels.pod }}" }} cannot read its cgroup v2 memory use, or has no memory limit, so it does not act before the limit is reached. Set gateway.proxy.resources.limits.memory and run the pods on nodes with cgroup v2.
+{{- end }}

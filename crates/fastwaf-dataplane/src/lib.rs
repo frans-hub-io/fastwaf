@@ -7,6 +7,7 @@
 //! - [`ext_authz`]: `envoy.service.auth.v3.Authorization` on 9002 (request-only);
 //! - [`forward_auth`]: `ANY /v1/check/{namespace}/{name}[/{*original}]` on 8081 (Traefik
 //!   ForwardAuth, Gateway API `ExternalAuth`);
+//! - [`embedded`]: the same lifecycle in the process of FastWAF's own HTTP proxy;
 //! - [`admin`]: `/metrics`, `/healthz`, `/readyz` on 9090.
 //!
 //! Requests map to policies only through gateway-provided data ([`mapping`]) and the snapshot's
@@ -23,6 +24,7 @@ pub mod audit;
 pub mod client_ip;
 pub mod config;
 pub mod detail;
+pub mod embedded;
 pub mod exchange;
 pub mod ext_authz;
 pub mod ext_proc;
@@ -34,6 +36,7 @@ pub mod metrics;
 pub mod payload;
 pub mod peer;
 pub mod rate_metrics;
+pub mod runtime;
 pub mod saturation;
 pub mod sink;
 pub mod source;
@@ -88,6 +91,28 @@ fn edition(registry: &PluginRegistry) -> &'static str {
     }
 }
 
+/// Checks that every configured plugin exists, and tells the edition.
+fn check_plugins(
+    registry: &PluginRegistry,
+    extras: &[Arc<dyn PeerService>],
+    cfg: &DataPlaneConfig,
+) -> anyhow::Result<&'static str> {
+    let known: Vec<String> = registry
+        .plugin_ids()
+        .into_iter()
+        .map(|p| p.id)
+        .chain(extras.iter().map(|e| e.id().to_owned()))
+        .collect();
+    if let Some(unknown) = cfg.plugins.keys().find(|k| !known.contains(k)) {
+        anyhow::bail!("plugins.{unknown}: no registered plugin has this id");
+    }
+    Ok(if extras.iter().any(|e| e.feature().is_some()) {
+        "enterprise"
+    } else {
+        edition(registry)
+    })
+}
+
 impl DataPlane {
     /// Validates the configuration and binds the gRPC, HTTP and admin listeners and the
     /// snapshot source of `snapshot.source`: the sink (with the pod identity from `POD_NAME` and
@@ -118,20 +143,7 @@ impl DataPlane {
         cfg.validate()?;
         fastwaf_engine::ratelimit::set_max_keys_per_limit(cfg.rate_limits.max_keys_per_limit);
         fastwaf_engine::ratelimit::set_process_max_keys(cfg.rate_limits.max_keys);
-        let known: Vec<String> = registry
-            .plugin_ids()
-            .into_iter()
-            .map(|p| p.id)
-            .chain(extras.iter().map(|e| e.id().to_owned()))
-            .collect();
-        if let Some(unknown) = cfg.plugins.keys().find(|k| !known.contains(k)) {
-            anyhow::bail!("plugins.{unknown}: no registered plugin has this id");
-        }
-        let edition = if extras.iter().any(|e| e.feature().is_some()) {
-            "enterprise"
-        } else {
-            edition(&registry)
-        };
+        let edition = check_plugins(&registry, &extras, &cfg)?;
         let mut metrics = Metrics::new(edition);
         fastwaf_observe::register_metrics(metrics.registry_mut());
         for e in &extras {
@@ -168,35 +180,17 @@ impl DataPlane {
         let admin = TcpListener::bind(cfg.listen.admin).await?;
         let mut sources: Vec<Box<dyn SnapshotSource>> = Vec::new();
         let mut snapshot_addr = None;
-        let peer_extras = |pod: &PodIdentity| -> Vec<fastwaf_snapshot::PeerExtra> {
-            extras
-                .iter()
-                .map(|svc| {
-                    let ctx = PeerContext {
-                        pod: pod.clone(),
-                        process_start,
-                        version: env!("CARGO_PKG_VERSION"),
-                        edition,
-                        plugins: registry.plugin_ids(),
-                        snapshot: SnapshotView::new(Arc::clone(&store)),
-                        config: cfg.plugins.get(svc.id()).cloned(),
-                        audit_dropped: metrics
-                            .audit_dropped
-                            .get_or_create(&crate::metrics::ExporterLabels {
-                                exporter: svc.id().replace('-', "_"),
-                            })
-                            .clone(),
-                        drain_seconds: cfg.shutdown.drain_seconds,
-                    };
-                    let routes_svc = Arc::clone(svc);
-                    let trust_svc = Arc::clone(svc);
-                    fastwaf_snapshot::PeerExtra {
-                        methods: svc.methods().to_vec(),
-                        add_routes: Arc::new(move |b| routes_svc.routes(&ctx, b)),
-                        on_trust_change: Some(Arc::new(move |id| trust_svc.trust_changed(id))),
-                    }
-                })
-                .collect()
+        let peer_extras = |pod: &PodIdentity| {
+            peer::listener_extras(
+                &extras,
+                pod,
+                process_start,
+                edition,
+                &registry,
+                &store,
+                &metrics,
+                &cfg,
+            )
         };
         match (cfg.snapshot.source(), &cfg.snapshot.dir) {
             (SourceKind::Dir, Some(dir)) => {
@@ -261,6 +255,8 @@ impl DataPlane {
             readiness: Readiness::default(),
             payload,
         });
+        let applier =
+            applier.with_runtime(Arc::new(runtime::RuntimeApplier::new(Arc::clone(&shared))));
         shared
             .metrics
             .eval_slots
@@ -435,7 +431,9 @@ impl DataPlane {
         sources_stop.cancel();
         tls_stop.cancel();
         admin_stop.cancel();
-        let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
+        if !admin_task.is_finished() {
+            let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
+        }
         admin_task.abort();
         tracing::info!("data plane stopped");
         match early {
@@ -536,7 +534,7 @@ mod lifecycle_tests {
         let text = String::from_utf8_lossy(&body);
         assert!(
             text.contains(
-                "fastwaf_build_info{version=\"0.1.4\",edition=\"community\",role=\"dataplane\"} 1"
+                "fastwaf_build_info{version=\"0.2.0\",edition=\"community\",role=\"dataplane\"} 1"
             ),
             "{text}"
         );
@@ -595,5 +593,49 @@ mod lifecycle_tests {
                 .is_err(),
             "unreadable snapshot TLS files fail start-up"
         );
+    }
+
+    #[tokio::test]
+    async fn snapshot_settings_apply_without_a_restart() {
+        let mut cfg = local();
+        cfg.evaluation.queue_timeout_millis = 70;
+        let dp = DataPlane::bind_as(
+            PluginRegistry::new(),
+            cfg,
+            Some(PodIdentity::new("dp-0", "uid-0")),
+        )
+        .await
+        .expect("bind");
+        let apply = |sequence: u64, runtime: Option<fastwaf_ir::RuntimeSettingsIr>| {
+            let (mut snap, _) = snapshot_with(UnmappedAction::Baseline, FailureMode::FailClosed);
+            snap.manifest.sequence = sequence;
+            Arc::make_mut(&mut snap.settings).runtime = runtime;
+            dp.applier().apply(|_| Ok(snap)).expect("apply");
+        };
+        let shared = &dp.shared;
+        apply(
+            1,
+            Some(fastwaf_ir::RuntimeSettingsIr {
+                queue_timeout_millis: Some(900),
+                wall_ceiling_millis: Some(800),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(shared.limiter.queue_timeout(), Duration::from_millis(900));
+        assert_eq!(shared.limiter.wall_ceiling(), Duration::from_millis(800));
+        apply(
+            2,
+            Some(fastwaf_ir::RuntimeSettingsIr {
+                queue_timeout_millis: Some(0),
+                ..Default::default()
+            }),
+        );
+        assert_eq!(
+            shared.limiter.queue_timeout(),
+            Duration::from_millis(900),
+            "refused settings leave those in force"
+        );
+        apply(3, None);
+        assert_eq!(shared.limiter.queue_timeout(), Duration::from_millis(70));
     }
 }

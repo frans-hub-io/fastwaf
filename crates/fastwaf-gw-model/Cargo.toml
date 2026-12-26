@@ -1,0 +1,29 @@
+[package]
+name = "fastwaf-gw-model"
+description = "FastWAF Gateway: snapshot IR, snapshot builder, compiled gateway snapshot and the protocol-neutral policy core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastwaf-core.workspace = true
+fastwaf-engine.workspace = true
+fastwaf-ir.workspace = true
+fastwaf-snapshot.workspace = true
+arc-swap.workspace = true
+base64.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+ipnet = { workspace = true, features = ["serde"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize = "1.9.2"
+
+[dev-dependencies]
+
+[lints]
+workspace = true

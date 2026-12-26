@@ -3,9 +3,9 @@
 //! Compiles limits, normalization and body settings, static rules ([`StaticMatcher`]), virtual
 //! patches ([`CompiledRules`]), the signature rule set shared by `RULESET` digest with the
 //! policy's filtered view ([`CompiledRuleSet`]), the positive model ([`CompiledApi`]),
-//! exclusions ([`ExclusionIndex`]), body-level detector plugins from `extensions` and the rate
-//! limiters of `rateLimits` ([`crate::ratelimit`]). Response processors stay empty (Enterprise
-//! 0.2).
+//! exclusions ([`ExclusionIndex`]), the plugins of `extensions` (detectors, response
+//! processors, request guards, limit keys and message inspectors) and the rate limiters of
+//! `rateLimits` ([`crate::ratelimit`]).
 //!
 //! Detectors for `match: {detect: <id>}` rules are the registry's detectors plus the built-in
 //! `sqli` and `xss` ([`fastwaf_rules::builtin_detectors`]) for ids the registry does not
@@ -20,10 +20,11 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
-    CompiledDetector, CompiledLimiter, CompiledResponseProcessor, Detector, Diagnostic, Digest,
-    LimiterBackend, MediaRange, PluginRegistry, Severity,
+    CompileError, CompiledDetector, CompiledGuard, CompiledLimitKeyer, CompiledLimiter,
+    CompiledMessageInspector, CompiledResponseProcessor, Detector, Diagnostic, Digest,
+    LimiterBackend, MediaRange, PluginContext, PluginObject, PluginRegistry, Severity,
 };
-use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, RuleSet};
+use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, ResponseIr, RuleSet};
 use fastwaf_rules::{
     CompiledRuleSet as RulesSet, CompiledScope, RuleFilter, RuleSelection, builtin_detectors,
 };
@@ -97,8 +98,8 @@ impl CompileLimits {
     }
 }
 
-type ApiEntry = (Arc<CompiledApi>, Vec<Diagnostic>);
-type RuleSetEntry = (Arc<RulesSet>, Vec<Diagnostic>);
+type ApiEntry = (Arc<CompiledApi>, Arc<[Diagnostic]>);
+type RuleSetEntry = (Arc<RulesSet>, Arc<[Diagnostic]>);
 
 /// The snapshot objects a policy refers to, by digest. The `CompiledApi` cache shares one
 /// compiled positive model between policies that reference the same `ApiModel`.
@@ -174,6 +175,54 @@ impl ObjectStore {
         self.extensions.get(digest)
     }
 
+    /// Takes over the compiled rule set and positive model of a policy that is already in use, so
+    /// that a policy compiled later shares them instead of compiling its own copy. A policy
+    /// compiled with other limits is left out, and so are objects that `wanted` refuses.
+    pub fn reuse(
+        &mut self,
+        policy: &CompiledPolicy,
+        limits: &CompileLimits,
+        wanted: impl Fn(&Digest) -> bool,
+    ) {
+        let same = CompileLimits {
+            rate_limit_max_keys: limits.rate_limit_max_keys,
+            ..policy.limits.clone()
+        };
+        if same != *limits {
+            return;
+        }
+        let (rules, api) = &policy.shared_warnings;
+        if let (Some(set), Ok(cache)) = (
+            policy.signatures.rule_set(),
+            self.compiled_rule_sets.get_mut(),
+        ) && wanted(&policy.ir.signatures.rule_set)
+        {
+            cache
+                .entry(policy.ir.signatures.rule_set)
+                .or_insert_with(|| (Arc::clone(set), Arc::clone(rules)));
+        }
+        if let (Some(digest), Some(model), Ok(cache)) =
+            (policy.ir.api, &policy.api, self.compiled_apis.get_mut())
+            && wanted(&digest)
+        {
+            cache
+                .entry(digest)
+                .or_insert_with(|| (Arc::clone(model), Arc::clone(api)));
+        }
+    }
+
+    /// Whether the compiled form of this `RULESET` or `API_MODEL` is at hand, so the object itself
+    /// is not needed.
+    pub fn is_compiled(&self, digest: &Digest) -> bool {
+        self.compiled_rule_sets
+            .lock()
+            .is_ok_and(|c| c.contains_key(digest))
+            || self
+                .compiled_apis
+                .lock()
+                .is_ok_and(|c| c.contains_key(digest))
+    }
+
     /// The compiled `RULESET`, compiled once per digest and shared by every policy that uses
     /// it. The cache assumes one detector registry per process.
     fn compiled_rule_set(
@@ -218,7 +267,7 @@ impl ObjectStore {
         let mut diags = model.validate();
         if !diags.iter().any(Diagnostic::is_error) {
             let api = CompiledApi::compile(model, limits.pattern_limits(), &mut diags);
-            let entry = (Arc::new(api), diags);
+            let entry: ApiEntry = (Arc::new(api), diags.into());
             if let Ok(mut cache) = self.compiled_apis.lock() {
                 cache.insert(*digest, entry.clone());
             }
@@ -230,7 +279,7 @@ impl ObjectStore {
                 limits.pattern_limits(),
                 &mut Vec::new(),
             )),
-            diags,
+            diags.into(),
         ))
     }
 }
@@ -362,9 +411,9 @@ impl CompiledRules {
 pub struct PhaseNeeds {
     /// Request body (always true: limits, well-formedness and free text need it).
     pub request_body: bool,
-    /// Response headers (Enterprise, 0.2).
+    /// Response headers: a response processor, or a guard that learns from responses.
     pub response_headers: bool,
-    /// Response body (Enterprise, 0.2).
+    /// Response body.
     pub response_body: bool,
 }
 
@@ -399,14 +448,27 @@ pub struct CompiledPolicy {
     /// Per operation of `api` (same index): the `ir.rate_limits` index its
     /// `x-fastwaf-rate-limit` names.
     pub op_limits: Vec<Option<usize>>,
-    /// Response processors (Enterprise 0.2).
+    /// Request guards, checked before the rate limits.
+    pub guards: Vec<Box<dyn CompiledGuard>>,
+    /// Identity keys for rate limits.
+    pub limit_keyers: Vec<Box<dyn CompiledLimitKeyer>>,
+    /// Message inspectors.
+    pub message_inspectors: Vec<Box<dyn CompiledMessageInspector>>,
+    /// Response processors.
     pub response: Vec<Box<dyn CompiledResponseProcessor>>,
+    /// Whether the head must be kept past the request headers: a plugin sees it later.
+    pub keep_head: bool,
+    /// Delivery and limits of response bodies, and the media ranges that are inspected.
+    pub response_body: Option<(ResponseIr, Vec<MediaRange>)>,
     /// Phase needs.
     pub needs: PhaseNeeds,
     /// Compile limits in force (validator budgets used at request time).
     pub limits: CompileLimits,
     /// Warnings from compiling (route conflicts, dropped patterns).
     pub warnings: Vec<Diagnostic>,
+    /// The part of `warnings` that belongs to the shared rule set and to the shared positive
+    /// model, for a policy that takes them over ([`ObjectStore::reuse`]).
+    shared_warnings: (Arc<[Diagnostic]>, Arc<[Diagnostic]>),
 }
 
 impl fmt::Debug for CompiledPolicy {
@@ -532,65 +594,108 @@ fn compile_patches(
     }
 }
 
+/// The compiled plugins of `extensions`.
+#[derive(Default)]
+struct Extensions {
+    detectors: Vec<Box<dyn CompiledDetector>>,
+    response: Vec<Box<dyn CompiledResponseProcessor>>,
+    guards: Vec<Box<dyn CompiledGuard>>,
+    limit_keyers: Vec<Box<dyn CompiledLimitKeyer>>,
+    message_inspectors: Vec<Box<dyn CompiledMessageInspector>>,
+}
+
 fn compile_extensions(
     ir: &PolicyIr,
     objects: &ObjectStore,
     registry: &PluginRegistry,
     diags: &mut Vec<Diagnostic>,
-) -> Vec<Box<dyn CompiledDetector>> {
-    let mut out = Vec::new();
+) -> Extensions {
+    let mut out = Extensions::default();
+    if ir.extensions.is_empty() {
+        return out;
+    }
+    let known: Vec<String> = registry.plugin_ids().into_iter().map(|p| p.id).collect();
+    let mut present: Vec<PluginObject<'_>> = Vec::with_capacity(ir.extensions.len());
     for (i, ext) in ir.extensions.iter().enumerate() {
         let ptr = format!("/extensions/{i}");
-        let Some(det) = registry.detector(&ext.plugin) else {
-            let known = registry
-                .response_processors
-                .iter()
-                .any(|p| p.id() == ext.plugin)
-                || registry
-                    .limiter_backends
-                    .iter()
-                    .any(|p| p.id() == ext.plugin)
-                || registry.exporters.iter().any(|p| p.id() == ext.plugin);
-            if !known {
-                diags.push(
-                    Diagnostic::error(
-                        codes::DATAPLANE_MISSING_PLUGIN,
-                        format!("plugin {} is not registered in this data plane", ext.plugin),
-                    )
-                    .with_source("policy")
-                    .with_pointer(ptr),
-                );
-            }
-            continue;
-        };
-        let Some(obj) = objects.extension(&ext.digest) else {
+        if !known.contains(&ext.plugin) {
             diags.push(
+                Diagnostic::error(
+                    codes::DATAPLANE_MISSING_PLUGIN,
+                    format!("plugin {} is not registered in this data plane", ext.plugin),
+                )
+                .with_source("policy")
+                .with_pointer(ptr),
+            );
+            continue;
+        }
+        match objects.extension(&ext.digest) {
+            Some(obj) => present.push(PluginObject {
+                plugin: &ext.plugin,
+                digest: &ext.digest,
+                config: &obj.config,
+            }),
+            None if !is_exporter(registry, &ext.plugin) => diags.push(
                 Diagnostic::error(
                     codes::POLICY_MISSING_OBJECT,
                     format!("EXTENSION {} is not in the snapshot", ext.digest),
                 )
                 .with_source("policy")
                 .with_pointer(ptr),
-            );
-            continue;
-        };
-        match det.compile(&obj.config) {
-            Ok(c) => out.push(c),
+            ),
+            None => {}
+        }
+    }
+    fn keep<T: ?Sized>(
+        r: Result<Box<T>, CompileError>,
+        plugin: &str,
+        into: &mut Vec<Box<T>>,
+        diags: &mut Vec<Diagnostic>,
+    ) {
+        match r {
+            Ok(c) => into.push(c),
             Err(e) => diags.extend(e.diagnostics.into_iter().map(|d| {
                 let d = d.with_source("policy");
                 if d.pointer.is_some() {
                     d
                 } else {
-                    d.with_pointer(ptr.clone())
+                    d.with_pointer(format!("/extensions/{plugin}"))
                 }
             })),
+        }
+    }
+    for object in &present {
+        let id = object.plugin;
+        let cx = PluginContext {
+            object: *object,
+            objects: &present,
+        };
+        if let Some(d) = registry.detector(id) {
+            keep(d.compile(object.config), id, &mut out.detectors, diags);
+        }
+        for p in registry.response_processors.iter().filter(|p| p.id() == id) {
+            keep(p.compile(&cx), id, &mut out.response, diags);
+        }
+        for p in registry.guards.iter().filter(|p| p.id() == id) {
+            keep(p.compile(&cx), id, &mut out.guards, diags);
+        }
+        for p in registry.limit_keyers.iter().filter(|p| p.id() == id) {
+            keep(p.compile(&cx), id, &mut out.limit_keyers, diags);
+        }
+        for p in registry.message_inspectors.iter().filter(|p| p.id() == id) {
+            keep(p.compile(&cx), id, &mut out.message_inspectors, diags);
         }
     }
     out
 }
 
-/// Compiles `rateLimits` with the registry's `local` backend, or the built-in
-/// [`LocalLimiterBackend`] when the registry has none.
+fn is_exporter(registry: &PluginRegistry, id: &str) -> bool {
+    registry.exporters.iter().any(|p| p.id() == id)
+        || registry.limiter_backends.iter().any(|p| p.id() == id)
+}
+
+/// Compiles `rateLimits` with the backend `rateLimitOptions` names, else with the registry's
+/// `local` backend, or the built-in [`LocalLimiterBackend`] when the registry has none.
 fn compile_limiters(
     ir: &PolicyIr,
     registry: &PluginRegistry,
@@ -606,9 +711,33 @@ fn compile_limiters(
         .limiter_backend(LocalLimiterBackend::ID)
         .cloned()
         .unwrap_or(builtin);
+    let scope = ir
+        .origins
+        .first()
+        .map_or_else(|| "-".to_owned(), |o| o.key.to_string());
     let mut out = Vec::with_capacity(ir.rate_limits.len());
     for (i, rule) in ir.rate_limits.iter().enumerate() {
-        match backend.compile(rule) {
+        let chosen = match ir.rate_limit_options.get(&rule.name) {
+            None => &backend,
+            Some(o) => match registry.limiter_backend(&o.backend) {
+                Some(b) => b,
+                None => {
+                    diags.push(
+                        Diagnostic::error(
+                            codes::DATAPLANE_MISSING_PLUGIN,
+                            format!(
+                                "rate limiter {} is not registered in this data plane",
+                                o.backend
+                            ),
+                        )
+                        .with_source("policy")
+                        .with_pointer(format!("/rateLimitOptions/{}", rule.name)),
+                    );
+                    continue;
+                }
+            },
+        };
+        match chosen.compile_scoped(&scope, rule) {
             Ok(l) => out.push(l),
             Err(e) => diags.extend(e.diagnostics.into_iter().map(|d| {
                 d.with_source("policy")
@@ -680,11 +809,13 @@ pub fn compile_policy(
             return Err(diags);
         }
     };
+    let mut shared_warnings: (Arc<[Diagnostic]>, Arc<[Diagnostic]>) = Default::default();
     let api = match &ir.api {
         None => None,
         Some(d) => match objects.compiled_api(d, limits) {
-            Some((api, mut api_diags)) => {
-                diags.append(&mut api_diags);
+            Some((api, api_diags)) => {
+                diags.extend_from_slice(&api_diags);
+                shared_warnings.1 = api_diags;
                 Some(api)
             }
             None => {
@@ -717,8 +848,9 @@ pub fn compile_policy(
             diags.append(&mut errs);
             CompiledRuleSet::default()
         }
-        Some(Ok((set, mut rule_diags))) => {
-            diags.append(&mut rule_diags);
+        Some(Ok((set, rule_diags))) => {
+            diags.extend_from_slice(&rule_diags);
+            shared_warnings.0 = rule_diags;
             let view = CompiledRuleSet::new(set, &RuleFilter::from_signature_ir(&ir.signatures));
             for id in view
                 .selection()
@@ -750,7 +882,38 @@ pub fn compile_policy(
         signatures.rule_set().is_some_and(|s| s.rule(id).is_some()) || patches.patch(id).is_some()
     };
     let exclusions = ExclusionIndex::compile(&ir.exclusions, &known, &mut diags);
-    let body_detectors = compile_extensions(ir, objects, registry, &mut diags);
+    let plugins = compile_extensions(ir, objects, registry, &mut diags);
+    let reads_response = plugins.response.iter().any(|p| p.needs().body);
+    if reads_response && ir.response.is_none() {
+        diags.push(
+            Diagnostic::error(
+                codes::POLICY_INVALID,
+                "a response processor reads bodies, but the policy does not say whether response bodies are buffered or streamed",
+            )
+            .with_source("policy")
+            .with_pointer("/response"),
+        );
+    }
+    let response_body = ir.response.as_ref().map(|r| {
+        (
+            r.clone(),
+            compile_media_ranges(
+                &r.content_types,
+                &DEFAULT_RESPONSE_CONTENT_TYPES,
+                "/response/contentTypes",
+                &mut diags,
+            ),
+        )
+    });
+    let keep_head = !plugins.response.is_empty()
+        || !plugins.message_inspectors.is_empty()
+        || plugins.detectors.iter().any(|d| d.decodes_bodies());
+    let needs = PhaseNeeds {
+        request_body: true,
+        response_headers: !plugins.response.is_empty()
+            || plugins.guards.iter().any(|g| g.wants_outcome()),
+        response_body: reads_response,
+    };
     let limiters = compile_limiters(ir, registry, limits, &mut diags);
     let (op_scoped, op_limits) = operation_limits(ir, api.as_deref(), &mut diags);
     if diags.iter().any(|d| d.severity == Severity::Error) {
@@ -765,20 +928,35 @@ pub fn compile_policy(
         api,
         signatures: Arc::new(signatures),
         exclusions,
-        detectors: body_detectors,
+        detectors: plugins.detectors,
         limiters,
         op_scoped,
         op_limits,
-        response: Vec::new(),
-        needs: PhaseNeeds {
-            request_body: true,
-            response_headers: false,
-            response_body: false,
-        },
+        keep_head,
+        guards: plugins.guards,
+        limit_keyers: plugins.limit_keyers,
+        message_inspectors: plugins.message_inspectors,
+        response: plugins.response,
+        response_body,
+        needs,
         limits: limits.clone(),
         warnings: diags,
+        shared_warnings,
     })
 }
+
+/// Response bodies inspected when `response.contentTypes` is empty.
+const DEFAULT_RESPONSE_CONTENT_TYPES: [&str; 9] = [
+    "text/*",
+    "application/json",
+    "application/*+json",
+    "application/xml",
+    "application/*+xml",
+    "application/javascript",
+    "application/x-ndjson",
+    "application/x-www-form-urlencoded",
+    "application/graphql-response+json",
+];
 
 /// Parses `body.allowedContentTypes` (the built-in list when empty). A value that is not a media
 /// range is an error diagnostic.
@@ -786,8 +964,22 @@ fn compile_allowed_content_types(
     values: &[String],
     diags: &mut Vec<Diagnostic>,
 ) -> Vec<MediaRange> {
+    compile_media_ranges(
+        values,
+        &crate::normalize::DEFAULT_ALLOWED_CONTENT_TYPES,
+        "/body/allowedContentTypes",
+        diags,
+    )
+}
+
+fn compile_media_ranges(
+    values: &[String],
+    default: &[&str],
+    pointer: &str,
+    diags: &mut Vec<Diagnostic>,
+) -> Vec<MediaRange> {
     if values.is_empty() {
-        return crate::normalize::DEFAULT_ALLOWED_CONTENT_TYPES
+        return default
             .iter()
             .filter_map(|v| MediaRange::parse(v).ok())
             .collect();
@@ -799,7 +991,7 @@ fn compile_allowed_content_types(
             Err(_) => diags.push(
                 Diagnostic::error(codes::POLICY_INVALID, format!("{v:?} is not a media range"))
                     .with_source("policy")
-                    .with_pointer(format!("/body/allowedContentTypes/{i}")),
+                    .with_pointer(format!("{pointer}/{i}")),
             ),
         }
     }

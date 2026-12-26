@@ -1,0 +1,243 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: broker
+  namespace: fwgw-smoke
+spec:
+  selector:
+    app: broker
+  ports:
+    - name: mqtt
+      port: 1883
+      targetPort: 1883
+      appProtocol: mqtt
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coap
+  namespace: fwgw-smoke
+spec:
+  selector:
+    app: coap
+  ports:
+    - name: coap
+      port: 5683
+      targetPort: 5683
+      protocol: UDP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: smoke
+  namespace: fwgw-smoke
+spec:
+  gatewayClassName: fastwaf
+  listeners:
+    - name: mqtt
+      port: 1883
+      protocol: TCP
+    - name: mqtt-tls
+      port: 8883
+      protocol: TLS
+      hostname: mqtt.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: broker-cert
+    - name: bad-cert
+      port: 8884
+      protocol: TLS
+      hostname: other.example.com
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - name: missing-cert
+    - name: passthrough
+      port: 9443
+      protocol: TLS
+      hostname: pass.example.com
+      tls:
+        mode: Passthrough
+    - name: coap
+      port: 5683
+      protocol: UDP
+    - name: http
+      port: 80
+      protocol: HTTP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: mqtt
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: mqtt
+  rules:
+    - backendRefs:
+        - name: broker
+          port: 1883
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TCPRoute
+metadata:
+  name: missing-backend
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: mqtt
+  rules:
+    - backendRefs:
+        - name: nope
+          port: 1
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: mqtt-tls
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: mqtt-tls
+  hostnames:
+    - mqtt.example.com
+  rules:
+    - backendRefs:
+        - name: broker
+          port: 1883
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: TLSRoute
+metadata:
+  name: wrong-host
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: mqtt-tls
+  hostnames:
+    - x.example.org
+  rules:
+    - backendRefs:
+        - name: broker
+          port: 1883
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: UDPRoute
+metadata:
+  name: coap
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: coap
+  rules:
+    - backendRefs:
+        - name: coap
+          port: 5683
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: fwgw-smoke
+spec:
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-headless
+  namespace: fwgw-smoke
+spec:
+  clusterIP: None
+  selector:
+    app: web
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: fwgw-smoke
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: web
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          image: registry.k8s.io/gateway-api/conformance/echo-basic:v0.2.0@sha256:2e9146b0550f20c9082b1f8490729104ea0120bb0a41763bd02307db93028f20
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: curl
+  namespace: fwgw-smoke
+spec:
+  containers:
+    - name: curl
+      image: docker.io/curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+      command: [sleep, infinity]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web
+  namespace: fwgw-smoke
+spec:
+  parentRefs:
+    - name: smoke
+      sectionName: http
+  hostnames:
+    - www.example.com
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /headless
+      backendRefs:
+        - name: web-headless
+          port: 8080
+    - backendRefs:
+        - name: web
+          port: 8080
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: web
+  namespace: fwgw-smoke
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web
+  defaults:
+    mode: enforce-known

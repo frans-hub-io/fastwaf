@@ -480,14 +480,50 @@ fn objects_round_trip() {
             rule: None,
             policy: digest_of("p1"),
         }],
-        glue: vec![GlueBindingIr {
-            namespace: "shop".into(),
-            name: "fastwaf-orders-api".into(),
-            gateway_kind: fastwaf_core::GatewayKind::Traefik,
-            glue_kind: "Middleware".into(),
-            forward_source: Some(ForwardSource::XForwardedHeaders),
-            policy: digest_of("p2"),
-        }],
+        glue: vec![
+            GlueBindingIr {
+                forward_source: Some(ForwardSource::XForwardedHeaders),
+                ..GlueBindingIr::new(
+                    "shop",
+                    "fastwaf-orders-api",
+                    fastwaf_core::GatewayKind::Traefik,
+                    "Middleware",
+                    digest_of("p2"),
+                )
+            },
+            GlueBindingIr {
+                policy: None,
+                gateway: Some("public".into()),
+                envoy_routes: vec![
+                    EnvoyRouteIr {
+                        name: "shop.orders.0".into(),
+                        listeners: vec!["https".into()],
+                        hosts: vec!["shop.example.com".into()],
+                        route: Some(RouteRefIr {
+                            kind: fastwaf_core::RouteKind::GrpcRoute,
+                            namespace: "shop".into(),
+                            name: "orders".into(),
+                            rule: Some(0),
+                        }),
+                        policy: RoutePolicyIr::Policy(digest_of("p3")),
+                    },
+                    EnvoyRouteIr {
+                        name: "api".into(),
+                        listeners: vec!["https".into()],
+                        hosts: vec!["*".into()],
+                        route: None,
+                        policy: RoutePolicyIr::NoPolicy,
+                    },
+                ],
+                ..GlueBindingIr::new(
+                    "infra",
+                    "fastwaf-public",
+                    fastwaf_core::GatewayKind::Istio,
+                    "EnvoyFilter",
+                    digest_of("p2"),
+                )
+            },
+        ],
         unmapped: UnmappedBindingIr {
             action: UnmappedAction::Baseline,
             policy: Some(digest_of("base")),
@@ -498,7 +534,9 @@ fn objects_round_trip() {
     assert!(v["routes"][0]["rule"].is_null());
     assert_eq!(v["glue"][0]["gatewayKind"], "traefik");
     assert_eq!(v["glue"][0]["forwardSource"], "xForwardedHeaders");
-    assert_eq!(table.policy_digests().count(), 3);
+    assert!(v["glue"][0].get("envoyRoutes").is_none());
+    assert_eq!(v["glue"][1]["envoyRoutes"][1]["policy"], "noPolicy");
+    assert_eq!(table.policy_digests().count(), 4);
     let back: BindingTableIr = from_canonical_slice(&table.canonical_bytes().unwrap()).unwrap();
     assert_eq!(back, table);
 

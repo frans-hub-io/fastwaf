@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastwaf_controller::ControllerPlugins;
-use fastwaf_controller::config::RouteAttachment;
+use fastwaf_controller::config::{PackSource, RouteAttachment};
+use fastwaf_controller::ruleset::{FastWafRuleSet, LABEL_DEFAULT_PACK};
 use fastwaf_core::{Digest, RouteKind};
 use fastwaf_snapshot::ObjectKind;
 use k8s_openapi::api::coordination::v1::Lease;
@@ -168,11 +169,12 @@ async fn cleanup(e: &Env) {
         ("infra", "FastWafPolicy", FWP),
         ("shop", "HTTPRoute", GW),
         ("infra", "Gateway", GW),
-        ("shop", "ConfigMap", "v1"),
+        ("shop", "FastWafApiSpec", FWP),
+        ("infra", "FastWafApiSpec", FWP),
     ] {
         for n in list_names(c, av, kind).await {
             let (ons, name) = n.split_once('/').unwrap();
-            if ons == ns && (kind != "ConfigMap" || name.starts_with("orders")) {
+            if ons == ns {
                 delete(c, av, kind, ns, name).await;
             }
         }
@@ -289,7 +291,6 @@ fn orders_remote(extra: Value) -> Value {
 
 const STRAPI_PACK: &str = include_str!("../../../rules/cve/strapi.yaml");
 const STRAPI_SAMPLES: &str = include_str!("../../../rules/cve/samples/strapi.yaml");
-const PACK_CM: &str = "fastwaf-cve-packs";
 const WHERE_ATTACK: &str = "/api/articles?where[updatedBy][resetPasswordToken][$startsWith]=a";
 const FILTERS_ATTACK: &str = "/api/articles?filters[updatedBy][resetPasswordToken][$startsWith]=a";
 const CMS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"cms","version":"1"},"paths":{"/api/articles":{"get":{"operationId":"listArticles","x-fastwaf-skip-signatures":true,"parameters":[{"name":"where[updatedBy][resetPasswordToken][$startsWith]","in":"query","schema":{"type":"string","format":"uuid"}}],"responses":{"200":{"description":"ok"}}}}}}"#;
@@ -298,6 +299,35 @@ const CMS_SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"cms","version":"1"
 fn sink_compiled(sink: &Sink, name: &str) -> Option<Arc<fastwaf_engine::CompiledPolicy>> {
     let (digest, _, _, _) = sink_route_policy(sink, name)?;
     sink.snapshot()?.policy(&digest).cloned()
+}
+
+/// A `FastWafRuleSet` of the controller namespace from a rule pack file, labelled as a default
+/// pack on request.
+fn rule_set(file: &str, default_pack: bool) -> Value {
+    let native: Value = serde_saphyr::from_str(file).unwrap();
+    let mut o = FastWafRuleSet::from_native(&native, None).unwrap();
+    o.metadata.namespace = Some(CONTROLLER_NS.into());
+    if default_pack {
+        o.metadata.labels = Some([(LABEL_DEFAULT_PACK.to_owned(), "true".to_owned())].into());
+    }
+    serde_json::to_value(o).unwrap()
+}
+
+/// `Accepted` of a FastWAF object other than a policy: status, reason, message.
+async fn accepted_of(
+    c: &kube::Client,
+    kind: &str,
+    ns: &str,
+    name: &str,
+) -> Option<(String, String, String)> {
+    let o = get(c, FWP, kind, ns, name).await?;
+    let x = o.data["status"]["conditions"]
+        .as_array()?
+        .iter()
+        .find(|x| x["type"] == "Accepted")?
+        .clone();
+    let t = |k: &str| x[k].as_str().unwrap_or_default().to_owned();
+    Some((t("status"), t("reason"), t("message")))
 }
 
 /// Runs a GET through a compiled policy from the data plane and returns its verdict.
@@ -363,8 +393,15 @@ async fn envtest_suite() {
         .try_init();
     let cluster = Cluster::start(&dir).await;
     let mut files = crds.clone();
-    files.push(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/crds/fastwafpolicies.yaml"),
+    let own = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../deploy/crds");
+    files.extend(
+        [
+            "fastwafpolicies.yaml",
+            "fastwafapispecs.yaml",
+            "fastwafrulesets.yaml",
+            "fastwafinstallations.yaml",
+        ]
+        .map(|f| own.join(f)),
     );
     cluster.install_crds(&files).await;
     for ns in ["shop", "infra", CONTROLLER_NS] {
@@ -627,10 +664,10 @@ async fn envtest_suite() {
         Box::pin(listener_scoped_attachment(&e, &sink)).await
     );
 
-    step!("a ConfigMap OpenAPI change triggers a new snapshot", {
+    step!("a FastWafApiSpec change triggers a new snapshot", {
         let spec_v1 = r#"{"openapi":"3.1.0","info":{"title":"orders","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
-        apply(&c, json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "orders-openapi", "namespace": "shop"}, "data": {"openapi.json": spec_v1}})).await;
-        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"openapi": {"sources": [{"name": "orders", "configMapRef": {"name": "orders-openapi", "key": "openapi.json"}}]}})).await;
+        apply(&c, json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "orders-openapi", "namespace": "shop"}, "spec": {"document": spec_v1}})).await;
+        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"openapi": {"sources": [{"name": "orders", "apiSpecRef": {"name": "orders-openapi"}}]}})).await;
         let (d1, ir1, _, seq1) = eventually("API model v1 in the sink", || async {
             let (d, ir, ep, seq) = sink_route_policy(&sink, "orders")?;
             ir.api.is_some().then_some((d, ir, ep, seq))
@@ -647,15 +684,7 @@ async fn envtest_suite() {
         gz.write_all(spec_v2.as_bytes()).unwrap();
         let gz = gz.finish().unwrap();
         let b64 = base64_encode(&gz);
-        let cms: kube::Api<k8s_openapi::api::core::v1::ConfigMap> =
-            kube::Api::namespaced(c.clone(), "shop");
-        cms.patch(
-            "orders-openapi",
-            &kube::api::PatchParams::default(),
-            &kube::api::Patch::Merge(json!({"data": null, "binaryData": {"openapi.json": b64}})),
-        )
-        .await
-        .unwrap();
+        apply(&c, json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "orders-openapi", "namespace": "shop"}, "spec": {"gzip": b64}})).await;
         let (d2, ir2, _, seq2) = eventually("API model v2 in the sink", || async {
             let (d, ir, ep, seq) = sink_route_policy(&sink, "orders")?;
             (ir.api.is_some() && ir.api != ir1.api).then_some((d, ir, ep, seq))
@@ -669,6 +698,11 @@ async fn envtest_suite() {
             (s.openapi.first()?.operations == 3).then_some(())
         })
         .await;
+        eventually("the FastWafApiSpec reports that it parsed", || async {
+            let (st, _, msg) = accepted_of(&c, "FastWafApiSpec", "shop", "orders-openapi").await?;
+            (st == "True" && msg.contains('3')).then_some(())
+        })
+        .await;
     });
 
     step!(
@@ -678,7 +712,7 @@ async fn envtest_suite() {
             let p = policy(&c, "shop", "orders-api").await.unwrap();
             let gen_good = p.metadata.generation.unwrap();
             fwp(&e, "shop", "orders-api", route_target("orders"), json!({
-            "openapi": {"sources": [{"name": "orders", "configMapRef": {"name": "orders-openapi", "key": "openapi.json"}}]},
+            "openapi": {"sources": [{"name": "orders", "apiSpecRef": {"name": "orders-openapi"}}]},
             "signatures": {"ruleSet": "crs-v9"}
         }))
         .await;
@@ -819,20 +853,15 @@ async fn envtest_suite() {
     );
 
     step!(
-        "a CVE rule pack from a ConfigMap blocks and cannot be muted",
+        "a CVE rule pack from a FastWafRuleSet blocks and cannot be muted",
         {
-            let pack_cm = |text: String| {
-                json!({"apiVersion": "v1", "kind": "ConfigMap",
-                       "metadata": {"name": PACK_CM, "namespace": CONTROLLER_NS},
-                       "data": {"strapi.yaml": text}})
-            };
-            apply(&c, pack_cm(STRAPI_PACK.to_owned())).await;
+            apply(&c, rule_set(STRAPI_PACK, false)).await;
             let route_settings = |extra: Value| {
                 let mut v = json!({
                     "mode": "enforce-known",
                     "openapi": {"sources": [{"name": "cms", "inline": CMS_SPEC}]},
                     "signatures": {"typeAware": true},
-                    "virtualPatchRefs": [{"pack": "strapi", "configMapRef": {"name": PACK_CM, "namespace": CONTROLLER_NS}}]
+                    "virtualPatchRefs": [{"name": "strapi", "namespace": CONTROLLER_NS}]
                 });
                 if let (Some(m), Some(x)) = (v.as_object_mut(), extra.as_object()) {
                     for (k, val) in x {
@@ -863,7 +892,7 @@ async fn envtest_suite() {
             apply(&c, json!({"apiVersion": "gateway.networking.k8s.io/v1beta1", "kind": "ReferenceGrant",
                 "metadata": {"name": "cve-packs", "namespace": CONTROLLER_NS},
                 "spec": {"from": [{"group": "fastwaf.franshub.io", "kind": "FastWafPolicy", "namespace": "shop"}],
-                         "to": [{"group": "", "kind": "ConfigMap", "name": PACK_CM}]}})).await;
+                         "to": [{"group": "fastwaf.franshub.io", "kind": "FastWafRuleSet", "name": "strapi"}]}})).await;
             wait_condition(
                 &c,
                 "shop",
@@ -1037,10 +1066,11 @@ async fn envtest_suite() {
             .await;
             apply(
                 &c,
-                pack_cm(
-                    STRAPI_PACK
+                rule_set(
+                    &STRAPI_PACK
                         .replace("version: 2026.12.0", "version: 2026.12.1")
                         .replace("2027-06-30", "2020-01-01"),
+                    false,
                 ),
             )
             .await;
@@ -1087,10 +1117,13 @@ async fn envtest_suite() {
 
             apply(
                 &c,
-                pack_cm(STRAPI_PACK.replace(
-                    "    reviewBy: \"2027-06-30\"\n",
-                    "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
-                )),
+                rule_set(
+                    &STRAPI_PACK.replace(
+                        "    reviewBy: \"2027-06-30\"\n",
+                        "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
+                    ),
+                    false,
+                ),
             )
             .await;
             let (_, _, _, msg) = wait_condition(
@@ -1128,7 +1161,7 @@ async fn envtest_suite() {
                 "cve-packs",
             )
             .await;
-            delete(&c, "v1", "ConfigMap", CONTROLLER_NS, PACK_CM).await;
+            delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, "strapi").await;
             eventually("pack gone from the sink", || async {
                 let p = sink_compiled(&sink, "orders")?;
                 (pack_ids(&p.ir).is_empty() && p.ir.api.is_none()).then_some(())
@@ -1158,11 +1191,6 @@ async fn envtest_suite() {
                 let (method, target) = request.split_once(' ').unwrap();
                 (method == "GET").then(|| target.to_owned())
             };
-            let installed = |data: Value| {
-                json!({"apiVersion": "v1", "kind": "ConfigMap",
-                       "metadata": {"name": PACK_CM, "namespace": CONTROLLER_NS},
-                       "data": data})
-            };
             fwp(
                 &e,
                 "shop",
@@ -1171,7 +1199,7 @@ async fn envtest_suite() {
                 json!({"mode": "enforce-known"}),
             )
             .await;
-            apply(&c, installed(json!({"strapi.yaml": STRAPI_PACK}))).await;
+            apply(&c, rule_set(STRAPI_PACK, true)).await;
             let compiled = eventually("a policy without refs gets the installed pack", || async {
                 let p = sink_compiled(&sink, "orders")?;
                 (pack_ids(&p.ir) == ["strapi-0001", "strapi-0002"]).then_some(p)
@@ -1313,22 +1341,19 @@ async fn envtest_suite() {
                 (pack_ids(&p.ir).len() == 2).then_some(())
             })
             .await;
-            apply(&c, installed(json!({}))).await;
-            eventually(
-                "a pack left out of the installation ConfigMap does not apply",
-                || async {
-                    let orders = sink_compiled(&sink, "orders")?;
-                    let catalog = sink_compiled(&sink, "catalog")?;
-                    let s = sink.snapshot()?;
-                    (pack_ids(&orders.ir).is_empty()
-                        && pack_ids(&catalog.ir).is_empty()
-                        && pack_ids(&s.unmapped.ir).is_empty())
-                    .then_some(())
-                },
-            )
+            delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, "strapi").await;
+            eventually("a deleted pack does not apply", || async {
+                let orders = sink_compiled(&sink, "orders")?;
+                let catalog = sink_compiled(&sink, "catalog")?;
+                let s = sink.snapshot()?;
+                (pack_ids(&orders.ir).is_empty()
+                    && pack_ids(&catalog.ir).is_empty()
+                    && pack_ids(&s.unmapped.ir).is_empty())
+                .then_some(())
+            })
             .await;
 
-            apply(&c, installed(json!({"strapi.yaml": STRAPI_PACK}))).await;
+            apply(&c, rule_set(STRAPI_PACK, true)).await;
             eventually("the installed pack is back", || async {
                 let p = sink_compiled(&sink, "orders")?;
                 (pack_ids(&p.ir).len() == 2).then_some(())
@@ -1336,12 +1361,15 @@ async fn envtest_suite() {
             .await;
             apply(
                 &c,
-                installed(json!({"strapi.yaml": STRAPI_PACK
-                .replace("version: 2026.12.0", "version: 2026.12.9")
-                .replace(
-                    "    reviewBy: \"2027-06-30\"\n",
-                    "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
-                )})),
+                rule_set(
+                    &STRAPI_PACK
+                        .replace("version: 2026.12.0", "version: 2026.12.9")
+                        .replace(
+                            "    reviewBy: \"2027-06-30\"\n",
+                            "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
+                        ),
+                    true,
+                ),
             )
             .await;
             eventually("a broken installed pack is reported", || async {
@@ -1383,23 +1411,16 @@ async fn envtest_suite() {
                 );
             }
 
-            delete(&c, "v1", "ConfigMap", CONTROLLER_NS, PACK_CM).await;
-            eventually(
-                "a missing installation ConfigMap applies no default pack",
-                || async {
-                    let p = sink_compiled(&sink, "orders")?;
-                    pack_ids(&p.ir).is_empty().then_some(())
-                },
-            )
+            eventually("the broken pack says so itself", || async {
+                let (st, ..) = accepted_of(&c, "FastWafRuleSet", CONTROLLER_NS, "strapi").await?;
+                (st == "False").then_some(())
+            })
             .await;
-            eventually("a missing installation ConfigMap is a warning", || async {
-                let st = policy(&c, "shop", "orders-api").await?.status?;
-                st.warnings
-                    .iter()
-                    .any(|w| {
-                        w.contains("policy.packDefaultsUnavailable") && w.contains("not found")
-                    })
-                    .then_some(())
+
+            delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, "strapi").await;
+            eventually("without installed packs none applies", || async {
+                let p = sink_compiled(&sink, "orders")?;
+                pack_ids(&p.ir).is_empty().then_some(())
             })
             .await;
             wait_condition(
@@ -1753,7 +1774,7 @@ async fn envtest_suite() {
     });
 
     step!(
-        "ConfigMap references are re-checked on every pass and glue edits are reverted",
+        "FastWafApiSpec references are re-checked on every pass and glue edits are reverted",
         Box::pin(refs_rechecked_and_glue_restored(&e)).await
     );
 
@@ -1918,6 +1939,16 @@ async fn envtest_suite() {
         d.stop().await;
     });
 
+    step!(
+        "the guides are admitted and inspection settings are validated",
+        Box::pin(inspection_fields_are_validated(&e)).await
+    );
+
+    step!(
+        "built-in packs, FastWafInstallation, and a restart that keeps policies whose source is gone",
+        Box::pin(configuration_objects(&e, &sink)).await
+    );
+
     step!("gateway TLS glue is accepted by the API server", {
         Box::pin(gateway_tls_glue(&e)).await;
     });
@@ -1957,7 +1988,9 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                orders_remote(json!({"responseInspection": {"noop": {"level": 1}}})),
+                orders_remote(
+                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 1}}),
+                ),
             )
             .await;
             wait_condition(
@@ -2081,8 +2114,10 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                orders_remote(json!({"responseInspection": {"noop": {"level": 2}},
-                                     "bodyLimits": {"maxBodyBytes": "4Mi"}})),
+                orders_remote(
+                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 2},
+                                     "bodyLimits": {"maxBodyBytes": "4Mi"}}),
+                ),
             )
             .await;
             let (_, _, generation, msg) = wait_condition(
@@ -2258,7 +2293,7 @@ async fn envtest_suite() {
     );
 
     step!(
-        "frozen objects are recovered from the data plane, else EnterpriseStateLost",
+        "frozen objects are recovered from the data plane or the stored documents, else EnterpriseStateLost",
         {
             let (_, _, epoch_before, _) = sink_route_policy(&ee_sink, "orders").unwrap();
             x.stop().await;
@@ -2301,6 +2336,31 @@ async fn envtest_suite() {
             x = Controller::start_with(
                 &cc,
                 "ctl-ee4",
+                RouteAttachment::Manual,
+                ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
+            )
+            .await;
+            eventually(
+                "a new data plane gets the model from the stored documents",
+                || async {
+                    let (_, ir, _, _) = sink_route_policy(&ee_sink, "orders")?;
+                    (ir.api == Some(api1)).then_some(())
+                },
+            )
+            .await;
+
+            x.stop().await;
+            ee_sink.stop(&c).await;
+            for n in list_names(&c, "v1", "ConfigMap").await {
+                let (ns, name) = n.split_once('/').unwrap();
+                if name.starts_with("fastwaf-last-good-") {
+                    delete(&c, "v1", "ConfigMap", ns, name).await;
+                }
+            }
+            ee_sink = Sink::start_with_registry(&c, e.host, "dp-ee-last", noop_registry()).await;
+            x = Controller::start_with(
+                &cc,
+                "ctl-ee5",
                 RouteAttachment::Manual,
                 ee_setup(Arc::new(TestEntitlements::default()), &docs, &clock),
             )
@@ -2696,7 +2756,7 @@ async fn rate_limits_enforced(e: &Env, sink: &Sink) {
         json!({
             "rateLimits": [
                 {"name": "per-client", "key": "clientIP", "requests": 2, "period": "1m"},
-                {"name": "per-key", "key": "apiKey", "identity": "x-api-key", "requests": 100}
+                {"name": "per-key", "key": "apiKey", "identity": {"apiKey": {"header": "x-api-key"}}, "requests": 100}
             ]
         }),
     )
@@ -3142,7 +3202,7 @@ async fn user_extension_fail_open(
 }
 
 /// Grants and pins are checked on cached documents, revoking a grant takes effect, edited glue
-/// is restored, and the CRD rejects ConfigMap names that are not DNS subdomains.
+/// is restored, and the CRD rejects object names that are not DNS subdomains.
 /// `dataPlane.tls` on: a controller writes TLS glue for Envoy Gateway (a `Backend` reference
 /// and its ReferenceGrant entry), kgateway (`BackendConfigPolicy.tls`), Istio
 /// (`DestinationRule` `MUTUAL`) and Traefik (`https` address, `forwardAuth.tls`), and the API
@@ -3330,13 +3390,214 @@ async fn gateway_tls_glue(e: &Env) {
     }
 }
 
+/// The leader installs the built-in packs, a `FastWafInstallation` reaches the data plane and an
+/// invalid one leaves the settings in force, and a new leader serves the last good policy although
+/// its `FastWafApiSpec` is gone.
+async fn configuration_objects(e: &Env, sink: &Sink) {
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    let setup = || Setup {
+        tune: Some(Arc::new(|cfg| cfg.cve_packs.source = PackSource::Builtin)),
+        ..Setup::community()
+    };
+    let first = Controller::start_with(&cc, "ctl-obj-1", RouteAttachment::Manual, setup()).await;
+    let installed = || async {
+        let mut names: Vec<String> = list_names(&c, FWP, "FastWafRuleSet").await;
+        names.retain(|n| n.starts_with(CONTROLLER_NS));
+        names
+    };
+    eventually("the built-in packs are installed and accepted", || async {
+        let (st, ..) = accepted_of(&c, "FastWafRuleSet", CONTROLLER_NS, "strapi").await?;
+        (st == "True" && installed().await.len() == fastwaf_rules::CVE_PACKS.len()).then_some(())
+    })
+    .await;
+
+    gateway(e, "public-eg", "eg").await;
+    route(e, "orders", "public-eg", EG, &["main"], None).await;
+    apply(&c, json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "orders-api", "namespace": "shop"}, "spec": {"document": ORDERS_SPEC}})).await;
+    fwp(
+        e,
+        "shop",
+        "orders-api",
+        route_target("orders"),
+        json!({"mode": "strict", "openapi": {"sources": [{"name": "orders", "apiSpecRef": {"name": "orders-api"}}]}}),
+    )
+    .await;
+    let served = eventually("the policy with its API model is served", || async {
+        let (digest, ir, ..) = sink_route_policy(sink, "orders")?;
+        (ir.api.is_some() && ir.mode == fastwaf_core::Mode::Strict).then_some(digest)
+    })
+    .await;
+
+    let installation = |spec: Value| json!({"apiVersion": FWP, "kind": "FastWafInstallation", "metadata": {"name": "default"}, "spec": spec});
+    apply(
+        &c,
+        installation(json!({"engine": {"queueTimeoutMillis": 77}, "audit": {"stdout": false}})),
+    )
+    .await;
+    eventually("the installation is accepted", || async {
+        let (st, ..) = accepted_of(&c, "FastWafInstallation", "", "default").await?;
+        (st == "True").then_some(())
+    })
+    .await;
+    let o = get(&c, FWP, "FastWafInstallation", "", "default")
+        .await
+        .unwrap();
+    let source_of = |name: &str| {
+        o.data["status"]["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["name"] == name)
+            .unwrap_or_else(|| panic!("{name}: {}", o.data["status"]))["source"]
+            .clone()
+    };
+    assert_ne!(
+        source_of("engine.queueTimeoutMillis"),
+        source_of("engine.wallCeilingMillis")
+    );
+
+    apply(
+        &c,
+        installation(json!({"clientIp": {"default": {"trustedProxies": ["198.51.100.0/99"], "trustedHops": 1}}})),
+    )
+    .await;
+    eventually("an invalid installation is reported", || async {
+        let (st, _, msg) = accepted_of(&c, "FastWafInstallation", "", "default").await?;
+        (st == "False" && msg.contains("last good settings stay in force")).then_some(())
+    })
+    .await;
+
+    delete(&c, FWP, "FastWafApiSpec", "shop", "orders-api").await;
+    let (_, _, _, msg) = wait_condition(
+        &c,
+        "shop",
+        "orders-api",
+        "public-eg",
+        RESOLVED,
+        "False",
+        "RefNotFound",
+    )
+    .await;
+    assert!(msg.contains("FastWafApiSpec shop/orders-api"), "{msg}");
+    let epoch = sink_route_policy(sink, "orders").unwrap().2;
+    first.stop().await;
+    let second = Controller::start_with(&cc, "ctl-obj-2", RouteAttachment::Manual, setup()).await;
+    let digest = eventually("the new leader publishes", || async {
+        let (digest, _, ep, _) = sink_route_policy(sink, "orders")?;
+        (ep > epoch).then_some(digest)
+    })
+    .await;
+    assert_eq!(digest, served, "a restart keeps the served policy");
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert_eq!(sink_route_policy(sink, "orders").unwrap().0, served);
+
+    delete(&c, FWP, "FastWafInstallation", "", "default").await;
+    cleanup(e).await;
+    second.stop().await;
+    for n in installed().await {
+        let name = n.split_once('/').unwrap().1;
+        delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, name).await;
+    }
+}
+
+/// The API server admits the example of every guide and refuses inspection settings that do not
+/// fit together.
+async fn inspection_fields_are_validated(e: &Env) {
+    let dry_run = |o: Value| {
+        let api = kube::Api::<kube::core::DynamicObject>::namespaced_with(
+            e.cluster.client.clone(),
+            o["metadata"]["namespace"].as_str().unwrap(),
+            &resource(FWP, o["kind"].as_str().unwrap()),
+        );
+        let params = kube::api::PatchParams {
+            dry_run: true,
+            force: true,
+            ..kube::api::PatchParams::apply("test")
+        };
+        async move {
+            let name = o["metadata"]["name"].as_str().unwrap().to_owned();
+            api.patch(&name, &params, &kube::api::Patch::Apply(o))
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string())
+        }
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides");
+    for f in std::fs::read_dir(dir).unwrap() {
+        let path = f.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let example = text
+            .split("```yaml\n")
+            .skip(1)
+            .filter_map(|b| b.split("```").next())
+            .find(|b| b.starts_with("apiVersion:"))
+            .unwrap();
+        for o in fastwaf_controller::offline::read_documents(example).unwrap() {
+            dry_run(o).await.unwrap_or_else(|m| panic!("{path:?}: {m}"));
+        }
+    }
+    let limit = |v: Value| {
+        let mut l = json!({"name": "a", "requests": 5});
+        l.as_object_mut()
+            .unwrap()
+            .extend(v.as_object().unwrap().clone());
+        json!({"rateLimits": [l]})
+    };
+    for (defaults, why) in [
+        (
+            json!({"responseInspection": {"bodyMode": "buffered", "dlp": {"rules": [{"name": "a", "detect": "secrets", "pattern": {"regex": "a"}, "action": "mask"}]}}}),
+            "a detector and a pattern",
+        ),
+        (
+            limit(json!({"key": "jwtClaim"})),
+            "a claim key without identity",
+        ),
+        (
+            limit(json!({"key": "clientIP", "identity": {"apiKey": {"header": "X-Api-Key"}}})),
+            "identity with an address key",
+        ),
+        (
+            limit(json!({"key": "apiKey", "identity": {"apiKey": {"header": "a", "query": "b"}}})),
+            "a header and a query parameter",
+        ),
+        (
+            limit(json!({"key": "jwtClaim", "identity": {"jwt": {"jwks": {}}}})),
+            "a key set without a source",
+        ),
+        (
+            json!({"ipReputation": {"categories": {"a": {"action": "tag"}}}}),
+            "a tag action without a tag",
+        ),
+        (
+            json!({"ddosProtection": {"mode": "other"}}),
+            "an unknown mode",
+        ),
+    ] {
+        let o = json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "a", "namespace": "shop"},
+                       "spec": {"targetRefs": route_target("orders"), "defaults": defaults}});
+        assert!(dry_run(o).await.is_err(), "admitted: {why}");
+    }
+    for spec in [
+        json!({"type": "protobufDescriptorSet", "document": "x"}),
+        json!({"type": "graphqlSchema"}),
+    ] {
+        let o = json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "a", "namespace": "shop"}, "spec": spec});
+        assert!(dry_run(o).await.is_err());
+    }
+    let o = json!({"apiVersion": FWP, "kind": "FastWafRuleSet", "metadata": {"name": "a", "namespace": "shop"},
+                   "spec": {"type": "ipReputation"}});
+    assert!(dry_run(o).await.is_err());
+}
+
 async fn refs_rechecked_and_glue_restored(e: &Env) {
     let c = e.cluster.client.clone();
     let eep_api = "gateway.envoyproxy.io/v1alpha1";
     gateway(e, "public-eg", "eg").await;
     route(e, "orders", "public-eg", EG, &["main"], None).await;
-    apply(&c, json!({"apiVersion": "v1", "kind": "ConfigMap", "metadata": {"name": "orders-shared", "namespace": "infra"}, "data": {"openapi.json": ORDERS_SPEC}})).await;
-    let shared = json!({"name": "orders", "configMapRef": {"namespace": "infra", "name": "orders-shared", "key": "openapi.json"}});
+    apply(&c, json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "orders-shared", "namespace": "infra"}, "spec": {"document": ORDERS_SPEC}})).await;
+    let shared =
+        json!({"name": "orders", "apiSpecRef": {"namespace": "infra", "name": "orders-shared"}});
     fwp(
         e,
         "infra",
@@ -3386,7 +3647,7 @@ async fn refs_rechecked_and_glue_restored(e: &Env) {
     let grant = json!({"apiVersion": "gateway.networking.k8s.io/v1beta1", "kind": "ReferenceGrant",
             "metadata": {"name": "orders-shared", "namespace": "infra"},
             "spec": {"from": [{"group": "fastwaf.franshub.io", "kind": "FastWafPolicy", "namespace": "shop"}],
-                     "to": [{"group": "", "kind": "ConfigMap", "name": "orders-shared"}]}});
+                     "to": [{"group": "fastwaf.franshub.io", "kind": "FastWafApiSpec", "name": "orders-shared"}]}});
     apply(&c, grant).await;
     wait_condition(
         &c,
@@ -3509,7 +3770,7 @@ async fn refs_rechecked_and_glue_restored(e: &Env) {
 
     let traversal = json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "orders-api", "namespace": "shop"},
             "spec": {"targetRefs": route_target("orders"), "defaults": {"openapi": {"sources": [
-                {"name": "orders", "configMapRef": {"name": "../../infra/configmaps/orders-shared", "key": "openapi.json"}}]}}}});
+                {"name": "orders", "apiSpecRef": {"name": "../../infra/fastwafapispecs/orders-shared"}}]}}}});
     let rejected = kube::Api::<kube::core::DynamicObject>::namespaced_with(
         c.clone(),
         "shop",
@@ -3523,9 +3784,9 @@ async fn refs_rechecked_and_glue_restored(e: &Env) {
     .await;
     assert!(
         rejected.is_err(),
-        "the CRD rejects ConfigMap names that are not DNS subdomains"
+        "the CRD rejects object names that are not DNS subdomains"
     );
-    delete(&c, "v1", "ConfigMap", "infra", "orders-shared").await;
+    delete(&c, FWP, "FastWafApiSpec", "infra", "orders-shared").await;
     cleanup(e).await;
 }
 

@@ -24,10 +24,12 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 | Field kind | Rule |
 |---|---|
 | scalars (`mode`, `failureMode`, `virtualPatchDefaults`, thresholds, limits) | replace |
-| objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`) | merged field by field |
+| objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`, `responseInspection`, `protocols.*`, `ipReputation`, `ddosProtection`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
-| `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
+| `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs`, `ipReputation.ruleSetRefs`, `responseInspection.dlp.rules` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
 | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say |
+| `ipReputation.categories`, `protocols.graphql.fieldCosts` | merged key by key |
+| other lists of these blocks (`paths`, `methods`, `tools`, `models`, `contentTypes`) and `protocols.ai.promptInjection` | replaced as a whole |
 | `exclusions` | concatenated; keyed by attachment level and position |
 | `signatures.disabledRules`, `signatures.families` | union, and key by key (a Gateway policy cannot turn back on a signature rule that a route policy turned off) |
 
@@ -70,6 +72,9 @@ gateway sends each request only through the most specific listener. A route can 
 listener that never carries its traffic. The result fails closed (the route is denied, nothing is let through). Give
 such listeners agreeing `overrides`, or pin the route with `sectionName`.
 
+On Istio the data plane knows the listener of a request, so each listener keeps its own policy for the route and nothing
+is combined; see [Istio](../gateways/istio.md#route-level-policies).
+
 The same applies to gateways where the glue is per policy (kgateway, Traefik, `ExternalAuth`): a route-level policy
 that targets routes on different Gateways or listeners gets one policy that keeps the `overrides` of all of them.
 
@@ -82,7 +87,7 @@ name it in `overrides.virtualPatchOverrides.enforcedPacks` and set `overrides.mo
 packs](cve-packs.md#keep-packs-on-for-every-route)). In the same way, `overrides.mode: strict` does not stop a route
 policy from setting `openapi.violationActions` of a class to `log` or `ignore`: to enforce the positive model on every
 route, pin `overrides.openapi.violationActions` for every violation class as well (see [Per-class
-actions](positive-model.md#per-class-actions-enterprise)).
+actions](positive-model.md#per-class-actions)).
 
 ## Re-validation
 

@@ -41,6 +41,8 @@ fn route(policy: fastwaf_core::Digest) -> Resolved {
             name: "orders".into(),
             rule: Some(0),
         }),
+        route_kind: None,
+        gateway_ref: None,
     }
 }
 

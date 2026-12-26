@@ -7,18 +7,18 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use fastwaf_core::{BoxFut, Diagnostic, Digest, Feature, PolicyKey};
+use fastwaf_core::{BoxFut, Diagnostic, Digest, Feature, PluginRegistry, PolicyKey};
 use fastwaf_glue::GlueGenerator;
 use fastwaf_ir::{ApiModel, ExtensionIr};
 use kube::core::DynamicObject;
 
-use crate::crd::{ConfigMapKeyRef, OpenApiSourceSpec};
+use crate::crd::OpenApiSourceSpec;
 
 /// Kind of a spec source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SourceKind {
-    /// `configMapRef` (Community).
-    ConfigMap,
+    /// `apiSpecRef` (Community; the resolver reads the watched object).
+    ApiSpec,
     /// `inline` (Community).
     Inline,
     /// `file` under the controller's spec root (Community).
@@ -35,7 +35,7 @@ impl SourceKind {
     /// Metric label.
     pub fn as_str(self) -> &'static str {
         match self {
-            SourceKind::ConfigMap => "configMap",
+            SourceKind::ApiSpec => "apiSpec",
             SourceKind::Inline => "inline",
             SourceKind::File => "file",
             SourceKind::Url => "url",
@@ -45,20 +45,20 @@ impl SourceKind {
     }
 }
 
-/// One source to fetch: an `openapi.sources[]` entry or a rule-set ConfigMap reference.
+/// One `openapi.sources[]` entry to fetch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceSpec {
     /// Kind (exactly one of the source fields is set).
     pub kind: SourceKind,
-    /// The CRD entry (for rule sets: a synthesized entry with `configMapRef`).
+    /// The CRD entry.
     pub source: OpenApiSourceSpec,
 }
 
 impl SourceSpec {
     /// The spec for an `openapi.sources[]` entry; `None` when no source field is set.
     pub fn from_openapi(source: &OpenApiSourceSpec) -> Option<Self> {
-        let kind = if source.config_map_ref.is_some() {
-            SourceKind::ConfigMap
+        let kind = if source.api_spec_ref.is_some() {
+            SourceKind::ApiSpec
         } else if source.inline.is_some() {
             SourceKind::Inline
         } else if source.file.is_some() {
@@ -77,18 +77,6 @@ impl SourceSpec {
             source: source.clone(),
         })
     }
-
-    /// The spec for a rule-set ConfigMap.
-    pub fn config_map(name: &str, r: &ConfigMapKeyRef) -> Self {
-        SourceSpec {
-            kind: SourceKind::ConfigMap,
-            source: OpenApiSourceSpec {
-                name: name.to_owned(),
-                config_map_ref: Some(r.clone()),
-                ..OpenApiSourceSpec::default()
-            },
-        }
-    }
 }
 
 /// Fetch limits.
@@ -96,8 +84,6 @@ impl SourceSpec {
 pub struct SourceLimits {
     /// Largest document after decompression.
     pub max_document_bytes: u64,
-    /// Largest ConfigMap value (1 MiB).
-    pub max_config_map_bytes: u64,
     /// Largest inline document (256 KiB).
     pub max_inline_bytes: u64,
 }
@@ -106,7 +92,6 @@ impl Default for SourceLimits {
     fn default() -> Self {
         SourceLimits {
             max_document_bytes: 8 * 1024 * 1024,
-            max_config_map_bytes: 1024 * 1024,
             max_inline_bytes: 256 * 1024,
         }
     }
@@ -200,14 +185,15 @@ impl ReferenceGrantIndex {
             })
     }
 
-    /// True when a FastWafPolicy in `policy_ns` may read ConfigMap `name` in `ns`.
-    pub fn allows_config_map(&self, policy_ns: &str, ns: &str, name: &str) -> bool {
+    /// True when a FastWafPolicy in `policy_ns` may read the FastWAF object `kind` `name`
+    /// (`FastWafApiSpec`, `FastWafRuleSet`) in `ns`.
+    pub fn allows_object(&self, policy_ns: &str, kind: &str, ns: &str, name: &str) -> bool {
         self.allows(
             crate::crd::GROUP,
             crate::crd::KIND,
             policy_ns,
-            "",
-            "ConfigMap",
+            crate::crd::GROUP,
+            kind,
             ns,
             name,
         )
@@ -219,12 +205,10 @@ impl ReferenceGrantIndex {
 pub struct SourceCtx {
     /// The policy that references the source.
     pub policy: PolicyKey,
-    /// API client (ConfigMap reads).
+    /// API client (credential Secrets).
     pub client: kube::Client,
     /// Limits.
     pub limits: SourceLimits,
-    /// ReferenceGrants.
-    pub grants: Arc<ReferenceGrantIndex>,
     /// The last good document of this source, for sources that keep it
     /// ([`PolicySource::keeps_last_good`]): a fetch may revalidate it (`If-None-Match` with
     /// its `version`) and return it with a new `fetched_at` when the origin did not change.
@@ -240,11 +224,11 @@ pub struct FetchedDocument {
     pub media_type: Option<String>,
     /// sha256 of `bytes`.
     pub digest: Digest,
-    /// Where it came from (`configmap:shop/orders-openapi#openapi.yaml`), no secrets.
+    /// Where it came from (`FastWafApiSpec shop/orders`), no secrets.
     pub origin: String,
     /// When.
     pub fetched_at: DateTime<Utc>,
-    /// Version of the origin when known (ConfigMap `resourceVersion`, file mtime, commit,
+    /// Version of the origin when known (object uid and generation, file mtime, commit,
     /// manifest digest, `ETag`).
     pub version: Option<String>,
     /// The key that verified the document's signature, when the source checks one
@@ -314,7 +298,7 @@ pub trait PolicySource: Send + Sync + 'static {
         false
     }
     /// Sources that keep their last good document: re-checks that `ctx.policy` may still read
-    /// it (credential Secret annotations, ReferenceGrants of referenced ConfigMaps) before the
+    /// it (credential Secret annotations) before the
     /// resolver serves the cached copy, on every use. [`SourceError::NotPermitted`] drops the
     /// cached copy; other errors keep it serving. Default: permitted.
     fn authorize<'a>(
@@ -358,10 +342,13 @@ pub struct ControllerPlugins {
     pub glue: Vec<Arc<dyn GlueGenerator>>,
     /// Policy extensions.
     pub extensions: Vec<Arc<dyn PolicyExtension>>,
+    /// The data-plane plugins of this build. Policies are compiled with them before they are
+    /// published, and a policy whose plugin is not here is refused.
+    pub inspection: PluginRegistry,
 }
 
 impl ControllerPlugins {
-    /// Community: ConfigMap, inline and file sources; the built-in glue generators. `file`
+    /// Community: inline and file sources (`apiSpecRef` needs no plugin); the built-in glue generators. `file`
     /// sources read `<file_root>/<policy namespace>/...` only (no shared directories).
     pub fn community(file_root: impl Into<std::path::PathBuf>) -> Self {
         Self::community_with_files(crate::sources::FileSource::new(file_root, Vec::new()))
@@ -382,6 +369,7 @@ impl ControllerPlugins {
             sources: crate::sources::community_sources_with(file),
             glue: fastwaf_glue::community_generators(),
             extensions: Vec::new(),
+            inspection: PluginRegistry::new(),
         }
     }
 
@@ -425,13 +413,14 @@ mod tests {
             from_group: crate::crd::GROUP.into(),
             from_kind: crate::crd::KIND.into(),
             from_namespace: "shop".into(),
-            to_group: String::new(),
-            to_kind: "ConfigMap".into(),
+            to_group: crate::crd::GROUP.into(),
+            to_kind: "FastWafApiSpec".into(),
             to_name: Some("specs".into()),
         }]);
-        assert!(idx.allows_config_map("shop", "shop", "anything"));
-        assert!(idx.allows_config_map("shop", "infra", "specs"));
-        assert!(!idx.allows_config_map("shop", "infra", "other"));
-        assert!(!idx.allows_config_map("other", "infra", "specs"));
+        assert!(idx.allows_object("shop", "FastWafApiSpec", "shop", "anything"));
+        assert!(idx.allows_object("shop", "FastWafApiSpec", "infra", "specs"));
+        assert!(!idx.allows_object("shop", "FastWafApiSpec", "infra", "other"));
+        assert!(!idx.allows_object("shop", "FastWafRuleSet", "infra", "specs"));
+        assert!(!idx.allows_object("other", "FastWafApiSpec", "infra", "specs"));
     }
 }

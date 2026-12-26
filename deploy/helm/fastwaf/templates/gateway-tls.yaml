@@ -1,0 +1,41 @@
+{{- if .Values.gateway.enabled }}
+{{- $t := .Values.gateway.tls }}
+{{- if or (and $t.existingSecrets.controller (not $t.existingSecrets.ca)) (and $t.existingSecrets.ca (not $t.existingSecrets.controller)) }}
+{{- fail "gateway.tls.existingSecrets: set both controller and ca, or neither" }}
+{{- end }}
+{{- if ge (int $t.proxyCertificates.renewBeforeDays) (int $t.proxyCertificates.validityDays) }}
+{{- fail "gateway.tls.proxyCertificates.renewBeforeDays must be less than validityDays" }}
+{{- end }}
+{{- if not $t.existingSecrets.controller }}
+{{- $ns := .Release.Namespace }}
+{{- $ctlSan := printf "fastwaf-gateway-controller.%s.svc" $ns }}
+{{- $m := include "fastwaf.gatewayLeaf" . | fromJson }}
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-gateway-controller-tls
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+  annotations:
+    fastwaf.franshub.io/not-after: {{ $m.notAfter | quote }}
+    fastwaf.franshub.io/dns-names: {{ $ctlSan | quote }}
+data:
+  tls.crt: {{ $m.ctlCrt }}
+  tls.key: {{ $m.ctlKey }}
+  ca.crt: {{ $m.ca }}
+---
+apiVersion: v1
+kind: Secret
+type: kubernetes.io/tls
+metadata:
+  name: fastwaf-gateway-mtls-ca
+  namespace: {{ $ns }}
+  labels:
+    {{- include "fastwaf.componentLabels" (dict "root" . "component" "gateway-controller") | nindent 4 }}
+data:
+  tls.crt: {{ $m.ca }}
+  tls.key: {{ $m.caKey }}
+{{- end }}
+{{- end }}

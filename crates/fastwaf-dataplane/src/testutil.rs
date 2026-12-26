@@ -5,8 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use fastwaf_core::{
-    AuditEvent, DecisionExporter, Digest, Feature, GatewayKind, PluginRegistry, PolicyKey,
-    RouteKind,
+    AuditEvent, BodySession, CompileError, CompiledDetector, DecisionExporter, Decoded, Detector,
+    Digest, Feature, FieldRef, Findings, GatewayKind, InspectError, PluginRegistry, PolicyKey,
+    RouteKind, TxView,
 };
 use fastwaf_ir::{
     BindingTableIr, FailureMode, ForwardSource, GlueBindingIr, Level, PolicyIr, PolicyOrigin,
@@ -78,10 +79,20 @@ pub(crate) fn snapshot_tuned(
     failure: FailureMode,
     tune: impl FnOnce(&mut PolicyIr),
 ) -> (EngineSnapshot, TestPolicies) {
+    snapshot_plugins(unmapped, failure, &PluginRegistry::new(), |_, ir| tune(ir))
+}
+
+/// [`snapshot_tuned`] for a registry; `tune` can also add objects.
+pub(crate) fn snapshot_plugins(
+    unmapped: UnmappedAction,
+    failure: FailureMode,
+    registry: &PluginRegistry,
+    tune: impl FnOnce(&mut SnapshotBuilder, &mut PolicyIr),
+) -> (EngineSnapshot, TestPolicies) {
     let mut b = SnapshotBuilder::new();
     let rules = b.add_rule_set(&base_rules()).expect("rules");
     let mut orders = policy_ir(rules, "orders-api", Level::Route, failure);
-    tune(&mut orders);
+    tune(&mut b, &mut orders);
     let policy = b.add_policy(&orders).expect("policy");
     let specific = b
         .add_policy(&policy_ir(rules, "orders-admin", Level::RouteRule, failure))
@@ -95,12 +106,8 @@ pub(crate) fn snapshot_tuned(
     let glue =
         |name: &str, kind: GatewayKind, glue_kind: &str, fs: Option<ForwardSource>, p: Digest| {
             GlueBindingIr {
-                namespace: "demo".into(),
-                name: name.into(),
-                gateway_kind: kind,
-                glue_kind: glue_kind.into(),
                 forward_source: fs,
-                policy: p,
+                ..GlueBindingIr::new("demo", name, kind, glue_kind, p)
             }
         };
     let table = BindingTableIr {
@@ -169,9 +176,10 @@ pub(crate) fn snapshot_tuned(
         baseline_policy: baseline,
         allow_sample_permille: 0,
         test_mode: TestModeIr::default(),
+        runtime: None,
     })
     .expect("settings");
-    let snap = b.build(1, 1, &PluginRegistry::new()).expect("snapshot");
+    let snap = b.build(1, 1, registry).expect("snapshot");
     (
         snap,
         TestPolicies {
@@ -308,4 +316,211 @@ pub(crate) async fn http(
 
 pub(crate) fn header<'a>(h: &'a [(String, String)], name: &str) -> Option<&'a str> {
     h.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+}
+
+/// A response processor that masks `secret` and refuses `forbidden`.
+pub(crate) struct Words;
+
+impl fastwaf_core::ResponseProcessor for Words {
+    fn id(&self) -> &'static str {
+        "words"
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(
+        &self,
+        _cx: &fastwaf_core::PluginContext<'_>,
+    ) -> Result<Box<dyn fastwaf_core::CompiledResponseProcessor>, fastwaf_core::CompileError> {
+        Ok(Box::new(Words))
+    }
+}
+
+impl fastwaf_core::CompiledResponseProcessor for Words {
+    fn needs(&self) -> fastwaf_core::ResponseNeeds {
+        fastwaf_core::ResponseNeeds {
+            body: true,
+            edits: true,
+        }
+    }
+    fn begin(&self) -> Box<dyn fastwaf_core::ResponseSession> {
+        Box::new(Words)
+    }
+}
+
+impl fastwaf_core::ResponseSession for Words {
+    fn on_headers(
+        &mut self,
+        _head: &fastwaf_core::ResponseHead<'_>,
+        _tx: &fastwaf_core::TxView<'_>,
+        _out: &mut fastwaf_core::ResponseOutput,
+    ) -> Result<bool, fastwaf_core::InspectError> {
+        Ok(true)
+    }
+    fn on_body(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        _tx: &fastwaf_core::TxView<'_>,
+        out: &mut fastwaf_core::ResponseOutput,
+    ) -> Result<(), fastwaf_core::InspectError> {
+        let text = String::from_utf8_lossy(window);
+        if text.contains("forbidden") {
+            out.deny(fastwaf_core::Reason::ResponseViolation, "words.forbidden");
+        }
+        for (i, m) in text.match_indices("secret") {
+            assert!(out.replace(i..i + m.len(), &b"******"[..]));
+        }
+        if !end {
+            out.hold(8);
+        }
+        Ok(())
+    }
+}
+
+impl fastwaf_core::MessageInspector for Words {
+    fn id(&self) -> &'static str {
+        "words"
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(
+        &self,
+        _cx: &fastwaf_core::PluginContext<'_>,
+    ) -> Result<Box<dyn fastwaf_core::CompiledMessageInspector>, fastwaf_core::CompileError> {
+        Ok(Box::new(Words))
+    }
+}
+
+impl fastwaf_core::CompiledMessageInspector for Words {
+    fn max_message_bytes(&self) -> u64 {
+        64
+    }
+    fn begin(
+        &self,
+        _handshake: &fastwaf_core::TxView<'_>,
+    ) -> Box<dyn fastwaf_core::MessageSession> {
+        Box::new(Words)
+    }
+}
+
+impl fastwaf_core::MessageSession for Words {
+    fn on_message(
+        &mut self,
+        message: &fastwaf_core::Message<'_>,
+        out: &mut fastwaf_core::Decoded,
+    ) -> Result<(), fastwaf_core::InspectError> {
+        assert_ne!(message.data, b"panic");
+        if message.data == b"forbidden" {
+            out.deny(fastwaf_core::Reason::ContentPolicy, "words.forbidden");
+        }
+        out.field("/message", message.data.to_vec());
+        Ok(())
+    }
+}
+
+/// A registry with [`Words`], and a snapshot whose `orders` policy uses it.
+pub(crate) fn words_snapshot(
+    mode: fastwaf_ir::ResponseBodyMode,
+) -> (PluginRegistry, EngineSnapshot) {
+    let mut registry = PluginRegistry::new();
+    registry.response_processors.push(Arc::new(Words));
+    registry.message_inspectors.push(Arc::new(Words));
+    let (snapshot, _) = snapshot_plugins(
+        UnmappedAction::FailClosed,
+        FailureMode::FailClosed,
+        &registry,
+        |b, ir| {
+            let digest = b
+                .add_extension(&fastwaf_ir::ExtensionIr {
+                    plugin: "words".into(),
+                    version: 1,
+                    config: serde_json::json!({}),
+                })
+                .expect("extension");
+            ir.extensions.push(fastwaf_ir::ExtensionRef {
+                plugin: "words".into(),
+                digest,
+            });
+            ir.response = Some(fastwaf_ir::ResponseIr::new(mode));
+        },
+    );
+    (registry, snapshot)
+}
+
+/// A gRPC decoder for which every part is one message.
+pub(crate) struct Messages;
+
+impl Detector for Messages {
+    fn id(&self) -> &'static str {
+        fastwaf_ir::plugins::ids::GRPC
+    }
+    fn feature(&self) -> Option<Feature> {
+        None
+    }
+    fn compile(&self, _: &serde_json::Value) -> Result<Box<dyn CompiledDetector>, CompileError> {
+        Ok(Box::new(Messages))
+    }
+}
+
+impl CompiledDetector for Messages {
+    fn media_types(&self) -> &[fastwaf_ir::MediaRange] {
+        &[]
+    }
+    fn inspect_field(&self, _: &FieldRef<'_>, _: &mut Findings) {}
+    fn inspect_body(&self, _: &[u8], _: &TxView<'_>, _: &mut Findings) -> Result<(), InspectError> {
+        Ok(())
+    }
+    fn decodes_bodies(&self) -> bool {
+        true
+    }
+    fn begin_body(
+        &self,
+        _: &TxView<'_>,
+        _: Option<&fastwaf_ir::MediaRange>,
+    ) -> Option<Box<dyn BodySession>> {
+        Some(Box::new(Messages))
+    }
+}
+
+impl BodySession for Messages {
+    fn feed(&mut self, data: &[u8], _: bool, out: &mut Decoded) -> Result<(), InspectError> {
+        out.field("/message", data.to_vec());
+        Ok(())
+    }
+    fn unbounded_stream(&self) -> bool {
+        true
+    }
+}
+
+/// A registry with [`Messages`] and a snapshot whose `demo/orders-api` policy uses it when
+/// `decode` is set.
+pub(crate) fn grpc_snapshot(decode: bool) -> (PluginRegistry, EngineSnapshot, TestPolicies) {
+    let mut registry = PluginRegistry::new();
+    registry.detectors.push(Arc::new(Messages));
+    let (snapshot, policies) = snapshot_plugins(
+        UnmappedAction::FailClosed,
+        FailureMode::FailClosed,
+        &registry,
+        |b, ir| {
+            assert_eq!(ir.body.mode, fastwaf_ir::BodyMode::BufferedPartial);
+            ir.body.max_body_bytes = 1024;
+            if decode {
+                let plugin = fastwaf_ir::plugins::ids::GRPC;
+                let digest = b
+                    .add_extension(&fastwaf_ir::ExtensionIr {
+                        plugin: plugin.into(),
+                        version: 1,
+                        config: serde_json::json!({}),
+                    })
+                    .expect("extension");
+                ir.extensions.push(fastwaf_ir::ExtensionRef {
+                    plugin: plugin.into(),
+                    digest,
+                });
+            }
+        },
+    );
+    (registry, snapshot, policies)
 }

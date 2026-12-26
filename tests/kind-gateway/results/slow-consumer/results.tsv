@@ -1,0 +1,20 @@
+N=1: largest per-connection buffered bytes (peak since pod start)	65547 B	<= 1349632 B (GW-9 bound)	PASS
+N=1: largest live per-connection buffered bytes seen in a sample	32685 B	<= 1349632 B	PASS
+N=1: pod RSS growth (sum of both pods)	0.0 MiB	<= 1.4 MiB (N x bound + 10 %)	PASS
+N=1: stalled connections closed with reason stalled	1 of 1	1 of 1	PASS
+N=1: first stalled close after the publisher started	33.1 s	>= 30 s (write_stall_timeout)	PASS
+N=1: all stalled connections closed after the publisher started	33.1 s	recorded	PASS
+N=1: probe latency through the proxy, p99 while the publisher runs vs baseline	0.39 ms vs 0.38 ms (p50 0.21 vs 0.21; 909 samples)	<= 0.75 ms (2 x baseline)	PASS
+N=1: 64 KiB messages published	320	recorded	PASS
+N=1: same probe directly to the broker (no proxy), p99 while the publisher runs vs baseline	0.33 ms vs 0.30 ms (p50 0.18 vs 0.19)	recorded (diagnostic)	PASS
+N=1: broker container memory, before / peak	4 / 26 MiB	recorded (diagnostic)	PASS
+N=100: largest per-connection buffered bytes (peak since pod start)	65547 B	<= 1349632 B (GW-9 bound)	PASS
+N=100: largest live per-connection buffered bytes seen in a sample	32685 B	<= 1349632 B	PASS
+N=100: pod RSS growth (sum of both pods)	0.8 MiB	<= 141.6 MiB (N x bound + 10 %)	PASS
+N=100: stalled connections closed with reason stalled	100 of 100	100 of 100	PASS
+N=100: first stalled close after the publisher started	33.1 s	>= 30 s (write_stall_timeout)	PASS
+N=100: all stalled connections closed after the publisher started	33.1 s	recorded	PASS
+N=100: probe latency through the proxy, p99 while the publisher runs vs baseline	3.71 ms vs 0.38 ms (p50 0.21 vs 0.21; 911 samples)	<= 0.75 ms (2 x baseline)	FAIL
+N=100: 64 KiB messages published	320	recorded	PASS
+N=100: same probe directly to the broker (no proxy), p99 while the publisher runs vs baseline	2.06 ms vs 0.35 ms (p50 0.18 vs 0.19)	recorded (diagnostic)	PASS
+N=100: broker container memory, before / peak	7 / 1860 MiB	recorded (diagnostic)	PASS

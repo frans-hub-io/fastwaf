@@ -13,13 +13,13 @@
 //! | Field kind | Rule |
 //! |---|---|
 //! | scalars (including `virtualPatchDefaults`) | replace |
-//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
+//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `signatures.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
-//! | `signatures.families`, `openapi.violationActions` | key-wise replace |
+//! | `signatures.families`, `openapi.violationActions`, `ipReputation.categories`, `protocols.graphql.fieldCosts` | key-wise replace |
 
 //!
 //! # Merge-code version
@@ -46,14 +46,17 @@ use std::collections::BTreeMap;
 use fastwaf_ir::Level;
 
 use crate::crd::{
-    AuditSpec, BlockResponseSpec, BodyLimitsSpec, DecompressionSpec, ExclusionSpec, JsonLimitsSpec,
-    LimitsSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec,
-    PolicySettings, SignaturesSpec, TimeoutsSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
+    AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, DdosProtectionSpec,
+    DecompressionSpec, DlpSpec, ExclusionSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
+    JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, McpSpec, MultipartLimitsSpec,
+    NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
+    ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "3";
+pub const MERGE_CODE_VERSION: &str = "4";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]
@@ -115,22 +118,6 @@ fn keyed<T: Clone, K: PartialEq>(
     }
 }
 
-fn merge_json(dst: &mut serde_json::Value, src: &serde_json::Value) {
-    match (dst, src) {
-        (serde_json::Value::Object(d), serde_json::Value::Object(s)) => {
-            for (k, v) in s {
-                match d.get_mut(k) {
-                    Some(existing) => merge_json(existing, v),
-                    None => {
-                        d.insert(k.clone(), v.clone());
-                    }
-                }
-            }
-        }
-        (d, s) => *d = s.clone(),
-    }
-}
-
 /// Merges `src` over `dst` (everything except `exclusions`, which [`merge_chain`] handles).
 fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
     set(&mut dst.mode, &src.mode);
@@ -151,7 +138,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         p.id.clone()
     });
     keyed(&mut dst.virtual_patch_refs, &src.virtual_patch_refs, |r| {
-        r.pack.clone()
+        r.name.clone()
     });
     deep(
         &mut dst.virtual_patch_overrides,
@@ -175,12 +162,34 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
     deep(&mut dst.audit, &src.audit, |d: &mut AuditSpec, s| {
         set(&mut d.allow_sample_permille, &s.allow_sample_permille)
     });
-    if let Some(s) = &src.response_inspection {
-        match &mut dst.response_inspection {
-            Some(d) => merge_json(d, s),
-            None => dst.response_inspection = Some(s.clone()),
-        }
-    }
+    deep(
+        &mut dst.response_inspection,
+        &src.response_inspection,
+        response_inspection,
+    );
+    deep(&mut dst.protocols, &src.protocols, protocols);
+    deep(
+        &mut dst.ip_reputation,
+        &src.ip_reputation,
+        |d: &mut IpReputationSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| r.clone());
+            by_key(&mut d.categories, &s.categories);
+        },
+    );
+    deep(
+        &mut dst.ddos_protection,
+        &src.ddos_protection,
+        |d: &mut DdosProtectionSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(&mut d.mode, &s.mode);
+            set(&mut d.min_requests_per_second, &s.min_requests_per_second);
+            set(&mut d.rate_percent, &s.rate_percent);
+            set(&mut d.latency_percent, &s.latency_percent);
+            set(&mut d.learning_seconds, &s.learning_seconds);
+            set(&mut d.retry_after_seconds, &s.retry_after_seconds);
+        },
+    );
     deep(
         &mut dst.payload_capture,
         &src.payload_capture,
@@ -199,6 +208,101 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             }
         },
     );
+}
+
+fn by_key<T: Clone>(dst: &mut Option<BTreeMap<String, T>>, src: &Option<BTreeMap<String, T>>) {
+    if let Some(s) = src {
+        let m = dst.get_or_insert_with(BTreeMap::new);
+        m.extend(s.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+}
+
+fn response_inspection(d: &mut ResponseInspectionSpec, s: &ResponseInspectionSpec) {
+    set(&mut d.body_mode, &s.body_mode);
+    set(&mut d.max_body_bytes, &s.max_body_bytes);
+    set(&mut d.oversize_action, &s.oversize_action);
+    set(&mut d.content_types, &s.content_types);
+    set(&mut d.max_ratio, &s.max_ratio);
+    deep(
+        &mut d.validation,
+        &s.validation,
+        |d: &mut ResponseValidationSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(&mut d.undocumented_status, &s.undocumented_status);
+            set(&mut d.content_type, &s.content_type);
+            set(&mut d.body, &s.body);
+        },
+    );
+    deep(&mut d.dlp, &s.dlp, |d: &mut DlpSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+        deep(&mut d.leaks, &s.leaks, |d: &mut LeaksSpec, s| {
+            set(&mut d.stack_traces, &s.stack_traces);
+            set(&mut d.database_errors, &s.database_errors);
+            set(&mut d.any_status, &s.any_status);
+            set(&mut d.action, &s.action);
+        });
+    });
+}
+
+fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec) {
+    deep(&mut d.graphql, &s.graphql, |d: &mut GraphQlSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        set(&mut d.paths, &s.paths);
+        set(&mut d.schema_ref, &s.schema_ref);
+        set(&mut d.max_depth, &s.max_depth);
+        set(&mut d.max_cost, &s.max_cost);
+        set(&mut d.max_aliases, &s.max_aliases);
+        set(&mut d.max_batch, &s.max_batch);
+        set(&mut d.max_tokens, &s.max_tokens);
+        set(&mut d.default_list_size, &s.default_list_size);
+        by_key(&mut d.field_costs, &s.field_costs);
+        set(&mut d.introspection, &s.introspection);
+        set(&mut d.persisted_queries, &s.persisted_queries);
+        set(&mut d.unknown_field, &s.unknown_field);
+    });
+    deep(&mut d.grpc, &s.grpc, |d: &mut GrpcSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        set(&mut d.descriptor_set_ref, &s.descriptor_set_ref);
+        set(&mut d.max_depth, &s.max_depth);
+        set(&mut d.max_message_bytes, &s.max_message_bytes);
+        set(&mut d.max_messages, &s.max_messages);
+        set(&mut d.max_fields, &s.max_fields);
+        set(&mut d.unknown_method, &s.unknown_method);
+        set(&mut d.unknown_field, &s.unknown_field);
+    });
+    deep(
+        &mut d.websocket,
+        &s.websocket,
+        |d: &mut WebSocketSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(&mut d.max_message_bytes, &s.max_message_bytes);
+            set(&mut d.max_messages_per_second, &s.max_messages_per_second);
+            set(&mut d.binary, &s.binary);
+            set(&mut d.to_client, &s.to_client);
+            set(&mut d.require_json, &s.require_json);
+        },
+    );
+    deep(&mut d.ai, &s.ai, |d: &mut AiTrafficSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        deep(&mut d.mcp, &s.mcp, |d: &mut McpSpec, s| {
+            set(&mut d.paths, &s.paths);
+            set(&mut d.methods, &s.methods);
+            set(&mut d.tools, &s.tools);
+            set(&mut d.max_body_bytes, &s.max_body_bytes);
+            set(&mut d.max_batch, &s.max_batch);
+            set(&mut d.max_argument_bytes, &s.max_argument_bytes);
+        });
+        deep(&mut d.llm, &s.llm, |d: &mut LlmSpec, s| {
+            set(&mut d.paths, &s.paths);
+            set(&mut d.models, &s.models);
+            set(&mut d.max_body_bytes, &s.max_body_bytes);
+            set(&mut d.max_messages, &s.max_messages);
+            set(&mut d.max_prompt_chars, &s.max_prompt_chars);
+            set(&mut d.max_output_tokens, &s.max_output_tokens);
+        });
+        set(&mut d.prompt_injection, &s.prompt_injection);
+    });
 }
 
 fn block_response(d: &mut BlockResponseSpec, s: &BlockResponseSpec) {
@@ -250,9 +354,7 @@ fn limits(d: &mut LimitsSpec, s: &LimitsSpec) {
 fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec) {
     set(&mut d.enabled, &s.enabled);
     set(&mut d.rule_set, &s.rule_set);
-    keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| {
-        r.config_map_ref.clone()
-    });
+    keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| r.clone());
     set(&mut d.detection_paranoia, &s.detection_paranoia);
     set(&mut d.blocking_paranoia, &s.blocking_paranoia);
     set(&mut d.inbound_threshold, &s.inbound_threshold);
@@ -312,8 +414,8 @@ pub fn chain_order<T: Copy>(levels: &[(Level, T, T)]) -> Vec<(Level, T)> {
 mod tests {
     use super::*;
     use crate::crd::{
-        ConfigMapKeyRef, ExclusionSpec, FailureModeSpec, ModeSpec, OpenApiSourceSpec, Quantity,
-        RuleSetRefSpec, StaticActionSpec, StaticRuleSpec,
+        ExclusionSpec, FailureModeSpec, ModeSpec, ObjectRef, OpenApiSourceSpec, Quantity,
+        StaticActionSpec, StaticRuleSpec,
     };
 
     fn s() -> PolicySettings {
@@ -601,12 +703,9 @@ mod tests {
                     ("php".into(), false),
                     ("java".into(), false),
                 ])),
-                rule_set_refs: Some(vec![RuleSetRefSpec {
-                    config_map_ref: ConfigMapKeyRef {
-                        name: "a".into(),
-                        key: "k".into(),
-                        namespace: None,
-                    },
+                rule_set_refs: Some(vec![ObjectRef {
+                    name: "a".into(),
+                    namespace: None,
                 }]),
                 detection_paranoia: Some(2),
                 ..Default::default()
@@ -618,19 +717,13 @@ mod tests {
                 disabled_rules: Some(vec!["2".into(), "3".into()]),
                 families: Some(BTreeMap::from([("php".into(), true)])),
                 rule_set_refs: Some(vec![
-                    RuleSetRefSpec {
-                        config_map_ref: ConfigMapKeyRef {
-                            name: "a".into(),
-                            key: "k".into(),
-                            namespace: None,
-                        },
+                    ObjectRef {
+                        name: "a".into(),
+                        namespace: None,
                     },
-                    RuleSetRefSpec {
-                        config_map_ref: ConfigMapKeyRef {
-                            name: "b".into(),
-                            key: "k".into(),
-                            namespace: None,
-                        },
+                    ObjectRef {
+                        name: "b".into(),
+                        namespace: None,
                     },
                 ]),
                 ..Default::default()
@@ -685,19 +778,57 @@ mod tests {
     }
 
     #[test]
-    fn response_inspection_deep_merges_json() {
-        let g = PolicySettings {
-            response_inspection: Some(serde_json::json!({"a": {"x": 1, "y": 2}})),
-            ..s()
-        };
-        let r = PolicySettings {
-            response_inspection: Some(serde_json::json!({"a": {"y": 3}, "b": true})),
-            ..s()
-        };
-        let m = chain(&[(Level::Gateway, g), (Level::Route, r)]);
+    fn inspection_fields_merge_by_name_key_and_field() {
+        let layer = |v: serde_json::Value| -> PolicySettings { serde_json::from_value(v).unwrap() };
+        let m = chain(&[
+            (
+                Level::Gateway,
+                layer(serde_json::json!({
+                    "responseInspection": {
+                        "bodyMode": "streamed", "maxRatio": 50,
+                        "dlp": {"rules": [
+                            {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
+                            {"name": "keys", "detect": "secrets"}
+                        ], "leaks": {"action": "replace"}}
+                    },
+                    "protocols": {"graphql": {"maxDepth": 5, "fieldCosts": {"Query.a": 1, "Query.b": 2}},
+                                  "websocket": {"binary": false}},
+                    "ipReputation": {"ruleSetRefs": [{"name": "a", "namespace": "infra"}],
+                                     "categories": {"scanner": {"action": "log"}, "tor": {"action": "block"}}},
+                    "ddosProtection": {"mode": "enforce", "ratePercent": 500}
+                })),
+            ),
+            (
+                Level::Route,
+                layer(serde_json::json!({
+                    "responseInspection": {
+                        "bodyMode": "buffered",
+                        "dlp": {"rules": [{"name": "keys", "detect": "secrets", "action": "block"}],
+                                "leaks": {"anyStatus": true}}
+                    },
+                    "protocols": {"graphql": {"fieldCosts": {"Query.b": 9}}, "websocket": {"enabled": false}},
+                    "ipReputation": {"ruleSetRefs": [{"name": "b", "namespace": "shop"}],
+                                     "categories": {"scanner": {"action": "score", "score": 3}}},
+                    "ddosProtection": {"mode": "monitor"}
+                })),
+            ),
+        ]);
         assert_eq!(
-            m.response_inspection.unwrap(),
-            serde_json::json!({"a": {"x": 1, "y": 3}, "b": true})
+            serde_json::to_value(&m).unwrap(),
+            serde_json::json!({
+                "responseInspection": {
+                    "bodyMode": "buffered", "maxRatio": 50,
+                    "dlp": {"rules": [
+                        {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
+                        {"name": "keys", "detect": "secrets", "action": "block"}
+                    ], "leaks": {"action": "replace", "anyStatus": true}}
+                },
+                "protocols": {"graphql": {"maxDepth": 5, "fieldCosts": {"Query.a": 1, "Query.b": 9}},
+                              "websocket": {"enabled": false, "binary": false}},
+                "ipReputation": {"ruleSetRefs": [{"name": "a", "namespace": "infra"}, {"name": "b", "namespace": "shop"}],
+                                 "categories": {"scanner": {"action": "score", "score": 3}, "tor": {"action": "block"}}},
+                "ddosProtection": {"mode": "monitor", "ratePercent": 500}
+            })
         );
     }
 }
