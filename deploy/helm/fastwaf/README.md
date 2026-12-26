@@ -154,13 +154,26 @@ apply with their versions and `source: default` or `source: explicit`
 `image.enterpriseRepository` (`docker.io/franshub/fastwaf-enterprise`). Both use the same tag
 (`image.tag`, default the chart `appVersion`) and an optional `image.digest`.
 
+The Enterprise image is in a private repository. Store the access token that comes with your license in
+a Secret (user name `franshub`) and name it in `imagePullSecrets`:
+
+```sh
+read -rs FASTWAF_TOKEN
+kubectl -n fastwaf-system create secret docker-registry fastwaf-registry \
+  --docker-server=https://index.docker.io/v1/ --docker-username=franshub --docker-password="$FASTWAF_TOKEN"
+unset FASTWAF_TOKEN
+```
+
+With the console, create the same Secret in `console.namespace` too.
+
 The Enterprise license is never part of the chart. Create the Secret yourself and point the chart
 at it:
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
 helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values \
-  --set edition=enterprise --set license.existingSecret=fastwaf-license
+  --set edition=enterprise --set license.existingSecret=fastwaf-license \
+  --set 'imagePullSecrets[0].name=fastwaf-registry'
 ```
 
 The controller reads the Secret through the API (a Role allows `get` on that one name only); it is
@@ -503,7 +516,7 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `image.tag` | `""` | defaults to the chart `appVersion`; `latest` is rejected |
 | `image.digest` | `""` | `sha256:<hex>`, appended as `@digest` |
 | `image.pullPolicy` | `IfNotPresent` | |
-| `imagePullSecrets` | `[]` | |
+| `imagePullSecrets` | `[]` | Secrets of type `kubernetes.io/dockerconfigjson`, as `- name: <secret>`; used by every pod, also by the gateway proxies. They must exist in the release namespace and, with the console, in `console.namespace`. Needed for the Enterprise image |
 | `controller.replicas` | `2` | leader-elected; followers only keep caches warm |
 | `controller.resources` | 100m/256Mi requests, 1 CPU/1Gi limits | with `gateway.enabled` the same pod also runs the gateway controller: allow more memory. The default is not raised for you |
 | `controller.config` | `{}` | controller configuration (contract 10.2), validated by the schema: `controllerName`, `watchNamespaces`, `glueNamespaces`, `installationId`, `maxTenantBodyBytes`, `dataPlane.clusterDomain`, `gateways.{envoyGateway,kgateway,istio,traefik}` (`auto`, `on`, `off`), `traefik.routeAttachment`, `istio.rootNamespace`, `targetConditions`, `unmapped.action`, `sources` (`fileRoot`, `fileSourcesSharedDirs`, `maxSpecBytes`, `maxConcurrentLargeImports`, `remote`), `leaderElection`, `logFormat`, `reconcile`. Listen addresses, TLS paths, data-plane Service and selector and the license Secret are set by the chart |

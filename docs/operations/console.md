@@ -115,12 +115,17 @@ console to the same minor version together; the chart refuses a `console.image.t
     kubectl -n fastwaf-console create secret generic fastwaf-console-oidc --from-literal=client-secret=...
     ```
 
+    Also create the Secret with the access token for the Enterprise image in this namespace, see
+    [Access to the Enterprise image](../editions.md#access-to-the-enterprise-image).
+
     Create the matching database and logins in your PostgreSQL first; the `owner` login owns the schema.
 
 2. Enable the console in your values:
 
     ```yaml
     edition: enterprise
+    imagePullSecrets:
+      - name: fastwaf-registry
     license:
       existingSecret: fastwaf-license
     console:

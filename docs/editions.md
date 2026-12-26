@@ -51,16 +51,75 @@ Enterprise feed adds delivery (automatic, staged and pinned), not different rule
 | Edition | Image |
 |---|---|
 | Community | `docker.io/franshub/fastwaf` |
-| Enterprise | `docker.io/franshub/fastwaf-enterprise` |
+| Enterprise | `docker.io/franshub/fastwaf-enterprise` (private, see [Access to the Enterprise image](#access-to-the-enterprise-image)) |
 
 The Community image contains no Enterprise code. The Enterprise image without a license behaves exactly like Community,
 so you can deploy it in advance. Both use the same chart and the same tag:
 
 ```yaml
 edition: enterprise
+imagePullSecrets:
+  - name: fastwaf-registry
 license:
   existingSecret: fastwaf-license
 ```
+
+## Access to the Enterprise image
+
+The Enterprise image is in a private Docker Hub repository. With your license you get an access token that can only pull
+this image. The chart and the Community image are public and need no token.
+
+1. Create the namespace if it does not exist yet, then store the token in a Secret in the namespace of the release. The
+   user name is always `franshub`; the token is the password. `read -rs` keeps the token out of the shell history:
+
+    ```sh
+    kubectl create namespace fastwaf-system
+    read -rs FASTWAF_TOKEN
+    kubectl -n fastwaf-system create secret docker-registry fastwaf-registry \
+      --docker-server=https://index.docker.io/v1/ --docker-username=franshub --docker-password="$FASTWAF_TOKEN"
+    unset FASTWAF_TOKEN
+    ```
+
+2. Name the Secret in your values and set the edition:
+
+    ```yaml
+    edition: enterprise
+    imagePullSecrets:
+      - name: fastwaf-registry
+    ```
+
+3. Install or upgrade with these values, then check that the pods start:
+
+    ```sh
+    helm upgrade --install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system \
+      --reset-then-reuse-values -f values.yaml
+    kubectl -n fastwaf-system get pods
+    ```
+
+The controller, the data plane and the rule feed use the Secret. The controller passes its name on to the proxies of
+[FastWAF's own gateway](gateway/index.md), which run in the same namespace, so the namespaces of your applications need
+no copy.
+
+The [console](operations/console.md) runs in a namespace of its own (`console.namespace`). If you enable it, create the
+Secret there under the same name as well.
+
+**A pod stays in `ImagePullBackOff`.** `kubectl -n fastwaf-system describe pod <pod>` shows the reason.
+`pull access denied` or `unauthorized` means that the Secret is missing, is in another namespace, has another server or
+user name, or that the token has expired.
+
+**Replacing a token.** Write the new token into the same Secret, in each namespace that has it. Pods that run are not affected and need no restart; the
+token is only used when a node pulls the image.
+
+```sh
+read -rs FASTWAF_TOKEN
+kubectl -n fastwaf-system create secret docker-registry fastwaf-registry \
+  --docker-server=https://index.docker.io/v1/ --docker-username=franshub --docker-password="$FASTWAF_TOKEN" \
+  --dry-run=client -o yaml | kubectl apply -f -
+unset FASTWAF_TOKEN
+```
+
+**Your own registry.** To keep a copy, for example for a cluster without internet access, copy the image there and set
+`image.enterpriseRepository` to its address. `imagePullSecrets` then names the Secret for your registry.
 
 ## The offline license
 
@@ -69,7 +128,8 @@ A license is a signed JSON file. Verification is entirely local.
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
 helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values \
-  --set edition=enterprise --set license.existingSecret=fastwaf-license
+  --set edition=enterprise --set license.existingSecret=fastwaf-license \
+  --set 'imagePullSecrets[0].name=fastwaf-registry'
 ```
 
 - **A Secret, nothing else.** The controller reads the Secret through the API (a Role allows `get` on that one
