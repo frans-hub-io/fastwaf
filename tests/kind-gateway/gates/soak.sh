@@ -105,9 +105,9 @@ if [ "$load" = fleet ]; then
 else
   for p in $(k -n "$GNS" get pods -l run=soak -o name); do k -n "$GNS" logs "$p" > "$WORK/soak-${p#pod/}.log" 2>&1 || true; done
   k -n "$GNS" get pods -l run=soak -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.phase}{" "}{.status.containerStatuses[0].restartCount}{"\n"}{end}' > "$GOUT/bench-pods.txt"
-  k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
 fi
 SOAK_SAMPLE_S=$SAMPLE_S SOAK_ROTATE_MS=$ROT_MS SOAK_MIN_SESSIONS=${SOAK_MIN_SESSIONS:-2000} python3 "$G/soak_analyse.py" "$GOUT" "$WORK" "$open" "$toggles" "$rotations" >> "$GOUT/results.tsv"
+[ "$load" = fleet ] || k -n "$GNS" delete pod -l run=soak --wait=false > /dev/null
 cat "$GOUT/results.tsv"
 if [ "$load" = fleet ]; then
   note "- Load: \`soak_fleet.py\` (raw MQTT clients, asyncio) in four processes in the harness pod: $(( pairs * per )) subscribers (soak/<i>, QoS 1), $(( pairs * per )) publishers (1 message/s each, 256 B, QoS 1, to soak/<i>, so each message has one subscriber), $(( idle_pods * idle )) idle sessions on the TCP listener and $(( idle_pods * idle )) sessions on the TLS Terminate listener (SNI mqtt.example.com) that each send and receive one 17 KiB message after connecting (one full-size TLS record each way) and then stay idle; even-numbered sessions use MQTT 5, odd-numbered MQTT 3.1.1; a closed session reconnects after 1 s. All through the Gateway Service ClusterIP to 2 proxy replicas and Mosquitto 2.1.0."

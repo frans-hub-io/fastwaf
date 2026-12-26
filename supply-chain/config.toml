@@ -74,6 +74,10 @@ criteria = "safe-to-deploy"
 version = "1.0.105"
 criteria = "safe-to-deploy"
 
+[[exemptions.apollo-parser]]
+version = "0.8.7"
+criteria = "safe-to-deploy"
+
 [[exemptions.ar_archive_writer]]
 version = "0.5.5"
 criteria = "safe-to-deploy"
@@ -228,6 +232,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.core-foundation]]
 version = "0.10.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.countme]]
+version = "3.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.crc32fast]]
@@ -392,6 +400,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.h3-quinn]]
 version = "0.0.12"
+criteria = "safe-to-deploy"
+
+[[exemptions.hashbrown]]
+version = "0.14.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.hashbrown]]
@@ -842,6 +854,10 @@ criteria = "safe-to-deploy"
 version = "0.14.6"
 criteria = "safe-to-deploy"
 
+[[exemptions.prost-reflect]]
+version = "0.16.5"
+criteria = "safe-to-deploy"
+
 [[exemptions.prost-types]]
 version = "0.14.6"
 criteria = "safe-to-deploy"
@@ -928,6 +944,14 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rmcp]]
 version = "3.9.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.rowan]]
+version = "0.16.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.rustc-hash]]
+version = "1.1.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.rustc-hash]]
@@ -1084,6 +1108,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.synstructure]]
 version = "0.14.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.text-size]]
+version = "1.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.thiserror]]
