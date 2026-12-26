@@ -1,0 +1,91 @@
+name: feed
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - rules/cve/*.yaml
+      - rules/feed.pub
+      - scripts/ci/build-feed.py
+      - .github/workflows/feed.yml
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      first:
+        description: Start a new feed (only when nothing was published before)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+env:
+  GHCR_FEED: ghcr.io/frans-hub-io/fastwaf-feed
+
+jobs:
+  publish:
+    name: sign and publish the rule feed
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: feed
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: install tools
+        run: |
+          set -euo pipefail
+          scripts/ci/tools.sh oras
+          python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+      - name: fetch the published feed
+        env:
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FIRST: ${{ inputs.first }}
+        run: |
+          set -euo pipefail
+          oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$REGISTRY_TOKEN"
+          if [ "$FIRST" = true ]; then
+            if oras manifest fetch "$GHCR_FEED:stable" > /dev/null 2>&1; then
+              echo "::error::a feed is already published"
+              exit 1
+            fi
+          else
+            scripts/ci/retry.sh oras pull "$GHCR_FEED:stable" --output "$RUNNER_TEMP/previous"
+            base64 -d "$RUNNER_TEMP/previous/feed.json.sig" > "$RUNNER_TEMP/previous.sig"
+            openssl pkeyutl -verify -rawin -pubin -inkey rules/feed.pub \
+              -in "$RUNNER_TEMP/previous/feed.json" -sigfile "$RUNNER_TEMP/previous.sig"
+          fi
+      - name: build and sign
+        env:
+          FEED_SIGNING_KEY: ${{ secrets.FEED_SIGNING_KEY }}
+          FIRST: ${{ inputs.first }}
+        run: |
+          set -euo pipefail
+          from=(--previous "$RUNNER_TEMP/previous/feed.json")
+          if [ "$FIRST" = true ]; then
+            from=(--first)
+          fi
+          python3 -I scripts/ci/build-feed.py --packs rules/cve --public-key rules/feed.pub "${from[@]}" --out feed
+      - name: publish
+        run: |
+          set -euo pipefail
+          sequence="$(python3 -I -c 'import json; print(json.load(open("feed/feed.json"))["sequence"])')"
+          cd feed
+          ../scripts/ci/retry.sh oras push "$GHCR_FEED:$sequence" \
+            --annotation "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --annotation "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --annotation "org.opencontainers.image.licenses=Apache-2.0" \
+            feed.json feed.json.sig
+          ../scripts/ci/retry.sh oras tag "$GHCR_FEED:$sequence" stable
+          oras pull "$GHCR_FEED:stable" --output "$RUNNER_TEMP/check"
+          cmp feed.json "$RUNNER_TEMP/check/feed.json"
+          cmp feed.json.sig "$RUNNER_TEMP/check/feed.json.sig"

@@ -163,6 +163,13 @@ clusters a Secret with `username` and a `password` that has `read:packages`, and
 The registry redirects downloads to another of its hosts, and the addresses of both change. `networkPolicy.feedEgress`
 must allow HTTPS to them.
 
+### The FransHub feed
+
+FransHub publishes its feed as `ghcr.io/frans-hub-io/fastwaf-feed:stable` from the first release with the rule feed. The
+workflow `feed.yml` of the public repository builds it from `rules/cve` every week and whenever a pack changes, and checks
+the signature with [`rules/feed.pub`](https://github.com/frans-hub-io/fastwaf/blob/main/rules/feed.pub). Put this public key
+in `feed.publicKey`. The feed holds the CVE rule packs; add an IP reputation list with a feed of your own.
+
 ## The document
 
 ```json

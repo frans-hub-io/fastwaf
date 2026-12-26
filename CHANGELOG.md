@@ -12,6 +12,7 @@ manifests that use ConfigMap references must be converted with `fastwaf migrate 
 
 ### Added
 
+- The FransHub rule feed is built from `rules/cve`, signed and published to GHCR every week and after each pack change.
 - Chart value `dataplane.enabled` (default `true`). `false` installs no shared data plane, for installations that only
   serve FastWAF's own Gateways.
 - Gateway controller: `HTTP` and `HTTPS` listeners, `HTTPRoute`, `GRPCRoute` and `BackendTLSPolicy`. HTTPS and TLS
