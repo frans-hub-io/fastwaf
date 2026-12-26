@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-27
+
 User configuration moves from ConfigMaps and Helm values into objects of its own. The `v1alpha1` API changes in place, and
 manifests that use ConfigMap references must be converted with `fastwaf migrate config-maps` (see
 [Upgrades](docs/operations/upgrades.md#configuration-in-configmaps)).
@@ -506,7 +508,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.2.0
 [0.1.4]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.4
 [0.1.3]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.3
 [0.1.2]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.2

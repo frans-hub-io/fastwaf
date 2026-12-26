@@ -16,10 +16,10 @@ transparency log), so you can check where an artifact came from before you run i
 The signing identity of every release artifact is the release workflow at the release tag:
 
 ```text
-https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.1.4
+https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v0.2.0
 ```
 
-with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.1.4` with the version you verify. To
+with the OIDC issuer `https://token.actions.githubusercontent.com`. Replace `v0.2.0` with the version you verify. To
 accept any release of this repository, use `--certificate-identity-regexp` with
 `^https://github\.com/frans-hub-io/fastwaf/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`.
 

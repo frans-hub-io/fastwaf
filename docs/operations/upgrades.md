@@ -3,9 +3,16 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 -n fastwaf-system --reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values
 ```
 
+- `--reset-then-reuse-values` (Helm 3.14 or later) keeps your values and takes the defaults of the new chart for the
+  settings it adds. With `--reuse-values`
+  the upgrade from 0.1 fails, because it also brings back settings that the chart no longer has.
+- 0.2 refuses values that it does not know. Remove these from your own values first: `cvePacks.configMapName`,
+  `console.access`, `console.approvals`, `console.writeNamespaces`, `console.siem`,
+  `console.hub.clusters` and `console.networkPolicy.federationFrom`. `cvePacks.source: chart` becomes `builtin`. The
+  [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) names what replaces them.
 - Rolling updates keep capacity. The controller and the data plane may differ by one minor version during an upgrade.
 - Snapshot objects carry a format version; the data plane reads the current and the previous format, and the
   controller sends the highest format both sides support. Upgrade in any order within one minor.

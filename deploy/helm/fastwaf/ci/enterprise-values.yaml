@@ -10,7 +10,7 @@ dataplane:
 image:
   repository: docker.io/franshub/fastwaf
   enterpriseRepository: docker.io/franshub/fastwaf-enterprise
-  tag: 0.1.0
+  tag: 0.2.0
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
   pullPolicy: IfNotPresent
 license:

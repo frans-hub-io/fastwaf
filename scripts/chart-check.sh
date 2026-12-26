@@ -104,7 +104,7 @@ grep -q '"san": "fastwaf-console-collector.fastwaf-console.svc"' "$c" || fail "t
 grep -q 'mountPath: /etc/fastwaf/console-ca' "$c" || fail "the data plane does not mount the console CA"
 if grep -q 'decision-stream\|console-ca' "$out/enterprise.yaml"; then fail "the decision stream or the console CA is rendered without the console"; fi
 grep -q '"engine": "greptimedb"' "$c" || fail "store.events.engine greptimedb is not rendered"
-grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.1.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
+grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.2.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
 grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
 t="$out/console-trial.yaml"
 grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"
@@ -141,7 +141,7 @@ reject_console() {
 }
 reject_console "console on community" --set edition=community --set license.existingSecret=
 reject_console "console without clusterName" --set console.clusterName=
-reject_console "console image of another minor" --set console.image.tag=0.2.0
+reject_console "console image of another minor" --set console.image.tag=0.3.0
 reject_console "console in the release namespace" --set console.namespace=fastwaf-system
 reject_console "console without a sign-in method" --set console.oidc.issuerUrl=
 reject_console "console OIDC without publicUrl" --set console.publicUrl=

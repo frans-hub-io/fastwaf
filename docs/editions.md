@@ -12,7 +12,7 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 
 | Area | Community | Enterprise |
 |---|---|---|
-| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth | same |
+| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth and [FastWAF's own gateway](gateway/index.md) (preview) | same |
 | `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
@@ -68,7 +68,7 @@ A license is a signed JSON file. Verification is entirely local.
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.1.4 -n fastwaf-system --reuse-values \
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values \
   --set edition=enterprise --set license.existingSecret=fastwaf-license
 ```
 
