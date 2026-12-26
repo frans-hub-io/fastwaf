@@ -33,6 +33,7 @@ NOT_CONFORMANT=${NOT_CONFORMANT-"
   UDPRouteReferenceGrant
   UDPRouteWeightedRouting
 "}
+WAITS_FOR_ALL_GATEWAYS=GatewayObservedGenerationBump
 
 mkdir -p "$OUT"
 work=$(mktemp -d)
@@ -195,20 +196,32 @@ if [[ " $RUNS " == *" smoke "* ]]; then
 fi
 
 if [[ " $RUNS " == *" conformance "* ]]; then
-  cname=fwgw-conformance
-  "$DOCKER" rm -f "$cname" > /dev/null 2>&1 || true
-  "$DOCKER" create --name "$cname" --network kind -v "$GO_CACHE_VOLUME:/go" -w /src \
-    -e KUBECONFIG=/src/kubeconfig -e GOFLAGS=-mod=mod "$GO_IMAGE" \
-    sh -c "mkdir -p /out && go test sigs.k8s.io/gateway-api/conformance -run '^TestConformance\$' -count=1 -v -timeout 80m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=${CONFORMANCE_VERSION:-dev} --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false ${CONFORMANCE_ARGS:-}" > /dev/null
-  "$DOCKER" cp "$here/conformance/." "$cname:/src" > /dev/null
-  "$DOCKER" cp "$work/kubeconfig.internal" "$cname:/src/kubeconfig" > /dev/null
-  rc=0
-  timeout 5400 "$DOCKER" start -a "$cname" > "$OUT/conformance.log" 2>&1 || rc=$?
-  "$DOCKER" cp "$cname:/out/report.yaml" "$OUT/report.yaml" > /dev/null 2>&1 || true
-  "$DOCKER" rm -f "$cname" > /dev/null
-  grep -E '^ *--- (PASS|FAIL|SKIP)' "$OUT/conformance.log" > "$OUT/conformance-tests.txt" || true
+  conformance() {
+    local out=$1 cname=fwgw-conformance
+    shift
+    "$DOCKER" rm -f "$cname" > /dev/null 2>&1 || true
+    "$DOCKER" create --name "$cname" --network kind -v "$GO_CACHE_VOLUME:/go" -w /src \
+      -e KUBECONFIG=/src/kubeconfig -e GOFLAGS=-mod=mod "$GO_IMAGE" \
+      sh -c "mkdir -p /out && go test sigs.k8s.io/gateway-api/conformance -run '^TestConformance\$' -count=1 -v -timeout 80m -args --gateway-class=fastwaf --conformance-profiles=GATEWAY-HTTP,GATEWAY-GRPC,GATEWAY-TLS,GATEWAY-TCP,GATEWAY-UDP --report-output=/out/report.yaml --organization=FransHub --project=fastwaf-gateway --url=https://github.com/frans-hub-io/fastwaf --version=${CONFORMANCE_VERSION:-dev} --contact=https://github.com/frans-hub-io/fastwaf/issues --cleanup-base-resources=false ${CONFORMANCE_ARGS:-} $*" > /dev/null
+    "$DOCKER" cp "$here/conformance/." "$cname:/src" > /dev/null
+    "$DOCKER" cp "$work/kubeconfig.internal" "$cname:/src/kubeconfig" > /dev/null
+    timeout 5400 "$DOCKER" start -a "$cname" > "$OUT/$out.log" 2>&1 || true
+    "$DOCKER" cp "$cname:/out/report.yaml" "$OUT/$out-report.yaml" > /dev/null 2>&1 || true
+    "$DOCKER" rm -f "$cname" > /dev/null
+    grep -E '^ *--- (PASS|FAIL|SKIP)' "$OUT/$out.log" > "$OUT/$out-tests.txt" || true
+  }
+  conformance conformance
+  mv "$OUT/conformance-report.yaml" "$OUT/report.yaml" 2> /dev/null || true
   row "conformance tests passed" "$(grep -cE '^    --- PASS' "$OUT/conformance-tests.txt" || true)" "recorded" INFO
   failed=$(sed -nE 's/^    --- FAIL: TestConformance\/([^ ]+).*/\1/p' "$OUT/conformance-tests.txt" | sort | tr '\n' ' ' | sed 's/ $//')
+  if [[ " $failed " == *" $WAITS_FOR_ALL_GATEWAYS "* ]]; then
+    row "$WAITS_FOR_ALL_GATEWAYS next to other tests" "failed" "repeated alone" INFO
+    conformance conformance-alone "--run-test=$WAITS_FOR_ALL_GATEWAYS"
+    if grep -q "^    --- PASS: TestConformance/$WAITS_FOR_ALL_GATEWAYS " "$OUT/conformance-alone-tests.txt"; then
+      row "$WAITS_FOR_ALL_GATEWAYS alone" "passed" "passed" PASS
+      failed=$(tr ' ' '\n' <<< "$failed" | sed "/^$WAITS_FOR_ALL_GATEWAYS\$/d" | tr '\n' ' ' | sed 's/ $//')
+    fi
+  fi
   check "conformance tests failed" "$failed" "$(tr -s ' \n' '\n' <<< "$NOT_CONFORMANT" | sed '/^$/d' | sort | tr '\n' ' ' | sed 's/ $//')"
   check "conformance suite finished" "$(grep -c '^--- \(PASS\|FAIL\): TestConformance ' "$OUT/conformance.log" || true)" 1
 fi

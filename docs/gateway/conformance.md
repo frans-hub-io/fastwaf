@@ -36,6 +36,10 @@ retries from the same socket gets the next reply. See [`spec.udp`](reference/lis
 `tests/kind-gateway/run.sh` in the repository creates a kind cluster, installs the chart, checks FastWAF's own Gateway and
 runs the suite. It fails when the set of failing tests differs from the one above.
 
+`GatewayObservedGenerationBump` waits up to 60 seconds until every Gateway in the namespace is programmed. The suite runs
+it in parallel with the two `ReferenceGrant` tests above, whose Gateways are never programmed and exist for the same 60
+seconds, so its result depends on which test starts first. When it fails, the script repeats it alone and uses that result.
+
 ## Supported features
 
 `status.supportedFeatures` of the GatewayClass:
