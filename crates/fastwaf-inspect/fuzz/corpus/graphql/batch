@@ -1,0 +1,1 @@
+[{"query": "{a}"}, {"query": "mutation M { b }", "variables": {"x": 1}}]
