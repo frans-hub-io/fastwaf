@@ -13,6 +13,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   [Access to own data](docs/guides/access-control.md).
 - `fastwaf tune` proposes exclusions from the requests that signature rules refused, and `fastwaf test --baseline`
   prints what a new policy refuses or passes differently. See [Tuning](docs/operations/tuning-exclusions.md).
+- MCP: the headers of protocol version 2026-07-28 must match the body, `minProtocolVersion` refuses older versions, and
+  `toolRules` gives tools only to callers with certain claims. See [MCP and LLM traffic](docs/guides/ai-traffic.md).
+- LLM: `tokenBudgets` limits the tokens of a user, an API key or an address in a period; with `distributed: true`
+  (Enterprise) over all pods. See [Token budgets](docs/guides/ai-traffic.md#token-budgets).
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27

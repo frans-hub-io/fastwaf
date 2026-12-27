@@ -22,7 +22,7 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 | Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
 | Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | yes | yes |
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | yes | yes |
-| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) | yes | yes |
+| [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) with rights to tools and token budgets | yes | yes |
 | [IP reputation](guides/ip-reputation.md) with your own address lists, [country and network rules](guides/geo.md), [TLS fingerprint rules](guides/tls-fingerprint.md), [login protection](guides/login-protection.md), [bot protection](guides/bot-protection.md) with a browser challenge, [API discovery](guides/api-discovery.md), [scanning of uploaded files](guides/file-scan.md), [access to own data](guides/access-control.md) by the token of the caller, [CSRF protection and security headers](guides/browser-security.md), [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
 | [Rate limits per user or API key](guides/rate-limit-identity.md) | yes | yes |
 | [Live view in the terminal](operations/watch.md) of allowed and blocked requests, `fastwaf watch` | yes | yes |

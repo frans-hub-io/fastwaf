@@ -38,6 +38,7 @@ pub mod response;
 pub mod scan;
 pub mod shape;
 pub mod shared;
+pub mod usage;
 
 pub use audit::{
     AuditBinding, AuditBindingKind, AuditDecision, AuditEvent, AuditNote, AuditOrigin, AuditPolicy,

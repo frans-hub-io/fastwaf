@@ -341,3 +341,139 @@ fn mistakes_in_a_rule_are_refused() {
         true
     ));
 }
+
+const MODERN: &str = "2026-07-28";
+
+fn modern(method: &str, params: &Value) -> Value {
+    let mut params = params.clone();
+    params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion": MODERN,
+        "io.modelcontextprotocol/clientCapabilities": {}});
+    json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+}
+
+fn mcp(settings: &Value) -> Arc<CompiledPolicy> {
+    let mut ir = json!({"paths": ["/mcp"], "maxBodyBytes": 100_000, "maxBatch": 5,
+        "maxArgumentBytes": 1000});
+    for (k, v) in settings.as_object().expect("settings") {
+        ir[k] = v.clone();
+    }
+    policy(
+        &registry(),
+        vec![
+            object(ids::CALLER, &caller()),
+            object(ids::AI_TRAFFIC, &json!({"mcp": ir})),
+        ],
+        |_| {},
+    )
+}
+
+fn post(
+    p: &Arc<CompiledPolicy>,
+    head: &[(&str, &str)],
+    body: &Value,
+) -> (Reason, Option<&'static str>, Verdict) {
+    let head: Vec<_> = [("content-type", "application/json")]
+        .into_iter()
+        .chain(head.iter().copied())
+        .collect();
+    let (tx, v) = request(p, "POST", "/mcp", &head, Some(body.to_string().as_bytes()));
+    (v.reason, tx.detail(), v)
+}
+
+#[test]
+fn mcp_headers_say_what_the_body_says() {
+    let p = mcp(&json!({}));
+    let call = modern("tools/call", &json!({"name": "search", "arguments": {}}));
+    let version = ("mcp-protocol-version", MODERN);
+    let method = ("mcp-method", "tools/call");
+    let name = ("mcp-name", "search");
+    let ok = post(&p, &[version, method, name], &call);
+    assert_eq!(ok.0, Reason::Allowed, "{:?}", ok.1);
+    let encoded = ("mcp-name", "=?base64?c2VhcmNo?=");
+    assert_eq!(
+        post(&p, &[version, method, encoded], &call).0,
+        Reason::Allowed
+    );
+
+    for bad in [
+        vec![],
+        vec![method, name],
+        vec![version, name],
+        vec![version, method],
+        vec![version, method, name, name],
+        vec![version, method, ("mcp-name", "Search")],
+        vec![version, method, ("mcp-name", "=?base64?%%?=")],
+        vec![version, ("mcp-method", "tools/list"), name],
+        vec![("mcp-protocol-version", "2025-11-25"), method, name],
+        vec![
+            version,
+            ("mcp-protocol-version", "2025-11-25"),
+            method,
+            name,
+        ],
+    ] {
+        let (reason, code, v) = post(&p, &bad, &call);
+        assert_eq!(
+            (reason, code, v.status),
+            (Reason::ProtocolViolation, Some("mcp.headers"), 400),
+            "{bad:?}"
+        );
+    }
+    let read = modern("resources/read", &json!({"uri": "file:///a"}));
+    let head = [
+        version,
+        ("mcp-method", "resources/read"),
+        ("mcp-name", "file:///a"),
+    ];
+    assert_eq!(post(&p, &head, &read).0, Reason::Allowed);
+    let list = modern("tools/list", &json!({}));
+    let head = [version, ("mcp-method", "tools/list")];
+    assert_eq!(post(&p, &head, &list).0, Reason::Allowed);
+    let bare = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+    assert_eq!(post(&p, &head, &bare).1, Some("mcp.headers"));
+    let note = json!({"jsonrpc": "2.0", "method": "notifications/cancelled"});
+    assert_eq!(post(&p, &[version], &note).0, Reason::Allowed);
+    assert_eq!(post(&p, &[version], &json!([note])).1, Some("mcp.batch"));
+}
+
+#[test]
+fn older_mcp_versions_pass_unless_the_policy_wants_a_newer_one() {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "search", "arguments": {}}});
+    let old = ("mcp-protocol-version", "2025-11-25");
+    let p = mcp(&json!({}));
+    for head in [vec![], vec![old]] {
+        assert_eq!(post(&p, &head, &call).0, Reason::Allowed);
+    }
+    let wrong = [old, ("mcp-name", "other")];
+    assert_eq!(post(&p, &wrong, &call).1, Some("mcp.headers"));
+    let p = mcp(&json!({"minVersion": MODERN}));
+    for head in [vec![], vec![old]] {
+        let (_, code, v) = post(&p, &head, &call);
+        assert_eq!((code, v.status), (Some("mcp.version"), 400));
+    }
+}
+
+#[test]
+fn a_tool_needs_the_rights_of_the_caller() {
+    let p = mcp(&json!({"toolRules": [
+        {"name": "refunds", "tools": ["refund*"],
+         "require": [{"claim": "scope", "is": {"anyOf": ["orders:refund"]}}]}
+    ]}));
+    let call = |tool: &str, scope: Option<&str>| {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": tool, "arguments": {}}});
+        let auth = scope.map(|s| token(&json!({"sub": "u1", "scope": s})));
+        let head: Vec<_> = auth.iter().map(|a| ("authorization", a.as_str())).collect();
+        let (_, code, v) = post(&p, &head, &body);
+        (code, v.status)
+    };
+    assert_eq!(call("refund_order", Some("a orders:refund")).0, None);
+    assert_eq!(call("search", None).0, None);
+    assert_eq!(call("refund_order", Some("a")), (Some("mcp.toolRule"), 403));
+    assert_eq!(
+        call(" Refund_order", Some("a")),
+        (Some("mcp.toolRule"), 403)
+    );
+    assert_eq!(call("refund_order", None), (Some("mcp.token"), 401));
+}

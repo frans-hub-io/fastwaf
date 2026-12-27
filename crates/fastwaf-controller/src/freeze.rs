@@ -8,6 +8,7 @@
 //! |---|---|
 //! | an `openapi.sources[]` item with any Enterprise field (`url`, `git`, `oci`, `refreshInterval`, `signature`) | `spec.defaults.openapi.sources[<name>]` |
 //! | a `rateLimits[]` item with `distributed: true` | `spec.defaults.rateLimits[<name>]` |
+//! | a `protocols.ai.llm.tokenBudgets[]` item with `distributed: true` | `spec.defaults.protocols.ai.llm.tokenBudgets[<name>]` |
 //! | `payloadCapture` | `spec.defaults.payloadCapture` |
 //! | a field owned by a policy extension (outside the fields above) | `spec.defaults.<pointer as dotted path>` |
 //!
@@ -38,7 +39,7 @@ use serde_json::Value;
 use crate::crd::FastWafPolicySpec;
 use crate::entitlements::{
     EnterpriseField, EntitlementState, LicenseStatus, enterprise_fields_with, pointer_path,
-    strip_enterprise_with,
+    strip_enterprise_with, token_budgets,
 };
 use crate::plugin::PolicyExtension;
 
@@ -133,7 +134,13 @@ struct StoredForm {
     entries: Vec<SubsetEntry>,
 }
 
-const CRD_POINTERS: [&str; 3] = ["/openapi/sources", "/rateLimits", "/payloadCapture"];
+const TOKEN_BUDGETS: &str = "/protocols/ai/llm/tokenBudgets";
+const CRD_POINTERS: [&str; 4] = [
+    "/openapi/sources",
+    "/rateLimits",
+    TOKEN_BUDGETS,
+    "/payloadCapture",
+];
 
 fn covered_by_crd(ptr: &str) -> bool {
     CRD_POINTERS
@@ -181,6 +188,18 @@ impl EnterpriseSubset {
                         index: i,
                         features: BTreeSet::from([Feature::RatelimitDistributed]),
                         value: serde_json::to_value(rl).unwrap_or_default(),
+                    });
+                }
+            }
+            for (i, b) in token_budgets(s).iter().enumerate() {
+                if b.distributed == Some(true) {
+                    out.push(SubsetEntry {
+                        section,
+                        pointer: TOKEN_BUDGETS.into(),
+                        item: Some(b.name.clone()),
+                        index: i,
+                        features: BTreeSet::from([Feature::RatelimitDistributed]),
+                        value: serde_json::to_value(b).unwrap_or_default(),
                     });
                 }
             }
@@ -797,6 +816,36 @@ mod tests {
         let d = decide(&s2, &[], &frozen(), Some(&stored));
         assert_eq!(d.license_required.len(), 1);
         assert_eq!(sources(&d.spec), vec!["b:community"]);
+    }
+
+    #[test]
+    fn a_shared_token_budget_keeps_applying_and_the_rest_needs_no_license() {
+        let of = |shared: Option<bool>, tokens: i64| {
+            let s: crate::crd::PolicySettings =
+                serde_json::from_value(serde_json::json!({"protocols": {"ai": {
+                "llm": {"tokenBudgets": [{"name": "a", "key": "clientIP", "tokens": tokens,
+                                          "distributed": shared}]}}}}))
+                .unwrap();
+            FastWafPolicySpec {
+                defaults: Some(s),
+                ..spec(vec![], vec![])
+            }
+        };
+        let e = ent(&[Feature::RatelimitDistributed], true, LicenseStatus::Valid);
+        let s = of(Some(true), 5);
+        let stored = decide(&s, &[], &e, None).store.unwrap();
+        assert_eq!(stored.entries.len(), 1);
+        let d = decide(&s, &[], &frozen(), Some(&stored));
+        assert!(d.license_required.is_empty());
+        assert_eq!(d.spec, s);
+        let d = decide(&of(None, 5), &[], &frozen(), None);
+        assert!(d.license_required.is_empty());
+        let d = decide(&s, &[], &frozen(), None);
+        assert_eq!(
+            d.license_required[0].path,
+            "spec.defaults.protocols.ai.llm.tokenBudgets[a]"
+        );
+        assert_eq!(d.spec, of(None, 5));
     }
 
     #[test]

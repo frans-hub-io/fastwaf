@@ -15,7 +15,7 @@
 //! | scalars (including `virtualPatchDefaults`) | replace |
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
 //! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
@@ -424,6 +424,8 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec, overrides: bool) {
             set(&mut d.max_body_bytes, &s.max_body_bytes);
             set(&mut d.max_batch, &s.max_batch);
             set(&mut d.max_argument_bytes, &s.max_argument_bytes);
+            set(&mut d.min_protocol_version, &s.min_protocol_version);
+            keyed(&mut d.tool_rules, &s.tool_rules, |r| r.name.clone());
         });
         deep(&mut d.llm, &s.llm, |d: &mut LlmSpec, s| {
             set(&mut d.paths, &s.paths);
@@ -432,6 +434,7 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec, overrides: bool) {
             set(&mut d.max_messages, &s.max_messages);
             set(&mut d.max_prompt_chars, &s.max_prompt_chars);
             set(&mut d.max_output_tokens, &s.max_output_tokens);
+            keyed(&mut d.token_budgets, &s.token_budgets, |b| b.name.clone());
         });
         set(&mut d.prompt_injection, &s.prompt_injection);
     });

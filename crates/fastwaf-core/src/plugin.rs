@@ -124,6 +124,8 @@ pub struct PluginRegistry {
     pub guards: Vec<Arc<dyn RequestGuard>>,
     /// Message inspectors.
     pub message_inspectors: Vec<Arc<dyn MessageInspector>>,
+    /// Counters that all pods share.
+    pub usage: Option<Arc<dyn crate::usage::SharedUsage>>,
 }
 
 impl PluginRegistry {

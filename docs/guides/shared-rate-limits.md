@@ -15,6 +15,9 @@ spec:
       - {name: login, key: clientIP, requests: 20, period: 1m, distributed: true}
 ```
 
+The same field in [`protocols.ai.llm.tokenBudgets`](ai-traffic.md#token-budgets) counts LLM tokens over all pods. Pods exchange
+their numbers in the background, so a budget can be exceeded by what is used within about a second.
+
 ## Connect the server
 
 Set the server in the Helm values. Password, CA certificate and key come from Secrets in the release namespace:

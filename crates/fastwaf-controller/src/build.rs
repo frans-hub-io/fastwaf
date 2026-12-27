@@ -2104,6 +2104,11 @@ impl Resolver {
         };
         out.inspection.geo = self.geo;
         out.inspection.file_scan = self.file_scan;
+        out.inspection.distributed = if self.gateway_proxies {
+            self.distributed.gateway_proxies
+        } else {
+            self.distributed.shared_data_plane
+        };
         let max = self.limits.max_document_bytes;
         let described = [
             (

@@ -11,12 +11,13 @@ use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
     AccessControlIr, AccessRuleIr, AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr,
-    BotProtectionIr, BotRuleIr, BotSign, CheckAction, ClaimConditionIr, ClaimTestIr, CsrfIr,
-    DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, EnumerationIr, FileScanIr, GeoIr, GeoRuleIr,
-    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
-    LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
-    RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
-    SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, WebSocketIr, ids,
+    BotProtectionIr, BotRuleIr, BotSign, BudgetIr, BudgetKeyIr, CheckAction, ClaimConditionIr,
+    ClaimTestIr, CsrfIr, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, EnumerationIr, FileScanIr,
+    GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
+    LeakActionIr, LeaksIr, LlmBudgetIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr,
+    McpIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
+    ResponseValidationIr, SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr,
+    ToolRuleIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
@@ -24,12 +25,12 @@ use serde_json::Value;
 use crate::config::GeoDatabases;
 use crate::crd::{
     AccessControlSpec, AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec,
-    CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, CsrfSpec, DdosModeSpec, DlpActionSpec,
-    DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec, FrameOptions, GeoSpec, GraphQlSpec,
-    GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec, LoginProtectionSpec,
-    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
-    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec,
-    TlsFingerprintSpec, WebSocketSpec,
+    BudgetKeySpec, CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, ClaimValuesSpec,
+    CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
+    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
+    LlmSpec, LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
+    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
+    ResponseValidationSpec, SecurityHeadersSpec, TlsFingerprintSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -38,6 +39,19 @@ const MAX_KEYS: usize = 32;
 
 /// Where [`Documents::keys`] has the keys of `callerIdentity`; no name of a limit.
 pub const CALLER_KEYS: &str = "/callerIdentity";
+
+fn llm_paths() -> Vec<String> {
+    ["/v1/chat/completions", "/v1/messages", "/v1/completions"]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+fn claim_values(c: &ClaimValuesSpec) -> ClaimConditionIr {
+    ClaimConditionIr {
+        claim: c.claim.clone(),
+        is: ClaimTestIr::AnyOf(c.values.clone()),
+    }
+}
 
 /// What the references of the inspection fields resolved to.
 #[derive(Clone, Debug, Default)]
@@ -57,6 +71,8 @@ pub struct Documents {
     pub geo: GeoDatabases,
     /// How long the scanner of the data plane may take; zero without one.
     pub file_scan: std::time::Duration,
+    /// The data plane has counters that all pods share.
+    pub distributed: bool,
 }
 
 /// The plugin objects of one policy.
@@ -82,6 +98,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::GRPC => "protocols.grpc",
         ids::WEBSOCKET => "protocols.websocket",
         ids::AI_TRAFFIC => "protocols.ai",
+        ids::LLM_BUDGET | ids::LLM_USAGE => "protocols.ai.llm.tokenBudgets",
         ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
         ids::GEO => "geo",
         ids::TLS_FINGERPRINT => "tlsFingerprint",
@@ -113,7 +130,7 @@ pub struct Needs {
 fn needs_of(plugin: &str) -> Needs {
     let mut n = Needs::default();
     match plugin {
-        ids::RESPONSE_VALIDATION | ids::RESPONSE_DLP => {
+        ids::RESPONSE_VALIDATION | ids::RESPONSE_DLP | ids::LLM_USAGE => {
             n.response_headers = true;
             n.response_body = true;
         }
@@ -525,7 +542,7 @@ impl Builder {
         self.push(ids::WEBSOCKET, &ir);
     }
 
-    fn ai(&mut self, a: &AiTrafficSpec) {
+    fn ai(&mut self, a: &AiTrafficSpec, docs: &Documents, identified: bool) {
         if a.mcp.is_none() && a.llm.is_none() {
             self.inactive("protocols.ai", "it sets neither mcp nor llm");
             return;
@@ -543,15 +560,27 @@ impl Builder {
                 &at("maxArgumentBytes"),
                 ir.max_argument_bytes,
             );
+            ir.min_version = m.min_protocol_version.clone().unwrap_or_default();
+            ir.tool_rules = m
+                .tool_rules
+                .iter()
+                .flatten()
+                .map(|r| ToolRuleIr {
+                    name: r.name.clone(),
+                    tools: r.tools.clone(),
+                    require: r.require.iter().map(claim_values).collect(),
+                })
+                .collect();
+            if !ir.tool_rules.is_empty() && !identified {
+                self.cx
+                    .errors
+                    .push(bad(&at("toolRules"), "requires callerIdentity"));
+            }
             ir
         });
         let llm = a.llm.as_ref().map(|l| {
             let at = |f: &str| format!("/protocols/ai/llm/{f}");
-            let mut ir = LlmIr::new(l.paths.clone().unwrap_or_else(|| {
-                ["/v1/chat/completions", "/v1/messages", "/v1/completions"]
-                    .map(str::to_owned)
-                    .to_vec()
-            }));
+            let mut ir = LlmIr::new(l.paths.clone().unwrap_or_else(llm_paths));
             ir.models = l.models.clone().unwrap_or_default();
             ir.max_body_bytes =
                 self.bytes(&l.max_body_bytes, &at("maxBodyBytes"), ir.max_body_bytes);
@@ -593,6 +622,65 @@ impl Builder {
                 prompt_injection,
             },
         );
+        if let Some(l) = a.llm.as_ref().filter(|l| l.token_budgets.is_some()) {
+            self.budgets(l, docs, identified);
+        }
+    }
+
+    fn budgets(&mut self, l: &LlmSpec, docs: &Documents, identified: bool) {
+        let mut ir = LlmBudgetIr {
+            paths: l.paths.clone().unwrap_or_else(llm_paths),
+            budgets: Vec::new(),
+        };
+        for (i, b) in l.token_budgets.iter().flatten().enumerate() {
+            let at = format!("/protocols/ai/llm/tokenBudgets/{i}");
+            let key = match (b.key, &b.claim, &b.header) {
+                (BudgetKeySpec::Claim, Some(c), None) if identified => {
+                    BudgetKeyIr::Claim(c.clone())
+                }
+                (BudgetKeySpec::Claim, Some(_), None) => {
+                    self.cx
+                        .errors
+                        .push(bad(&at, "key claim requires callerIdentity"));
+                    continue;
+                }
+                (BudgetKeySpec::Header, None, Some(h)) => BudgetKeyIr::Header(h.clone()),
+                (BudgetKeySpec::ClientIp, None, None) => BudgetKeyIr::ClientIp,
+                _ => {
+                    self.cx.errors.push(bad(
+                        &at,
+                        "key claim requires only claim, key header only header, clientIP neither",
+                    ));
+                    continue;
+                }
+            };
+            let shared = b.distributed == Some(true);
+            if shared && !docs.distributed {
+                self.inactive(
+                    &format!("protocols.ai.llm.tokenBudgets[{}].distributed", b.name),
+                    "the data plane has no shared store, so each pod counts on its own",
+                );
+            }
+            ir.budgets.push(BudgetIr {
+                name: b.name.clone(),
+                key,
+                tokens: self.cx.int(Some(b.tokens), &format!("{at}/tokens"), 1),
+                period_ms: self
+                    .cx
+                    .duration(&b.period, &format!("{at}/period"), 24 * 3_600_000),
+                block: b.action != Some(BlockOrLog::Log),
+                shared: shared && docs.distributed,
+            });
+        }
+        if ir.budgets.is_empty() {
+            return;
+        }
+        self.push(ids::LLM_BUDGET, &ir);
+        self.push(ids::LLM_USAGE, &ir);
+        // Reading the usage changes nothing in an answer, so nothing has to wait for it.
+        self.out
+            .response
+            .get_or_insert_with(|| ResponseIr::new(ResponseBodyMode::Streamed));
     }
 
     /// The action of an `ipReputation` category or `geo` rule at `at`.
@@ -762,15 +850,7 @@ impl Builder {
                 path: r.path.clone(),
                 methods: r.methods.clone().unwrap_or_default(),
                 require,
-                unless: r
-                    .unless
-                    .iter()
-                    .flatten()
-                    .map(|c| ClaimConditionIr {
-                        claim: c.claim.clone(),
-                        is: ClaimTestIr::AnyOf(c.values.clone()),
-                    })
-                    .collect(),
+                unless: r.unless.iter().flatten().map(claim_values).collect(),
                 block: r.action.unwrap_or_default() == BlockOrLog::Block,
             });
         }
@@ -1106,7 +1186,7 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
             b.websocket(w);
         }
         if let Some(a) = p.ai.as_ref().filter(|a| on(a.enabled)) {
-            b.ai(a);
+            b.ai(a, docs, s.caller_identity.is_some());
         }
     }
     if let Some(r) = active_reputation(s) {
@@ -1209,7 +1289,12 @@ mod tests {
                 "graphql": {"maxDepth": 7, "fieldCosts": {"Query.search": 50}},
                 "grpc": {"maxMessageBytes": "1Mi", "unknownMethod": "block"},
                 "websocket": {"requireJson": true},
-                "ai": {"mcp": {"tools": ["search*"]}, "llm": {}, "promptInjection": {"action": "score", "score": 4}}
+                "ai": {"mcp": {"tools": ["search*"], "minProtocolVersion": "2026-07-28", "toolRules": [
+                        {"name": "refunds", "tools": ["refund*"], "require": [{"claim": "scope", "values": ["refund"]}]}
+                    ]}, "llm": {"tokenBudgets": [
+                        {"name": "user", "key": "claim", "claim": "sub", "tokens": 1000, "period": "1h", "distributed": true},
+                        {"name": "key", "key": "header", "header": "X-Api-Key", "tokens": 5, "action": "log"}
+                    ]}, "promptInjection": {"action": "score", "score": 4}}
             },
             "ipReputation": {"categories": {"tor": {"action": "tag", "tag": "tor"}, "gone": {"action": "block"}}},
             "geo": {"rules": [
@@ -1242,6 +1327,7 @@ mod tests {
         }));
         let docs = Documents {
             responses: vec![ResponseModelIr::default()],
+            distributed: false,
             graphql_schema: Some("type Query { search: Int }".into()),
             descriptor_set: Some("Cg==".into()),
             addresses: Some(IpSetIr {
@@ -1265,6 +1351,8 @@ mod tests {
                 ids::GRPC,
                 ids::WEBSOCKET,
                 ids::AI_TRAFFIC,
+                ids::LLM_BUDGET,
+                ids::LLM_USAGE,
                 ids::IP_REPUTATION,
                 ids::IP_REPUTATION_SET,
                 ids::GEO,
@@ -1302,6 +1390,20 @@ mod tests {
         assert_eq!(
             config(ids::AI_TRAFFIC)["promptInjection"],
             json!({"score": 4})
+        );
+        assert_eq!(config(ids::AI_TRAFFIC)["mcp"]["minVersion"], "2026-07-28");
+        assert_eq!(
+            config(ids::AI_TRAFFIC)["mcp"]["toolRules"],
+            json!([{"name": "refunds", "tools": ["refund*"],
+                    "require": [{"claim": "scope", "is": {"anyOf": ["refund"]}}]}])
+        );
+        assert_eq!(config(ids::LLM_BUDGET), config(ids::LLM_USAGE));
+        assert_eq!(
+            config(ids::LLM_BUDGET)["budgets"],
+            json!([
+                {"name": "user", "key": {"claim": "sub"}, "tokens": 1000, "periodMs": 3_600_000, "block": true, "shared": false},
+                {"name": "key", "key": {"header": "X-Api-Key"}, "tokens": 5, "periodMs": 86_400_000, "block": false, "shared": false}
+            ])
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
         assert_eq!(
@@ -1353,11 +1455,12 @@ mod tests {
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 4
-                && warnings[0].contains("category gone")
-                && warnings[1].contains("no network database")
-                && warnings[2].contains("no accountField")
-                && warnings[3].contains("botProtection"),
+            warnings.len() == 5
+                && warnings[0].contains("tokenBudgets[user].distributed")
+                && warnings[1].contains("category gone")
+                && warnings[2].contains("no network database")
+                && warnings[3].contains("no accountField")
+                && warnings[4].contains("botProtection"),
             "{warnings:?}"
         );
     }
@@ -1386,6 +1489,42 @@ mod tests {
         )
         .unwrap();
         assert!(b.extensions.is_empty() && b.warnings.is_empty(), "{b:?}");
+    }
+
+    #[test]
+    fn budgets_read_answers_without_holding_them_back() {
+        let llm = |v: Value| {
+            build(
+                &settings(json!({"protocols": {"ai": {"llm": {"tokenBudgets": [v]}}}})),
+                &Documents {
+                    distributed: true,
+                    ..Documents::default()
+                },
+            )
+        };
+        let b =
+            llm(json!({"name": "a", "key": "clientIP", "tokens": 9, "distributed": true})).unwrap();
+        assert!(b.warnings.is_empty(), "{:?}", b.warnings);
+        assert_eq!(b.response.unwrap().body_mode, ResponseBodyMode::Streamed);
+        assert_eq!(b.extensions[1].config["budgets"][0]["shared"], true);
+        for wrong in [
+            json!({"name": "a", "key": "claim", "claim": "sub", "tokens": 9}),
+            json!({"name": "a", "key": "header", "tokens": 9}),
+            json!({"name": "a", "key": "clientIP", "claim": "sub", "tokens": 9}),
+        ] {
+            let e = llm(wrong).unwrap_err();
+            assert_eq!(
+                e[0].pointer.as_deref(),
+                Some("/protocols/ai/llm/tokenBudgets/0")
+            );
+        }
+        let e = build(
+            &settings(json!({"protocols": {"ai": {"mcp": {"toolRules": [
+                {"name": "a", "tools": ["x"], "require": [{"claim": "scope", "values": ["x"]}]}]}}}})),
+            &Documents::default(),
+        )
+        .unwrap_err();
+        assert_eq!(e[0].pointer.as_deref(), Some("/protocols/ai/mcp/toolRules"));
     }
 
     #[test]

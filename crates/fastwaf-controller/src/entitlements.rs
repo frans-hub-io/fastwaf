@@ -329,6 +329,14 @@ pub fn pointer_path(ptr: &str) -> String {
         .collect()
 }
 
+/// `protocols.ai.llm.tokenBudgets`.
+pub(crate) fn token_budgets(s: &PolicySettings) -> &[crate::crd::TokenBudgetSpec] {
+    s.protocols
+        .as_ref()
+        .and_then(|p| p.ai.as_ref()?.llm.as_ref()?.token_budgets.as_deref())
+        .unwrap_or_default()
+}
+
 /// The blocks of the inspection plugins that `s` sets, as paths in the settings.
 pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     let mut out = Vec::new();
@@ -417,6 +425,14 @@ fn settings_fields(base: &str, s: &PolicySettings, out: &mut Vec<EnterpriseField
             push(format!("{p}.distributed"), Feature::RatelimitDistributed);
         }
     }
+    for (i, b) in token_budgets(s).iter().enumerate() {
+        if b.distributed == Some(true) {
+            push(
+                format!("{base}.protocols.ai.llm.tokenBudgets[{i}].distributed"),
+                Feature::RatelimitDistributed,
+            );
+        }
+    }
     if s.payload_capture.is_some() {
         push(
             format!("{base}.payloadCapture"),
@@ -493,6 +509,17 @@ fn strip_crd_enterprise(spec: &FastWafPolicySpec) -> FastWafPolicySpec {
             for rl in rls.iter_mut() {
                 rl.distributed = None;
             }
+        }
+        let llm = s
+            .protocols
+            .as_mut()
+            .and_then(|p| p.ai.as_mut()?.llm.as_mut());
+        for b in llm
+            .and_then(|l| l.token_budgets.as_mut())
+            .into_iter()
+            .flatten()
+        {
+            b.distributed = None;
         }
         s.payload_capture = None;
     }

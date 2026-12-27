@@ -494,6 +494,35 @@ pub struct McpSpec {
     /// Longest `arguments` of a tool call (default 256Ki).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_argument_bytes: Option<Quantity>,
+    /// Oldest protocol version, such as `2026-07-28`; a request with an older one or without
+    /// `MCP-Protocol-Version` is refused (default any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))]
+    pub min_protocol_version: Option<String>,
+    /// Tools that need claims of the caller. Every rule for a tool applies. Requires
+    /// `callerIdentity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "toolRules must be unique by name"}]))]
+    pub tool_rules: Option<Vec<ToolRuleSpec>>,
+}
+
+/// `protocols.ai.mcp.toolRules[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ToolRuleSpec {
+    /// Name, unique in the policy.
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
+    pub name: String,
+    /// Tools, in any letter case; an entry that ends with `*` is a prefix.
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 256)))]
+    pub tools: Vec<String>,
+    /// Conditions on the token; all must hold.
+    #[schemars(length(min = 1, max = 8))]
+    pub require: Vec<ClaimValuesSpec>,
 }
 
 /// `protocols.ai.llm`.
@@ -529,6 +558,72 @@ pub struct LlmSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0, max = 1000000000))]
     pub max_output_tokens: Option<i64>,
+    /// How many tokens a caller may use in a period. The usage is read from the answers, so the
+    /// request that uses up a budget is still answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "tokenBudgets must be unique by name"}]))]
+    pub token_budgets: Option<Vec<TokenBudgetSpec>>,
+}
+
+/// `protocols.ai.llm.tokenBudgets[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.key == 'claim') == has(self.claim)", "message": "key claim requires claim, and claim requires key claim"},
+    {"rule": "(self.key == 'header') == has(self.header)", "message": "key header requires header, and header requires key header"}
+]))]
+pub struct TokenBudgetSpec {
+    /// Name, unique in the policy; the audit log shows `llm-budget.<name>`.
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
+    pub name: String,
+    /// Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or
+    /// `clientIP`. A request without the claim or header counts for its client address.
+    pub key: BudgetKeySpec,
+    /// The claim, such as `sub`, or a JSON pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 256))]
+    pub claim: Option<String>,
+    /// The header with the API key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 256),
+        regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
+    )]
+    pub header: Option<String>,
+    /// Tokens of prompts and answers together in one `period`.
+    #[schemars(range(min = 1, max = 1000000000000_i64))]
+    pub tokens: i64,
+    /// Length of the period (default `24h`). Periods count from 1970-01-01 UTC, so `1h` begins
+    /// at full hours and `24h` at midnight UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 32), regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1m') && duration(self) <= duration('744h')", "message": "period must be between 1m and 744h"}]))]
+    pub period: Option<String>,
+    /// `block` (default, 429) or `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<BlockOrLog>,
+    /// Counts over all pods (Enterprise, `ratelimit.distributed`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distributed: Option<bool>,
+}
+
+/// `protocols.ai.llm.tokenBudgets[].key`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum BudgetKeySpec {
+    /// A claim of the verified token.
+    #[serde(rename = "claim")]
+    Claim,
+    /// A request header.
+    #[serde(rename = "header")]
+    Header,
+    /// The client address.
+    #[default]
+    #[serde(rename = "clientIP")]
+    ClientIp,
 }
 
 /// `protocols.ai.promptInjection`.

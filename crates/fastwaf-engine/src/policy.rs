@@ -667,11 +667,14 @@ fn compile_extensions(
             })),
         }
     }
+    let scope = scope_of(ir);
     for object in &present {
         let id = object.plugin;
         let cx = PluginContext {
             object: *object,
             objects: &present,
+            scope: &scope,
+            usage: registry.usage.as_ref(),
         };
         if let Some(d) = registry.detector(id) {
             keep(d.compile(object.config), id, &mut out.detectors, diags);
@@ -693,6 +696,13 @@ fn compile_extensions(
         }
     }
     out
+}
+
+/// The most specific policy: what counters of equal names belong to.
+fn scope_of(ir: &PolicyIr) -> String {
+    ir.origins
+        .first()
+        .map_or_else(|| "-".to_owned(), |o| o.key.to_string())
 }
 
 fn is_exporter(registry: &PluginRegistry, id: &str) -> bool {
@@ -717,10 +727,7 @@ fn compile_limiters(
         .limiter_backend(LocalLimiterBackend::ID)
         .cloned()
         .unwrap_or(builtin);
-    let scope = ir
-        .origins
-        .first()
-        .map_or_else(|| "-".to_owned(), |o| o.key.to_string());
+    let scope = scope_of(ir);
     let mut out = Vec::with_capacity(ir.rate_limits.len());
     for (i, rule) in ir.rate_limits.iter().enumerate() {
         let chosen = match ir.rate_limit_options.get(&rule.name) {

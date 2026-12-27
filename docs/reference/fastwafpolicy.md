@@ -516,12 +516,28 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.llm.maxPromptChars` | integer (int64) |  |  | min 1; max 100000000 | Most characters of prompt text (default 1000000). |
 | `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
 | `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`); `/*` at the end covers everything below. |
+| `protocols.ai.llm.tokenBudgets` | []object |  |  | minItems 1; maxItems 8 | How many tokens a caller may use in a period. The usage is read from the answers, so the request that uses up a budget is still answered. |
+| `protocols.ai.llm.tokenBudgets[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `protocols.ai.llm.tokenBudgets[].claim` | string |  |  | minLength 1; maxLength 256 | The claim, such as `sub`, or a JSON pointer. |
+| `protocols.ai.llm.tokenBudgets[].distributed` | boolean |  |  |  | Counts over all pods (Enterprise, `ratelimit.distributed`). |
+| `protocols.ai.llm.tokenBudgets[].header` | string |  |  | minLength 1; maxLength 256; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | The header with the API key. |
+| `protocols.ai.llm.tokenBudgets[].key` | string | yes |  | one of: `claim`, `header`, `clientIP` | Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or `clientIP`. A request without the claim or header counts for its client address. |
+| `protocols.ai.llm.tokenBudgets[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy; the audit log shows `llm-budget.<name>`. |
+| `protocols.ai.llm.tokenBudgets[].period` | string |  |  | maxLength 32; pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Length of the period (default `24h`). Periods count from 1970-01-01 UTC, so `1h` begins at full hours and `24h` at midnight UTC. |
+| `protocols.ai.llm.tokenBudgets[].tokens` | integer (int64) | yes |  | min 1; max 1000000000000 | Tokens of prompts and answers together in one `period`. |
 | `protocols.ai.mcp` | object |  |  |  | Model Context Protocol servers. |
 | `protocols.ai.mcp.maxArgumentBytes` | int or string |  |  |  | Longest `arguments` of a tool call (default 256Ki). |
 | `protocols.ai.mcp.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most messages in a batch (default 20). |
 | `protocols.ai.mcp.maxBodyBytes` | int or string |  |  |  | Longest request body (default 1Mi). |
 | `protocols.ai.mcp.methods` | []string |  |  | minItems 1; maxItems 256 | Allowed methods; an entry that ends with `*` is a prefix (default every method). |
+| `protocols.ai.mcp.minProtocolVersion` | string |  |  | pattern `^[0-9]{4}-[0-9]{2}-[0-9]{2}$` | Oldest protocol version, such as `2026-07-28`; a request with an older one or without `MCP-Protocol-Version` is refused (default any). |
 | `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below. |
+| `protocols.ai.mcp.toolRules` | []object |  |  | minItems 1; maxItems 64 | Tools that need claims of the caller. Every rule for a tool applies. Requires `callerIdentity`. |
+| `protocols.ai.mcp.toolRules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
+| `protocols.ai.mcp.toolRules[].require` | []object | yes |  | minItems 1; maxItems 8 | Conditions on the token; all must hold. |
+| `protocols.ai.mcp.toolRules[].require[].claim` | string | yes |  | minLength 1; maxLength 256 | Name of the claim, or a JSON pointer such as `/realm_access/roles`. |
+| `protocols.ai.mcp.toolRules[].require[].values` | []string | yes |  | minItems 1; maxItems 32 | The claim has one of these values. `scope` and `scp` are read as lists with spaces. |
+| `protocols.ai.mcp.toolRules[].tools` | []string | yes |  | minItems 1; maxItems 64 | Tools, in any letter case; an entry that ends with `*` is a prefix. |
 | `protocols.ai.mcp.tools` | []string |  |  | minItems 1; maxItems 256 | Tools a `tools/call` may name; same form (default every tool). |
 | `protocols.ai.promptInjection` | object |  |  |  | Signals of prompt injection in tool arguments and prompts. |
 | `protocols.ai.promptInjection.action` | string |  |  | one of: `ignore`, `count`, `score` | What a prompt-injection signal does. |
@@ -566,8 +582,13 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `protocols.ai.llm` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
+| `protocols.ai.llm.tokenBudgets` | `self.all(a, self.exists_one(b, a.name == b.name))` | tokenBudgets must be unique by name |
+| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'claim') == has(self.claim)` | key claim requires claim, and claim requires key claim |
+| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'header') == has(self.header)` | key header requires header, and header requires key header |
+| `protocols.ai.llm.tokenBudgets[].period` | `duration(self) >= duration('1m') && duration(self) <= duration('744h')` | period must be between 1m and 744h |
 | `protocols.ai.mcp` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
 | `protocols.ai.mcp` | `!has(self.maxArgumentBytes) \|\| (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))` | maxArgumentBytes must be between 1 and 16Mi |
+| `protocols.ai.mcp.toolRules` | `self.all(a, self.exists_one(b, a.name == b.name))` | toolRules must be unique by name |
 | `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 | `protocols.grpc` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
 | `protocols.websocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |

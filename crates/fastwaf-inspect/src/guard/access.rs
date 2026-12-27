@@ -217,7 +217,7 @@ impl RequestGuard for AccessControl {
 }
 
 /// The values of a claim; the scopes of a token are one text with spaces.
-fn claim_values(caller: &Caller, claim: &str) -> Vec<String> {
+pub(crate) fn claim_values(caller: &Caller, claim: &str) -> Vec<String> {
     let texts = caller.texts(claim);
     if matches!(claim, "scope" | "scp") {
         texts
@@ -229,7 +229,7 @@ fn claim_values(caller: &Caller, claim: &str) -> Vec<String> {
     }
 }
 
-fn any_of(caller: &Caller, c: &ClaimConditionIr) -> bool {
+pub(crate) fn any_of(caller: &Caller, c: &ClaimConditionIr) -> bool {
     matches!(&c.is, ClaimTestIr::AnyOf(all)
         if claim_values(caller, &c.claim).iter().any(|v| all.contains(v)))
 }

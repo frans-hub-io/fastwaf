@@ -80,7 +80,7 @@ fn restricts(pattern: &str, tx: &fastwaf_core::TxView<'_>) -> bool {
     same(tx.path) || tx.alternate_path.is_some_and(same)
 }
 
-fn invalid_rule(plugin: &str, m: impl std::fmt::Display) -> CompileError {
+pub(crate) fn invalid_rule(plugin: &str, m: impl std::fmt::Display) -> CompileError {
     CompileError::from_diagnostic(Diagnostic::error(
         codes::POLICY_INVALID,
         format!("{plugin}: {m}"),
@@ -143,7 +143,7 @@ fn react<'a, R: Acting + 'a>(
 }
 
 /// Adds the hits of `more`; a refusal wins.
-fn join(a: GuardDecision, b: GuardDecision) -> GuardDecision {
+pub(crate) fn join(a: GuardDecision, b: GuardDecision) -> GuardDecision {
     match (a, b) {
         (GuardDecision::Pass, b) => b,
         (a, GuardDecision::Pass) => a,

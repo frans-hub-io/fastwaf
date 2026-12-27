@@ -21,6 +21,7 @@ fn waf(signals: PromptInjectionIr) -> Arc<CompiledPolicy> {
             max_body_bytes: 10_000,
             max_batch: 2,
             max_argument_bytes: 500,
+            ..McpIr::new(Vec::new())
         }),
         llm: Some(LlmIr {
             paths: vec!["/v1/chat/completions".into()],

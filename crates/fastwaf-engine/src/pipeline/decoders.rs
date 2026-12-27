@@ -31,7 +31,9 @@ impl Transaction {
     /// The status of a decoder's refusal.
     fn denial_status(&self, reason: Reason) -> u16 {
         match reason {
-            Reason::LimitExceeded | Reason::ParseError => 400,
+            Reason::LimitExceeded | Reason::ParseError | Reason::ProtocolViolation => 400,
+            Reason::Unauthenticated => 401,
+            Reason::AccessDenied => 403,
             Reason::RateLimited => 429,
             _ => self
                 .policy

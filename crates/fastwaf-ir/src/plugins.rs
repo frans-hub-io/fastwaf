@@ -43,6 +43,10 @@ pub mod ids {
     pub const CALLER: &str = "caller";
     /// [`super::AccessControlIr`].
     pub const ACCESS_CONTROL: &str = "access-control";
+    /// [`super::LlmBudgetIr`]: refuses callers without budget.
+    pub const LLM_BUDGET: &str = "llm-budget";
+    /// [`super::LlmBudgetIr`]: reads the usage from answers.
+    pub const LLM_USAGE: &str = "llm-usage";
     /// [`super::CsrfIr`].
     pub const CSRF: &str = "csrf";
     /// [`super::SecurityHeadersIr`].
@@ -773,6 +777,48 @@ pub struct AiTrafficIr {
     pub prompt_injection: PromptInjectionIr,
 }
 
+/// Token budgets of LLM endpoints (`llm-budget`, `llm-usage`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LlmBudgetIr {
+    /// Normalized paths.
+    pub paths: Vec<String>,
+    /// Budgets; each counts on its own.
+    pub budgets: Vec<BudgetIr>,
+}
+
+/// One budget.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BudgetIr {
+    /// Name.
+    pub name: String,
+    /// Whose use counts together.
+    pub key: BudgetKeyIr,
+    /// Tokens in a period.
+    pub tokens: u64,
+    /// Length of the period; periods count from 1970-01-01 UTC.
+    pub period_ms: u64,
+    /// Refuse when the budget is used up, or only record.
+    pub block: bool,
+    /// Count over all pods.
+    #[serde(default)]
+    pub shared: bool,
+}
+
+/// Whose use counts together. A request without the claim or header counts for its client
+/// address.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum BudgetKeyIr {
+    /// A claim of the verified token.
+    Claim(String),
+    /// A header, such as an API key.
+    Header(String),
+    /// The client address.
+    ClientIp,
+}
+
 /// MCP endpoints.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -791,6 +837,24 @@ pub struct McpIr {
     pub max_batch: u32,
     /// Longest `arguments` of a tool call.
     pub max_argument_bytes: u32,
+    /// Oldest protocol version a request may use; empty for any.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub min_version: String,
+    /// Who may call which tools.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_rules: Vec<ToolRuleIr>,
+}
+
+/// A caller of these tools needs these claims.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolRuleIr {
+    /// Name.
+    pub name: String,
+    /// Tools; an entry that ends with `*` is a prefix.
+    pub tools: Vec<String>,
+    /// Conditions with [`ClaimTestIr::AnyOf`]; all must hold.
+    pub require: Vec<ClaimConditionIr>,
 }
 
 impl McpIr {
@@ -803,6 +867,8 @@ impl McpIr {
             max_body_bytes: 1024 * 1024,
             max_batch: 20,
             max_argument_bytes: 256 * 1024,
+            min_version: String::new(),
+            tool_rules: Vec::new(),
         }
     }
 }
