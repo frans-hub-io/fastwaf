@@ -115,7 +115,7 @@ Rules for automated clients.
 | `botProtection.rules[].action` | string | yes |  | one of: `allow`, `log`, `tag`, `score`, `challenge`, `block` | `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the anomaly score), `challenge` (a page in which a browser proves itself) or `block`. |
 | `botProtection.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 64 | The client is in one of these autonomous systems. Needs the network database of `geo`. |
 | `botProtection.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods. |
-| `botProtection.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `bot-protection.<name>`. |
+| `botProtection.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `bot-protection.<name>`. |
 | `botProtection.rules[].paths` | []string |  |  | minItems 1; maxItems 32 | Whole paths, or beginnings of paths before `*`. |
 | `botProtection.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
 | `botProtection.rules[].signs` | []string |  |  | minItems 1; maxItems 4 | The request shows one of these signs. |
@@ -127,6 +127,7 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `botProtection.challenge.validity` | `duration(self) >= duration('1m') && duration(self) <= duration('168h')` | validity must be between 1m and 168h |
+| `botProtection.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | botProtection rules must be unique by name |
 | `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 
@@ -209,7 +210,7 @@ Rules on the country and the network (autonomous system) of the client.
 | `geo.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
 | `geo.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in one of these autonomous systems; 0 is an unknown one. |
 | `geo.rules[].countries` | []string |  |  | minItems 1; maxItems 250 | The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an address without a known country. |
-| `geo.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `geo.<name>`. |
+| `geo.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `geo.<name>`. |
 | `geo.rules[].notAsns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in none of these autonomous systems. An address without a known one matches, unless 0 is listed. |
 | `geo.rules[].notCountries` | []string |  |  | minItems 1; maxItems 250 | The client is in none of these countries. An address without a known country matches, unless `ZZ` is listed. |
 | `geo.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
@@ -219,6 +220,7 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `geo.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | geo rules must be unique by name |
 | `geo.rules[]` | `has(self.countries) \|\| has(self.notCountries) \|\| has(self.asns) \|\| has(self.notAsns)` | a rule needs countries, notCountries, asns or notAsns |
 | `geo.rules[]` | `!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))` | use either a list or its not form |
 | `geo.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
@@ -285,8 +287,8 @@ Limits on failed logins.
 | `loginProtection.endpoints[].failureLocations` | []string |  |  | minItems 1; maxItems 8 | Values of the `Location` header that say the login failed, for an application that redirects; `*` at the end stands for any rest. |
 | `loginProtection.endpoints[].failureStatuses` | []integer (int64) |  |  | minItems 1; maxItems 16 | Statuses that say the login failed (default 401 and 403). |
 | `loginProtection.endpoints[].methods` | []string |  |  | minItems 1; maxItems 4 | Methods (default `POST`). |
-| `loginProtection.endpoints[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
-| `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^/[^?#]*$` | The whole path that takes the credentials, without the query. |
+| `loginProtection.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
+| `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^/[^?#*]*$` | The whole path that takes the credentials, without the query. |
 | `loginProtection.perAccount` | object |  |  |  | Failures for one account at an endpoint, from any address. Needs `accountField`. |
 | `loginProtection.perAccount.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
 | `loginProtection.perAccount.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
@@ -310,6 +312,7 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `loginProtection.endpoints` | `self.all(a, self.exists_one(b, a.name == b.name))` | login endpoints must be unique by name |
 | `loginProtection.perAccount` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `loginProtection.perAccount` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 | `loginProtection.perAccount.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
@@ -712,7 +715,7 @@ Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
 | `tlsFingerprint.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `block` refuses the request. |
 | `tlsFingerprint.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
 | `tlsFingerprint.rules[].ja4` | []string |  |  | minItems 1; maxItems 500 | The client has one of these JA4 fingerprints. An entry may be the beginning of a fingerprint before `*`; `none` is a client without one. |
-| `tlsFingerprint.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`. |
+| `tlsFingerprint.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`. |
 | `tlsFingerprint.rules[].notJa4` | []string |  |  | minItems 1; maxItems 500 | The client has none of these fingerprints. A client without one matches, unless `none` is listed. |
 | `tlsFingerprint.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
 | `tlsFingerprint.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
@@ -721,6 +724,7 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
+| `tlsFingerprint.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | tlsFingerprint rules must be unique by name |
 | `tlsFingerprint.rules[]` | `has(self.ja4) != has(self.notJa4)` | a rule needs either ja4 or notJa4 |
 | `tlsFingerprint.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `tlsFingerprint.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |

@@ -163,7 +163,9 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
         &src.normalization,
         |d: &mut NormalizationSpec, s| set(&mut d.strict, &s.strict),
     );
-    deep(&mut dst.signatures, &src.signatures, signatures);
+    deep(&mut dst.signatures, &src.signatures, |d, s| {
+        signatures(d, s, overrides)
+    });
     deep(&mut dst.openapi, &src.openapi, openapi);
     keyed(&mut dst.static_rules, &src.static_rules, |r| r.name.clone());
     keyed(&mut dst.virtual_patches, &src.virtual_patches, |p| {
@@ -197,9 +199,11 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
     deep(
         &mut dst.response_inspection,
         &src.response_inspection,
-        response_inspection,
+        |d, s| response_inspection(d, s, overrides),
     );
-    deep(&mut dst.protocols, &src.protocols, protocols);
+    deep(&mut dst.protocols, &src.protocols, |d, s| {
+        protocols(d, s, overrides)
+    });
     deep(
         &mut dst.ip_reputation,
         &src.ip_reputation,
@@ -331,7 +335,11 @@ fn by_key<T: Clone>(dst: &mut Option<BTreeMap<String, T>>, src: &Option<BTreeMap
     }
 }
 
-fn response_inspection(d: &mut ResponseInspectionSpec, s: &ResponseInspectionSpec) {
+fn response_inspection(
+    d: &mut ResponseInspectionSpec,
+    s: &ResponseInspectionSpec,
+    overrides: bool,
+) {
     set(&mut d.body_mode, &s.body_mode);
     set(&mut d.max_body_bytes, &s.max_body_bytes);
     set(&mut d.oversize_action, &s.oversize_action);
@@ -341,14 +349,14 @@ fn response_inspection(d: &mut ResponseInspectionSpec, s: &ResponseInspectionSpe
         &mut d.validation,
         &s.validation,
         |d: &mut ResponseValidationSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.undocumented_status, &s.undocumented_status);
             set(&mut d.content_type, &s.content_type);
             set(&mut d.body, &s.body);
         },
     );
     deep(&mut d.dlp, &s.dlp, |d: &mut DlpSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         keyed(&mut d.rules, &s.rules, |r| r.name.clone());
         deep(&mut d.leaks, &s.leaks, |d: &mut LeaksSpec, s| {
             set(&mut d.stack_traces, &s.stack_traces);
@@ -359,9 +367,9 @@ fn response_inspection(d: &mut ResponseInspectionSpec, s: &ResponseInspectionSpe
     });
 }
 
-fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec) {
+fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec, overrides: bool) {
     deep(&mut d.graphql, &s.graphql, |d: &mut GraphQlSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         set(&mut d.paths, &s.paths);
         set(&mut d.schema_ref, &s.schema_ref);
         set(&mut d.max_depth, &s.max_depth);
@@ -376,7 +384,7 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec) {
         set(&mut d.unknown_field, &s.unknown_field);
     });
     deep(&mut d.grpc, &s.grpc, |d: &mut GrpcSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         set(&mut d.descriptor_set_ref, &s.descriptor_set_ref);
         set(&mut d.max_depth, &s.max_depth);
         set(&mut d.max_message_bytes, &s.max_message_bytes);
@@ -389,7 +397,7 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec) {
         &mut d.websocket,
         &s.websocket,
         |d: &mut WebSocketSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.max_message_bytes, &s.max_message_bytes);
             set(&mut d.max_messages_per_second, &s.max_messages_per_second);
             set(&mut d.binary, &s.binary);
@@ -398,7 +406,7 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec) {
         },
     );
     deep(&mut d.ai, &s.ai, |d: &mut AiTrafficSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         deep(&mut d.mcp, &s.mcp, |d: &mut McpSpec, s| {
             set(&mut d.paths, &s.paths);
             set(&mut d.methods, &s.methods);
@@ -465,8 +473,8 @@ fn limits(d: &mut LimitsSpec, s: &LimitsSpec) {
     );
 }
 
-fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec) {
-    set(&mut d.enabled, &s.enabled);
+fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec, overrides: bool) {
+    switch(&mut d.enabled, &s.enabled, overrides);
     set(&mut d.rule_set, &s.rule_set);
     keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| r.clone());
     set(&mut d.detection_paranoia, &s.detection_paranoia);

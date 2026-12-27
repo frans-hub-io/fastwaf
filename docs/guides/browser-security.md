@@ -35,7 +35,7 @@ The application needs no tokens in its forms.
   bookmark. Another subdomain is another origin: list it, or use `https://*.example.com`.
 - Requests with neither header do not come from a browser and are not affected, so programs and webhooks keep working.
 - `exemptPaths` are for pages that another site posts to on purpose, such as the return address of a payment or a
-  single sign-on service.
+  single sign-on service. In `overrides`, set `trustedOrigins: []` and `exemptPaths: []` when routes may not add their own.
 
 A refused request has the reason `csrf` and the rule id `csrf.cross-site`. Start with `action: log` when you do not
 know which sites use the application.

@@ -57,7 +57,7 @@ The gateway must pass responses to FastWAF: FastWAF's own gateway, Envoy Gateway
 on its own. The check uses the client address that FastWAF resolved; see [Client IP](../concepts/client-ip.md).
 
 A static `allow` rule does not switch the limits off. A login that names several accounts counts for each of them, and one
-that names more than eight counts as over the limit; bodies that FastWAF cannot read share one count.
+that names more than eight counts as over the limit. Bodies that FastWAF cannot read count per client address.
 
 Account names are trimmed, compared without case and kept only as keyed hashes in memory. The audit log names the limit,
 such as `login-protection.web.account`, and never the account.

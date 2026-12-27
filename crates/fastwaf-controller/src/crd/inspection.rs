@@ -623,6 +623,7 @@ pub struct GeoSpec {
     /// Rules; every one that matches acts, and one with `block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "geo rules must be unique by name"}]))]
     pub rules: Option<Vec<GeoRuleSpec>>,
 }
 
@@ -637,7 +638,10 @@ pub struct GeoSpec {
 ]))]
 pub struct GeoRuleSpec {
     /// Name, unique in the policy; the audit log shows `geo.<name>`.
-    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")
+    )]
     pub name: String,
     /// The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
     /// address without a known country.
@@ -686,6 +690,7 @@ pub struct TlsFingerprintSpec {
     /// Rules; every one that matches acts, and one with `block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "tlsFingerprint rules must be unique by name"}]))]
     pub rules: Option<Vec<TlsFingerprintRuleSpec>>,
 }
 
@@ -699,7 +704,10 @@ pub struct TlsFingerprintSpec {
 ]))]
 pub struct TlsFingerprintRuleSpec {
     /// Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
-    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")
+    )]
     pub name: String,
     /// The client has one of these JA4 fingerprints. An entry may be the beginning of a
     /// fingerprint before `*`; `none` is a client without one.
@@ -743,6 +751,7 @@ pub struct LoginProtectionSpec {
     /// Where clients log in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 16))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "login endpoints must be unique by name"}]))]
     pub endpoints: Option<Vec<LoginEndpointSpec>>,
     /// Failures of one client address (IPv6: one /64) at an endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -760,10 +769,13 @@ pub struct LoginProtectionSpec {
 #[serde(rename_all = "camelCase")]
 pub struct LoginEndpointSpec {
     /// Name, unique in the policy.
-    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$"))]
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
     pub name: String,
     /// The whole path that takes the credentials, without the query.
-    #[schemars(length(min = 1, max = 1024), regex(pattern = r"^/[^?#]*$"))]
+    #[schemars(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*$"))]
     pub path: String,
     /// Methods (default `POST`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -848,7 +860,7 @@ pub struct CsrfSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(max = 32),
-        inner(length(max = 1024), regex(pattern = r"^/[^?#]*$"))
+        inner(length(max = 1024), regex(pattern = r"^/[^?#*]*\*?$"))
     )]
     pub exempt_paths: Option<Vec<String>>,
     /// `block` (default) or `log`.
@@ -968,6 +980,7 @@ pub struct BotProtectionSpec {
     /// Rules in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "botProtection rules must be unique by name"}]))]
     pub rules: Option<Vec<BotRuleSpec>>,
 }
 
@@ -996,13 +1009,16 @@ pub struct BotChallengeSpec {
 ]))]
 pub struct BotRuleSpec {
     /// Name, unique in the policy; the audit log shows `bot-protection.<name>`.
-    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")
+    )]
     pub name: String,
     /// Whole paths, or beginnings of paths before `*`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(min = 1, max = 32),
-        inner(length(max = 1024), regex(pattern = r"^/[^?#]*$"))
+        inner(length(max = 1024), regex(pattern = r"^/[^?#*]*\*?$"))
     )]
     pub paths: Option<Vec<String>>,
     /// Methods.

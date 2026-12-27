@@ -81,10 +81,11 @@ impl FileScanConfig {
     }
 }
 
-/// The clients with files at the scanner: each has at most a quarter of the places.
+/// The clients with files at the scanner: each has at most half of the places.
 struct Clients {
     most: usize,
-    waiting: Mutex<HashMap<IpAddr, Arc<Semaphore>>>,
+    /// The places of each client and how many turns share them.
+    waiting: Mutex<HashMap<IpAddr, (Arc<Semaphore>, usize)>>,
 }
 
 /// The places of one client; its entry goes with the last of them.
@@ -104,9 +105,10 @@ impl Clients {
             None => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
         };
         let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
-        let places = waiting
+        let (places, turns) = waiting
             .entry(client)
-            .or_insert_with(|| Arc::new(Semaphore::new(self.most)));
+            .or_insert_with(|| (Arc::new(Semaphore::new(self.most)), 0));
+        *turns += 1;
         Turn {
             places: Arc::clone(places),
             clients: Arc::clone(self),
@@ -122,9 +124,11 @@ impl Drop for Turn {
             .waiting
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // The map and this turn hold one each.
-        if Arc::strong_count(&self.places) <= 2 {
-            waiting.remove(&self.client);
+        if let Some((_, turns)) = waiting.get_mut(&self.client) {
+            *turns -= 1;
+            if *turns == 0 {
+                waiting.remove(&self.client);
+            }
         }
     }
 }
@@ -149,7 +153,7 @@ impl Scanner {
         Scanner {
             places: Arc::new(Semaphore::new(cfg.max_concurrent)),
             clients: Arc::new(Clients {
-                most: (cfg.max_concurrent / 4).max(1),
+                most: (cfg.max_concurrent / 2).max(1),
                 waiting: Mutex::default(),
             }),
             cfg: Arc::new(cfg.clone()),

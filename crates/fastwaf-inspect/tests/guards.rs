@@ -268,7 +268,7 @@ fn failed_logins_for_an_account_are_limited() {
 #[test]
 fn an_account_counts_however_it_is_sent() {
     let limit = serde_json::json!({
-        "perAccount": {"failures": 8, "periodMs": 600_000, "action": "block"}
+        "perAccount": {"failures": 9, "periodMs": 600_000, "action": "block"}
     });
     let p = login_policy(limit);
     let json = "application/json";
@@ -279,6 +279,7 @@ fn an_account_counts_however_it_is_sent() {
         (json, r#"{"User": "ann"}"#),
         ("text/plain", r#"{"user": "ann"}"#),
         ("text/plain", "user=ann"),
+        ("text/plain", "{\"user\": \"ann\", \"p\": \"a=b\",}"),
         ("application/octet-stream", r#"{"user": "ann"}"#),
         (
             "multipart/form-data; boundary=b",
@@ -289,7 +290,7 @@ fn an_account_counts_however_it_is_sent() {
     }
     let (action, status, _) = login(&p, (json, r#"{"user": "ann"}"#), FAILED);
     assert_eq!((action, status), (Action::Block, Some(429)));
-    for _ in 0..8 {
+    for _ in 0..9 {
         assert_eq!(
             login(&p, (json, r#"{"user": 380501}"#), FAILED).0,
             Action::Allow
@@ -760,6 +761,9 @@ async fn uploaded_files_are_scanned_before_the_request_goes_on() {
         let v = send(kind, body.into()).await.1;
         assert_eq!(v.action, Action::Block, "{kind}: {:?}", v.reason);
     }
+    let outside = "a virus\r\n--b--\r\n";
+    let v = send(multipart, outside.into()).await.1;
+    assert_ne!(v.action, Action::Allow);
     let unnamed = "--b\r\nContent-Disposition: form-data; name=\"f\"\r\nContent-Type: application/pdf\r\n\r\na virus\r\n--b--\r\n";
     let v = send(multipart, unnamed.into()).await.1;
     assert_eq!(v.reason, Reason::FileScan);

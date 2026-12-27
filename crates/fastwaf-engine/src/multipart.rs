@@ -19,8 +19,8 @@
 //! alphabet and NUL bytes are syntax errors; a part may not be multipart itself (no nesting);
 //! `Content-Transfer-Encoding` other than `7bit`, `8bit` or `binary` is refused; field names and
 //! field values must be UTF-8; a field or JSON part with a `charset` other than UTF-8 is
-//! refused; the body must end with the closing delimiter. A preamble and an epilogue are
-//! allowed and ignored.
+//! refused; the body must end with the closing delimiter. What stands before the first and after
+//! the last delimiter is kept for the pipeline ([`MultipartParser::take_outside`]).
 //!
 //! Quoted `Content-Disposition` parameters (`name`, `filename`): a backslash escapes only a
 //! double quote or another backslash; any other backslash is kept literally, as ModSecurity
@@ -166,6 +166,7 @@ pub struct MultipartParser {
     parts: Vec<Part>,
     limits: MultipartLimits,
     keep_files: bool,
+    outside: Vec<u8>,
 }
 
 impl std::fmt::Debug for MultipartParser {
@@ -205,6 +206,7 @@ impl MultipartParser {
             parts: Vec::new(),
             limits,
             keep_files: false,
+            outside: Vec::new(),
         })
     }
 
@@ -224,9 +226,15 @@ impl MultipartParser {
         self.parts
     }
 
+    /// Takes the bytes before the first and after the last delimiter.
+    pub fn take_outside(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.outside)
+    }
+
     /// Feeds one body chunk.
     pub fn feed(&mut self, chunk: &[u8]) -> Result<(), MultipartError> {
         if self.state == State::Epilogue {
+            self.outside.extend_from_slice(chunk);
             return Ok(());
         }
         let mut data = std::mem::take(&mut self.carry);
@@ -235,15 +243,18 @@ impl MultipartParser {
         while i < data.len() {
             match self.state {
                 State::Epilogue => {
+                    self.outside.extend_from_slice(&data[i..]);
                     i = data.len();
                 }
                 State::Preamble => match self.finder.find(&data[i..]) {
                     Some(k) => {
+                        self.outside.extend_from_slice(&data[i..i + k]);
                         i += k + self.delim.len();
                         self.state = State::AfterDelimiter;
                     }
                     None => {
                         let keep = (self.delim.len() - 1).min(data.len() - i);
+                        self.outside.extend_from_slice(&data[i..data.len() - keep]);
                         i = data.len() - keep;
                         break;
                     }
@@ -259,7 +270,7 @@ impl MultipartParser {
                         }
                         self.close_part()?;
                         self.state = State::Epilogue;
-                        i = data.len();
+                        i += 2;
                         continue;
                     }
                     let pad = rest

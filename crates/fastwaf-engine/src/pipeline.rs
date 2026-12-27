@@ -208,8 +208,9 @@ struct BodyState {
     decoded: u64,
     limit: u64,
     tee: Option<Vec<u8>>,
-    /// See [`Transaction::raw_body`].
+    /// See [`Transaction::raw_body`]; a [`BodyParser::Buffer`] has the bytes itself.
     raw: Option<Vec<u8>>,
+    keep_raw: bool,
     /// The body is a file for the scanner.
     is_file: bool,
     raw_text: bool,
@@ -637,6 +638,8 @@ pub struct Transaction {
     keep_field: bool,
     /// The operation declares the media type of the body.
     declared_media: bool,
+    /// The operation declares the body as binary.
+    opaque: bool,
     /// A line of an NDJSON body is not JSON.
     ndjson_invalid: bool,
     /// The decoded body, for that field or for the scan of the file it is.
@@ -761,6 +764,7 @@ impl Transaction {
             keep_files: false,
             keep_field: false,
             declared_media: false,
+            opaque: false,
             ndjson_invalid: false,
             raw_body: None,
             raw_is_file: false,
@@ -2031,6 +2035,9 @@ impl Transaction {
             OversizeAction::AllowUninspected => {
                 self.oversize_allowed = true;
                 self.detail.get_or_insert(code);
+                if let Some(policy) = self.policy.clone() {
+                    self.guard_field(&policy);
+                }
             }
         }
         self.done()
@@ -2047,6 +2054,7 @@ impl Transaction {
             limit,
             tee: None,
             raw: None,
+            keep_raw: false,
             is_file: false,
             raw_text: false,
         });
@@ -2214,6 +2222,7 @@ impl Transaction {
         let is_file = self.keep_files
             && !self.message_stream
             && (opaque || !matches!(kind, BodyKind::Json | BodyKind::Multipart));
+        self.opaque = opaque;
         self.declared_media = schema.is_some() && !open_range;
         let parser = match kind {
             _ if opaque || self.message_stream => BodyParser::Count,
@@ -2294,6 +2303,9 @@ impl Transaction {
             self.view = Some(ViewFacts::of(head));
         }
         self.body_media = media;
+        let buffered = matches!(parser, BodyParser::Buffer { .. });
+        let keep_raw = !self.message_stream
+            && (is_file || self.keep_field && (opaque || kind != BodyKind::Multipart));
         self.body = Some(BodyState {
             parser,
             decoder,
@@ -2301,7 +2313,8 @@ impl Transaction {
             decoded: 0,
             limit,
             tee: wants_tee.then(Vec::new),
-            raw: (is_file || self.keep_field && kind != BodyKind::Multipart).then(Vec::new),
+            raw: (keep_raw && !buffered).then(Vec::new),
+            keep_raw,
             is_file,
             raw_text,
         });
@@ -2820,10 +2833,8 @@ impl Transaction {
         let decoded = body.decoded;
         let raw_text = body.raw_text;
         let tee = body.tee.take();
-        if let Some(raw) = body.raw.take() {
-            self.raw_body = Some(raw);
-            self.raw_is_file = body.is_file && !truncated;
-        }
+        self.raw_body = body.raw.take();
+        self.raw_is_file = body.is_file && !truncated;
         match body.parser {
             BodyParser::Json {
                 mut tok,
@@ -2862,7 +2873,14 @@ impl Transaction {
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
-                } else if raw_text
+                    self.raw_body = body.keep_raw.then_some(buf);
+                    if !truncated {
+                        self.body_copy = tee;
+                    }
+                    return;
+                }
+                self.raw_body = body.keep_raw.then(|| buf.clone());
+                if raw_text
                     && self
                         .body_media
                         .as_ref()
@@ -2880,7 +2898,26 @@ impl Transaction {
                     self.multipart_error(e);
                     return;
                 }
+                let outside = parser.take_outside();
+                let more = !outside.trim_ascii().is_empty();
+                if more
+                    && self.parse_issues(
+                        Location::Body,
+                        vec![("multipart.outsideParts", String::new())],
+                    )
+                {
+                    return;
+                }
                 self.multipart_body(&policy, parser.into_parts(), schema);
+                if more {
+                    self.body_text.push((String::new(), outside.clone()));
+                    if self.keep_field {
+                        self.raw_body = Some(outside.clone());
+                    }
+                    if self.keep_files {
+                        self.files.push(outside.into());
+                    }
+                }
             }
             BodyParser::Ndjson(mut nd) => {
                 if decoded == 0 && !truncated {
@@ -2913,7 +2950,7 @@ impl Transaction {
     /// and libraries write it, lines of JSON, or XML of an operation that declares it.
     /// The client picks the media type, so the type alone does not keep a file from the scanner.
     pub(super) fn is_data(&self, raw: &[u8]) -> bool {
-        let Some(m) = self.body_media.as_ref() else {
+        let Some(m) = self.body_media.as_ref().filter(|_| !self.opaque) else {
             return false;
         };
         match m.kind() {
@@ -2921,6 +2958,7 @@ impl Transaction {
             BodyKind::Ndjson => !self.ndjson_invalid,
             _ => {
                 self.declared_media
+                    && self.xml_body
                     && is_xml_media(&m.main, &m.sub)
                     && !m.sub.eq_ignore_ascii_case("svg+xml")
             }

@@ -10,7 +10,7 @@
 //! [`MAX_COUNTERS`] entries, and survive snapshot updates. Keys are hashes with a secret of the
 //! process; an account name is never kept or logged.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -223,6 +223,8 @@ struct Attempt {
     endpoints: Arc<Vec<Endpoint>>,
     endpoint: usize,
     route: String,
+    /// Key of the client address; empty without one.
+    client: Vec<u8>,
     charged: Vec<(u64, Limit)>,
 }
 
@@ -310,6 +312,11 @@ impl CompiledGuard for Compiled {
             endpoints: Arc::clone(&self.0),
             endpoint,
             route: head.route.to_owned(),
+            client: head
+                .tx
+                .client_ip
+                .map(|ip| LimitKey::client_ip(ip).0.to_vec())
+                .unwrap_or_default(),
             charged: Vec::new(),
         };
         let e = &self.0[endpoint];
@@ -328,37 +335,36 @@ impl CompiledGuard for Compiled {
     }
 }
 
-/// How an account is counted: without the differences most logins ignore.
-fn account(name: &str) -> Option<String> {
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_lowercase())
-}
-
 impl GuardVisit for Attempt {
     fn wants_field(&self) -> Option<&str> {
         let e = self.endpoint()?;
         e.account.as_ref().and(e.ir.account_field.as_deref())
     }
 
-    fn on_field(&mut self, values: Option<Vec<String>>) -> GuardDecision {
+    fn on_field(&mut self, names: &[String], complete: bool) -> GuardDecision {
         let endpoints = Arc::clone(&self.endpoints);
         let Some(e) = endpoints.get(self.endpoint) else {
             return GuardDecision::Pass;
         };
-        let Some(values) = values else {
-            // The backend may read what FastWAF cannot: such attempts share one count.
-            return self.charge(e.account.as_ref(), b"");
-        };
-        // The backend may read any of several names, so each counts.
-        let names: BTreeSet<String> = values.iter().filter_map(|v| account(v)).collect();
         if names.len() > MAX_ACCOUNTS {
             return e.account.as_ref().map_or(GuardDecision::Pass, |c| {
                 over(c, Duration::from_nanos(c.limit.period))
             });
         }
+        let client = self.client.clone();
         let mut decision = GuardDecision::Pass;
-        for name in names {
+        // The backend may read any of several names, so each counts, for the client as well.
+        for (i, name) in names.iter().enumerate() {
             decision = join(decision, self.charge(e.account.as_ref(), name.as_bytes()));
+            if i > 0 && !client.is_empty() {
+                decision = join(decision, self.charge(e.client.as_ref(), &client));
+            }
+        }
+        if !complete {
+            // The backend may read what FastWAF cannot: these attempts count per client. The
+            // first byte is in no name.
+            let who = [&[0xff], &client[..]].concat();
+            decision = join(decision, self.charge(e.account.as_ref(), &who));
         }
         decision
     }

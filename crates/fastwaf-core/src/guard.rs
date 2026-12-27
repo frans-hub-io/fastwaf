@@ -127,10 +127,10 @@ pub trait GuardVisit: Send + Sync {
     fn wants_field(&self) -> Option<&str> {
         None
     }
-    /// Every value of that field, from the query and the body whatever its media type says;
-    /// `None` when a body came that could not be read.
-    fn on_field(&mut self, values: Option<Vec<String>>) -> GuardDecision {
-        let _ = values;
+    /// The distinct values of that field in lower case, at most 16, from the query and the body
+    /// whatever its media type says. `complete` is false when not all of the body could be read.
+    fn on_field(&mut self, values: &[String], complete: bool) -> GuardDecision {
+        let _ = (values, complete);
         GuardDecision::Pass
     }
     /// True when the visit wants the uploaded files.

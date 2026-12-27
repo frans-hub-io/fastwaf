@@ -42,30 +42,50 @@ impl Names {
             .any(|f| f.as_bytes().eq_ignore_ascii_case(name))
     }
 
-    /// The values in `raw`, read as JSON or else as a form; `None` when it is neither.
-    pub(crate) fn values(&self, raw: &[u8]) -> Option<Vec<String>> {
+    /// Adds the values in `raw`, read as JSON or else as a form; false when it is neither.
+    pub(crate) fn values(&self, raw: &[u8], out: &mut Values) -> bool {
         let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
         if matches!(text.trim_ascii_start().first(), Some(b'{' | b'[')) {
-            let mut out = Vec::new();
             let mut de = serde_json::Deserializer::from_slice(text);
             let seek = Seek {
                 path: &self.pointer,
-                out: &mut out,
+                out: &mut *out,
             };
             if seek.deserialize(&mut de).is_ok() {
-                return Some(out);
+                return true;
             }
         }
-        if !raw.contains(&b'=') {
-            return None;
+        let mut found = false;
+        for a in parse_args(raw, MAX_PAIRS).unwrap_or_default() {
+            if self.has(&a.name) {
+                found = true;
+                out.add(&String::from_utf8_lossy(&a.value));
+            }
         }
-        let args = parse_args(raw, MAX_PAIRS).ok()?;
-        Some(
-            args.iter()
-                .filter(|a| self.has(&a.name))
-                .map(|a| String::from_utf8_lossy(&a.value).into_owned())
-                .collect(),
-        )
+        found || is_form(raw) && raw.contains(&b'=')
+    }
+}
+
+/// Distinct values of a field, without the differences of case and surrounding space.
+#[derive(Default)]
+pub(crate) struct Values(Vec<String>);
+
+/// Most values that are kept.
+const MAX_VALUES: usize = 16;
+
+impl Values {
+    pub(crate) fn add(&mut self, v: &str) {
+        if self.0.len() >= MAX_VALUES {
+            return;
+        }
+        let v = v.trim().to_lowercase();
+        if !v.is_empty() && !self.0.contains(&v) {
+            self.0.push(v);
+        }
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<String> {
+        self.0
     }
 }
 
@@ -89,13 +109,13 @@ pub(crate) fn is_form(raw: &[u8]) -> bool {
 /// Collects the scalars at `path`; a list stands for each of its items.
 struct Seek<'a> {
     path: &'a [String],
-    out: &'a mut Vec<String>,
+    out: &'a mut Values,
 }
 
 impl Seek<'_> {
     fn found(self, v: impl ToString) {
         if self.path.is_empty() {
-            self.out.push(v.to_string());
+            self.out.add(&v.to_string());
         }
     }
 }
@@ -182,29 +202,40 @@ mod tests {
     #[test]
     fn a_field_is_found_however_it_is_sent() {
         let n = Names::new("/user/email");
-        let get = |raw: &str| n.values(raw.as_bytes()).map(|v| v.join("|"));
+        let get = |n: &Names, raw: &[u8]| {
+            let mut v = Values::default();
+            let read = n.values(raw, &mut v);
+            (v.into_vec().join("|"), read)
+        };
+        let is = |v: &str, read| (v.to_owned(), read);
         assert_eq!(
-            get(r#"{"user": {"email": "a"}, "User": {"EMAIL": ["b", 7]}, "email": "x"}"#)
-                .as_deref(),
-            Some("a|b|7")
+            get(
+                &n,
+                br#"{"user": {"email": " A "}, "User": {"EMAIL": ["a", "b", 7]}, "email": "x"}"#
+            ),
+            is("a|b|7", true)
         );
+        assert_eq!(get(&n, b"user%5Bemail%5D=a&user/email=b"), is("a|b", true));
+        assert_eq!(get(&n, br#"{"user": 1}"#), is("", true));
         assert_eq!(
-            get("user%5Bemail%5D=a&user/email=b").as_deref(),
-            Some("a|b")
+            get(&n, br#"{"user": {"email": "a"}, "p": "x=y", "\ud800": 1}"#),
+            is("a", false)
         );
-        assert_eq!(get(r#"{"user": 1}"#).as_deref(), Some(""));
-        assert_eq!(get("{broken"), None);
-        assert_eq!(get("\0\x01"), None);
+        assert_eq!(get(&n, b"{broken"), is("", false));
+        assert_eq!(get(&n, b"\0\x01=\x02"), is("", false));
         let n = Names::new("/id");
         assert_eq!(
-            n.values(br#"{"id": 380501234567}"#).unwrap(),
-            ["380501234567"]
+            get(&n, br#"{"id": 380501234567}"#),
+            is("380501234567", true)
         );
         assert_eq!(
-            n.values(br#"{"id": 380501234567.0}"#).unwrap(),
-            ["380501234567"]
+            get(&n, br#"{"id": 380501234567.0}"#),
+            is("380501234567", true)
         );
-        assert_eq!(n.values(b"id=a&id=b").unwrap(), ["a", "b"]);
+        let many: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
+        let many = format!("[{}]", many.join(","));
+        let (v, _) = get(&n, format!("{{\"id\": {many}}}").as_bytes());
+        assert_eq!(v.split('|').count(), MAX_VALUES);
     }
 
     #[test]

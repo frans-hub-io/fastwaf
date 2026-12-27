@@ -164,9 +164,7 @@ impl Transaction {
                 v.on_shape(&shape);
             }
         }
-        if self.keep_field {
-            self.guard_field(policy);
-        }
+        self.guard_field(policy);
         if self.hard.is_some() || self.failure.is_some() {
             return;
         }
@@ -202,39 +200,45 @@ impl Transaction {
         self.take_guard_decisions(policy, decisions);
     }
 
-    /// Passes the wanted field of the request to the visits.
-    fn guard_field(&mut self, policy: &CompiledPolicy) {
+    /// Passes the wanted field of the request to the visits, once.
+    pub(super) fn guard_field(&mut self, policy: &CompiledPolicy) {
+        if !std::mem::take(&mut self.keep_field) || self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
         let mut visits = std::mem::take(&mut self.visits);
         let mut decisions = Vec::new();
         for v in &mut visits {
             if let Some(field) = v.wants_field() {
-                let values = self.field_values(field);
-                decisions.push(v.on_field(values));
+                let (values, complete) = self.field_values(field);
+                decisions.push(v.on_field(&values, complete));
             }
         }
         self.visits = visits;
         self.take_guard_decisions(policy, decisions);
     }
 
-    /// The values of one field of the request, as any backend could read them.
-    fn field_values(&self, field: &str) -> Option<Vec<String>> {
+    /// The values of one field of the request, as any backend could read them, and whether all
+    /// of the body could be read.
+    fn field_values(&self, field: &str) -> (Vec<String>, bool) {
         let names = crate::field::Names::new(field);
-        let mut out: Vec<String> = self
-            .query
+        let mut out = crate::field::Values::default();
+        for a in self.query.iter().filter(|a| names.has(&a.name)) {
+            out.add(&String::from_utf8_lossy(&a.value));
+        }
+        for (_, v) in self
+            .part_values
             .iter()
-            .filter(|a| names.has(&a.name))
-            .map(|a| String::from_utf8_lossy(&a.value).into_owned())
-            .collect();
-        if self.uninspected_body || self.oversize_allowed {
-            return None;
+            .flatten()
+            .filter(|(n, _)| names.has(n.as_bytes()))
+        {
+            out.add(v);
         }
-        if let Some(parts) = &self.part_values {
-            let found = parts.iter().filter(|(n, _)| names.has(n.as_bytes()));
-            out.extend(found.map(|(_, v)| v.clone()));
-        } else if let Some(raw) = self.raw_body.as_deref().filter(|b| !b.is_empty()) {
-            out.extend(names.values(raw)?);
-        }
-        Some(out)
+        let read = match self.raw_body.as_deref() {
+            Some(raw) if !raw.is_empty() => names.values(raw, &mut out),
+            _ => true,
+        };
+        let whole = !self.uninspected_body && !self.oversize_allowed && !self.message_stream;
+        (out.into_vec(), read && whole)
     }
 
     /// Hands the uploaded files to the visit that wants them.

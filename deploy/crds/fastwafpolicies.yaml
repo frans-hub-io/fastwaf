@@ -242,13 +242,15 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             paths:
                               description: Whole paths, or beginnings of paths before `*`.
                               items:
                                 maxLength: 1024
-                                pattern: ^/[^?#]*$
+                                pattern: ^/[^?#*]*\*?$
                                 type: string
                               maxItems: 32
                               minItems: 1
@@ -303,6 +305,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: botProtection rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   csrf:
                     description: Refuses requests that another site makes a browser send.
@@ -325,7 +330,7 @@ spec:
                           the return address of a payment or login service.
                         items:
                           maxLength: 1024
-                          pattern: ^/[^?#]*$
+                          pattern: ^/[^?#*]*\*?$
                           type: string
                         maxItems: 32
                         nullable: true
@@ -539,6 +544,8 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `geo.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             notAsns:
@@ -596,6 +603,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: geo rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
@@ -826,13 +836,15 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
                               description: The whole path that takes the credentials, without the query.
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*$
+                              pattern: ^/[^?#*]*$
                               type: string
                           required:
                           - name
@@ -842,6 +854,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: login endpoints must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                       perAccount:
                         description: Failures for one account at an endpoint, from any address. Needs `accountField`.
                         nullable: true
@@ -2546,6 +2561,8 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             notJa4:
@@ -2586,6 +2603,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: tlsFingerprint rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   virtualPatchDefaults:
                     description: |-
@@ -2986,13 +3006,15 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             paths:
                               description: Whole paths, or beginnings of paths before `*`.
                               items:
                                 maxLength: 1024
-                                pattern: ^/[^?#]*$
+                                pattern: ^/[^?#*]*\*?$
                                 type: string
                               maxItems: 32
                               minItems: 1
@@ -3047,6 +3069,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: botProtection rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   csrf:
                     description: Refuses requests that another site makes a browser send.
@@ -3069,7 +3094,7 @@ spec:
                           the return address of a payment or login service.
                         items:
                           maxLength: 1024
-                          pattern: ^/[^?#]*$
+                          pattern: ^/[^?#*]*\*?$
                           type: string
                         maxItems: 32
                         nullable: true
@@ -3283,6 +3308,8 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `geo.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             notAsns:
@@ -3340,6 +3367,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: geo rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
@@ -3570,13 +3600,15 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
                               description: The whole path that takes the credentials, without the query.
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*$
+                              pattern: ^/[^?#*]*$
                               type: string
                           required:
                           - name
@@ -3586,6 +3618,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: login endpoints must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                       perAccount:
                         description: Failures for one account at an endpoint, from any address. Needs `accountField`.
                         nullable: true
@@ -5290,6 +5325,8 @@ spec:
                               type: array
                             name:
                               description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
+                              maxLength: 63
+                              minLength: 1
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             notJa4:
@@ -5330,6 +5367,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-validations:
+                        - message: tlsFingerprint rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   virtualPatchDefaults:
                     description: |-

@@ -30,7 +30,7 @@ Set the limits of ClamAV (`clamd.conf`) at least as high as the largest `maxBody
 above `StreamMaxLength`, but reports files above `MaxFileSize` and archives that unpack to more than `MaxScanSize` as
 clean unless `AlertExceedsMax yes` is set.
 
-One client address uses at most a quarter of the simultaneous scans, so that its uploads do not hold up those of others.
+One client address uses at most half of the simultaneous scans, so that its uploads do not hold up those of others.
 
 ## Turn it on
 
@@ -61,7 +61,9 @@ the finding. With `action: log` it is only recorded. To try it, upload the harml
 
 JSON and form bodies are data, not files; a file inside them, such as Base64 text, is not scanned. A request that
 another rule refuses is not sent to the scanner. A compressed body is unpacked first; archives are the scanner's job. With
-`decompression` set to `passThrough` a compressed body cannot be scanned and counts as one without an answer.
+`decompression` set to `passThrough` a compressed body, JSON included, counts as one without an answer.
+
+Set `allowedContentTypes` to the types that the application takes: a client chooses the type it names.
 
 ## When there is no answer
 

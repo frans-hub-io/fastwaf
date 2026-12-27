@@ -1095,11 +1095,21 @@ fn unkept_overrides(
         l.extend(extra.iter().map(|(level, settings)| Layer {
             level: *level,
             settings,
-            // Compares contents; the order among several owners is no conflict.
-            overrides: false,
+            overrides: true,
         }));
         let mut out = merge_chain(&l);
         out.exclusions = None;
+        // The order among several owners is no conflict.
+        if let Some(r) = out.bot_protection.as_mut().and_then(|b| b.rules.as_mut()) {
+            r.sort_by(|a, b| a.name.cmp(&b.name));
+        }
+        if let Some(e) = out
+            .login_protection
+            .as_mut()
+            .and_then(|l| l.endpoints.as_mut())
+        {
+            e.sort_by(|a, b| a.name.cmp(&b.name));
+        }
         out
     };
     let base = again(&[]);
