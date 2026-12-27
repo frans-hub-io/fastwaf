@@ -485,6 +485,7 @@ gateway:
       udpMaxUnconfirmedSessions: 0
       socketBufferBytes: 32768
       maxSilentConnectionsPerSource: 16
+      maxMemoryPercentPerSource: 25
     limitMaxima:
       maxConnections: 1000000
       maxConnectionsPerSource: 1000000
@@ -499,6 +500,7 @@ gateway:
       udpMaxUnconfirmedSessions: 1000000
       socketBufferBytes: 32768
       maxSilentConnectionsPerSource: 1000000
+      maxMemoryPercentPerSource: 100
       http2MaxConcurrentStreams: 1000
       http2StreamWindowBytes: 16777216
       http2ConnectionWindowBytes: 16777216

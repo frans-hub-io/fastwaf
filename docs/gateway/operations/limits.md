@@ -19,6 +19,7 @@
 | Client certificate chain | 8 certificates (the client's own included) and 16 KiB in DER | fixed |
 | Names in a client certificate (common names, DNS and URI names) | 256, and 8 KiB together | fixed |
 | Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
+| Memory that the HTTP requests of one client may hold | 25 % of the pod's budget | `gateway.proxy.limits.maxMemoryPercentPerSource`, then `limits.maxMemoryPercentPerSource` |
 | Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
 | MQTT packet size before and after CONNACK | 16 KiB, 256 KiB | fixed |
@@ -188,6 +189,10 @@ reserved as well; a certificate with more names than the limit in the table is r
 - Without such a connection the new one is closed: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it. At most 256 connections of a pod wait at once, 8 of
   one source; the others are refused.
+- The HTTP requests of one client (an IPv4 address, or an IPv6 /64) hold at most `maxMemoryPercentPerSource` of the
+  budget with their bodies, streams and messages; one that needs more gets 503, and other clients are served as before.
+  Behind a load balancer or a CDN, set `http.clientAddress` in a [listener policy](../reference/listenerpolicy.md), otherwise all its requests count
+  as one client; if that is not possible, set 100, which means no limit.
 - A connection that forwards a lot of data gets larger buffers (up to 60 KiB more per direction) while the budget has
   room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).

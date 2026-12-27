@@ -6,11 +6,15 @@
 //! existing one until bytes are free or `readStallMs` passes. Lowering the limit never evicts:
 //! reservations already held stay, only new ones see the new limit.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Notify;
+
+use crate::conn::source_key;
 
 /// Share of the cgroup memory limit used as the pod budget.
 pub const POD_BUDGET_PERCENT: u64 = 70;
@@ -66,6 +70,12 @@ pub fn pod_budget(pod_bytes: Option<u64>, memory_limit: Option<u64>) -> u64 {
         .unwrap_or(DEFAULT_POD_BUDGET)
 }
 
+/// Bytes held by each source; sources without any have no entry.
+type Sources = Mutex<HashMap<IpAddr, u64>>;
+
+/// Parts of the table of sources, so that requests seldom wait for one lock.
+const SHARDS: usize = 16;
+
 /// Reserved bytes against a limit.
 #[derive(Debug)]
 pub struct Budget {
@@ -77,6 +87,7 @@ pub struct Budget {
     ceiling: AtomicU64,
     /// `used` at the last [`Budget::hold`].
     held_at: AtomicU64,
+    sources: [Sources; SHARDS],
 }
 
 /// Counts one reservation that waits, until dropped.
@@ -98,6 +109,7 @@ impl Budget {
             waiting: AtomicUsize::new(0),
             ceiling: AtomicU64::new(u64::MAX),
             held_at: AtomicU64::new(0),
+            sources: Default::default(),
         })
     }
 
@@ -176,6 +188,45 @@ impl Budget {
         }
     }
 
+    /// [`Budget::try_reserve`] for the source of `ip` (an IPv6 address counts as its /64):
+    /// `None` also when the source would then hold more than `percent` of the limit through
+    /// this method.
+    pub fn try_reserve_for(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        percent: u8,
+        bytes: u64,
+    ) -> Option<SourceReservation> {
+        let source = source_key(ip);
+        let most = self.limit() / 100 * u64::from(percent);
+        {
+            let mut held = self.shard(source);
+            let before = held.get(&source).copied().unwrap_or(0);
+            let next = before.checked_add(bytes).filter(|n| *n <= most)?;
+            held.insert(source, next);
+        }
+        // From here on, dropping it gives the bytes of the source back.
+        let mut r = SourceReservation {
+            budget: Arc::clone(self),
+            source,
+            bytes,
+            _pod: None,
+        };
+        r._pod = Some(self.try_reserve(bytes)?);
+        Some(r)
+    }
+
+    fn shard(&self, source: IpAddr) -> MutexGuard<'_, HashMap<IpAddr, u64>> {
+        let sum = |bytes: &[u8]| bytes.iter().map(|b| usize::from(*b)).sum::<usize>();
+        let n = match source {
+            IpAddr::V4(a) => sum(&a.octets()),
+            IpAddr::V6(a) => sum(&a.octets()),
+        };
+        self.sources[n % SHARDS]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// [`Budget::try_reserve`] for memory the caller can do without: `None` also while a
     /// reservation waits for its bytes.
     pub fn try_reserve_spare(self: &Arc<Self>, bytes: u64) -> Option<Reservation> {
@@ -247,9 +298,57 @@ impl Drop for Reservation {
     }
 }
 
+/// Bytes reserved for one source, released on drop.
+#[derive(Debug)]
+pub struct SourceReservation {
+    budget: Arc<Budget>,
+    source: IpAddr,
+    bytes: u64,
+    _pod: Option<Reservation>,
+}
+
+impl Drop for SourceReservation {
+    fn drop(&mut self) {
+        let mut held = self.budget.shard(self.source);
+        if let Some(n) = held.get_mut(&self.source) {
+            *n = n.saturating_sub(self.bytes);
+            if *n == 0 {
+                held.remove(&self.source);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_source_gets_its_share_and_leaves_no_trace() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let b = Budget::new(1000);
+        let first = b.try_reserve_for(ip("203.0.113.1"), 25, 200).unwrap();
+        assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 51).is_none());
+        assert!(
+            b.try_reserve_for(ip("::ffff:203.0.113.1"), 25, 51)
+                .is_none()
+        );
+        let rest = b.try_reserve_for(ip("203.0.113.1"), 25, 50).unwrap();
+        assert_eq!(b.used(), 250);
+        let _six = b.try_reserve_for(ip("2001:db8::1"), 25, 250).unwrap();
+        assert!(b.try_reserve_for(ip("2001:db8::2"), 25, 1).is_none());
+        let _other = b.try_reserve_for(ip("2001:db8:0:1::2"), 25, 250).unwrap();
+        let held = b.try_reserve(250).unwrap();
+        drop(first);
+        drop(b.try_reserve(200).unwrap());
+        // The budget itself is spent: the share of the source must not stay taken.
+        let all = b.try_reserve(200).unwrap();
+        assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 100).is_none());
+        drop((all, held, rest));
+        assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 250).is_some());
+        let sources: usize = b.sources.iter().map(|s| s.lock().unwrap().len()).sum();
+        assert_eq!(sources, 2);
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

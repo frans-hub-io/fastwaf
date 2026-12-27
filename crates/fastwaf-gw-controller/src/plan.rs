@@ -1739,6 +1739,7 @@ struct LimitsSpec {
     write_stall_timeout_ms: Option<u32>,
     socket_buffer_bytes: Option<u32>,
     max_silent_connections_per_source: Option<u32>,
+    max_memory_percent_per_source: Option<u8>,
 }
 
 #[derive(serde::Deserialize)]
@@ -1831,6 +1832,9 @@ fn apply_listener_policy(
     }
     if let Some(v) = spec.max_silent_connections_per_source {
         out.max_silent_per_source = Some(v);
+    }
+    if let Some(v) = spec.max_memory_percent_per_source {
+        out.max_memory_percent_per_source = Some(v);
     }
     if protocol == Some(L4Protocol::Udp) && !p.udp.is_null() {
         let u: UdpSpec =

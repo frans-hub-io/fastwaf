@@ -38,7 +38,9 @@ pub mod status;
 pub mod tenancy;
 pub mod waf;
 
-pub use fastwaf_gw_model::ir::{DEFAULT_MAX_SILENT_PER_SOURCE, DEFAULT_SOCKET_BUFFER_BYTES};
+pub use fastwaf_gw_model::ir::{
+    DEFAULT_MAX_SILENT_PER_SOURCE, DEFAULT_MEMORY_PERCENT_PER_SOURCE, DEFAULT_SOCKET_BUFFER_BYTES,
+};
 pub use plan::CONTROLLER_NAME;
 
 /// The data plane the controller provisions for each accepted Gateway.

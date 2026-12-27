@@ -232,6 +232,8 @@ pub struct LimitMaxima {
     pub socket_buffer_bytes: u32,
     /// `limits.maxSilentConnectionsPerSource`.
     pub max_silent_connections_per_source: u32,
+    /// `limits.maxMemoryPercentPerSource`.
+    pub max_memory_percent_per_source: u32,
     /// `udp.maxUnconfirmedSessions` (also when it follows from `udp.maxSessions`).
     pub udp_max_unconfirmed_sessions: u32,
     /// `http.http2.maxConcurrentStreams`.
@@ -267,6 +269,7 @@ impl Default for LimitMaxima {
             udp_reply_allowance_bytes: udp.reply_allowance,
             socket_buffer_bytes: DEFAULT_SOCKET_BUFFER_BYTES,
             max_silent_connections_per_source: MAX_LISTENER_CONNECTIONS,
+            max_memory_percent_per_source: 100,
             udp_max_unconfirmed_sessions: MAX_UDP_SESSIONS,
             http2_max_concurrent_streams: MAX_CONCURRENT_STREAMS,
             http2_stream_window_bytes: MAX_HTTP2_WINDOW,
@@ -366,6 +369,12 @@ impl LimitMaxima {
             "maxSilentConnectionsPerSource",
             limits.silent_per_source(),
             self.max_silent_connections_per_source,
+        );
+        over(
+            &mut out,
+            "maxMemoryPercentPerSource",
+            limits.memory_percent_per_source().into(),
+            self.max_memory_percent_per_source,
         );
         out
     }

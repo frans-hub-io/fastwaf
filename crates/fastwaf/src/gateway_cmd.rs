@@ -117,6 +117,10 @@ pub struct GatewayControllerArgs {
     /// Silent connections one source address may hold per listener and proxy pod.
     #[arg(long, default_value_t = fastwaf_gw_controller::DEFAULT_MAX_SILENT_PER_SOURCE)]
     pub max_silent_connections_per_source: u32,
+    /// Percent of a proxy's memory budget that the HTTP requests of one source address may
+    /// hold; 100 sets no limit.
+    #[arg(long, default_value_t = fastwaf_gw_controller::DEFAULT_MEMORY_PERCENT_PER_SOURCE)]
+    pub max_memory_percent_per_source: u8,
     /// Client certificate for the proxies (gateway controller SAN).
     #[arg(long, default_value = "/etc/fastwaf/gateway-tls/tls.crt")]
     pub snapshot_cert: PathBuf,
@@ -221,6 +225,9 @@ impl GatewayControllerArgs {
         t.listener_limits.max_silent_per_source = (self.max_silent_connections_per_source
             != fastwaf_gw_controller::DEFAULT_MAX_SILENT_PER_SOURCE)
             .then_some(self.max_silent_connections_per_source);
+        t.listener_limits.max_memory_percent_per_source = (self.max_memory_percent_per_source
+            != fastwaf_gw_controller::DEFAULT_MEMORY_PERCENT_PER_SOURCE)
+            .then_some(self.max_memory_percent_per_source);
         t
     }
 }
@@ -452,12 +459,14 @@ mod tests {
         let t = parse(&[
             "--socket-buffer-bytes=16384",
             "--max-silent-connections-per-source=64",
+            "--max-memory-percent-per-source=40",
             "--udp-max-unconfirmed-sessions=500",
         ])
         .unwrap()
         .dataplane();
         assert_eq!(t.budget.socket_buffer_bytes, Some(16_384));
         assert_eq!(t.listener_limits.max_silent_per_source, Some(64));
+        assert_eq!(t.listener_limits.max_memory_percent_per_source, Some(40));
         assert_eq!(t.udp.max_unconfirmed_sessions, Some(500));
         assert!(t.limit_problems().is_empty(), "{:?}", t.limit_problems());
         let bad = parse(&[

@@ -136,9 +136,12 @@ impl QuicAdmission for Door {
         };
         // The name the client asks for comes later.
         let streams = http3().map(|h| h.max_concurrent_streams).min();
+        let limits = self.key.listeners(&snap).map(|l| &l.ir.limits);
+        let percent = limits.map(|l| l.memory_percent_per_source()).max();
         let options = Http3Options {
             handshake_timeout: Duration::from_millis(u64::from(tls.handshake_ms)),
             max_concurrent_streams: streams.unwrap_or(1),
+            client_memory_percent: percent,
             ..Http3Options::default()
         };
         let conn = Arc::clone(&adm.guard.conn);

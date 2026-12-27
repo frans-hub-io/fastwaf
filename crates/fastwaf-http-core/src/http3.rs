@@ -39,7 +39,7 @@ use crate::body::{BodyError, ClientBody, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest, TlsScope};
 use crate::framing::{Reject, content_length, expects_continue, forbidden_trailer};
 use crate::headers::head_size;
-use crate::inspect::Reservation;
+use crate::inspect::{MemoryBudget as _, Reservation};
 use crate::proxy::{Listener, Outcome, Proxy};
 use crate::quic::{self, Allowance, Counter, Delivery, RecvStream, SendStream, Ticket};
 
@@ -96,6 +96,9 @@ pub struct Http3Options {
     /// Requests the client may break off beyond those that were answered; more end the
     /// connection.
     pub max_client_resets: u32,
+    /// [`ListenerOptions::client_memory_percent`](crate::ListenerOptions::client_memory_percent)
+    /// for the windows of the connection.
+    pub client_memory_percent: Option<u8>,
 }
 
 impl Default for Http3Options {
@@ -108,6 +111,7 @@ impl Default for Http3Options {
             connection_window: 256 * 1024,
             max_send_buffer: 512 * 1024,
             max_client_resets: 200,
+            client_memory_percent: None,
         }
     }
 }
@@ -313,7 +317,9 @@ impl Proxy {
             };
             let o = &guest.options;
             let windows = u64::from(o.connection_window) + u64::from(o.max_send_buffer);
-            let held = self.budget().try_reserve(windows + CONNECTION);
+            let held = self
+                .memory_of(o.client_memory_percent, peer.ip())
+                .try_reserve(windows + CONNECTION);
             let (Some(held), Ok(config)) = (held, server_config(&guest.tls, &guest.options)) else {
                 incoming.refuse();
                 continue;
@@ -531,7 +537,7 @@ impl Serving {
                     traffic.read();
                     // The head, as it arrives and in canonical form, and what comes with it.
                     let share = 2 * max_head as u64 + u64::from(self.options.stream_window);
-                    let Some(held) = self.proxy.budget().try_reserve(share) else {
+                    let Some(held) = self.proxy.memory_of_peer(options, conn.peer.ip()).try_reserve(share) else {
                         // Not even the head was read, so the client may repeat any request.
                         ticket.reject();
                         continue;
@@ -563,7 +569,9 @@ impl Serving {
         let share = 2 * head_size(request.headers(), target) + PIECE + max_head;
         // Less than before, so there is room as soon as the first reservation is gone.
         drop(std::mem::replace(&mut held, Box::new(())));
-        let held = self.proxy.budget().try_reserve(share as u64);
+        let options = &self.listener.options;
+        let memory = self.proxy.memory_of_peer(options, conn.peer.ip());
+        let held = memory.try_reserve(share as u64);
 
         let head_only = request.method() == Method::HEAD;
         let (mut send, recv) = stream.split();

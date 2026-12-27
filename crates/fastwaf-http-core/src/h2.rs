@@ -22,7 +22,7 @@ use crate::body::{ClientBody, IdleTimer, ReplyBody, Source};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{HeadLimits, Reject, content_length, expects_continue, tokens};
 use crate::headers::head_size;
-use crate::inspect::Reservation;
+use crate::inspect::{MemoryBudget as _, Reservation};
 use crate::proxy::{Listener, Outcome, Proxy};
 use crate::tunnel::Tunnel;
 use crate::websocket;
@@ -163,7 +163,7 @@ where
                     continue;
                 }
                 let share = stream_reserve(&request, limits.max_send_buffer);
-                let Some(held) = proxy.budget().try_reserve(share) else {
+                let Some(held) = proxy.memory_of_peer(options, conn.peer.ip()).try_reserve(share) else {
                     let seen = (request.method(), request.uri());
                     let response = proxy.overloaded(&conn, seen, request.headers());
                     let response = response.map(|_| ());

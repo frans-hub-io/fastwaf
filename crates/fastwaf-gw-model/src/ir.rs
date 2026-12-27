@@ -59,6 +59,9 @@ pub const MQTT_MAX_REMAINING_LENGTH: u32 = 268_435_455;
 pub const MAX_UDP_DATAGRAM: u32 = 65_507;
 /// Largest backend weight (Gateway API).
 pub const MAX_WEIGHT: u32 = 1_000_000;
+/// Share of the memory budget one source may hold with HTTP requests, in percent, when the
+/// listener sets none.
+pub const DEFAULT_MEMORY_PERCENT_PER_SOURCE: u8 = 25;
 /// Largest `maxConnections` of a listener (and so of `maxConnectionsPerSource`).
 pub const MAX_LISTENER_CONNECTIONS: u32 = 1_000_000;
 /// Largest `udp.maxSessions` (and so of `udp.maxSessionsPerSource`).
@@ -477,6 +480,10 @@ pub struct ListenerLimitsIr {
     /// [`DEFAULT_MAX_SILENT_PER_SOURCE`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_silent_per_source: Option<u32>,
+    /// Percent of the pod's memory budget that the HTTP requests of one source may hold;
+    /// absent means [`DEFAULT_MEMORY_PERCENT_PER_SOURCE`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_memory_percent_per_source: Option<u8>,
 }
 
 impl ListenerLimitsIr {
@@ -490,6 +497,12 @@ impl ListenerLimitsIr {
     pub fn silent_per_source(&self) -> u32 {
         self.max_silent_per_source
             .unwrap_or(DEFAULT_MAX_SILENT_PER_SOURCE)
+    }
+
+    /// Percent of the memory budget that the HTTP requests of one source may hold.
+    pub fn memory_percent_per_source(&self) -> u8 {
+        self.max_memory_percent_per_source
+            .unwrap_or(DEFAULT_MEMORY_PERCENT_PER_SOURCE)
     }
 
     /// Problems with these limits.
@@ -529,6 +542,9 @@ impl ListenerLimitsIr {
                 "maxSilentPerSource must be 1..={MAX_LISTENER_CONNECTIONS}"
             ));
         }
+        if !(1..=100).contains(&self.memory_percent_per_source()) {
+            out.push("maxMemoryPercentPerSource must be 1..=100".to_owned());
+        }
         if let Some(udp) = &self.udp {
             out.extend(udp.problems());
         }
@@ -549,6 +565,7 @@ impl Default for ListenerLimitsIr {
             udp: None,
             socket_buffer_bytes: None,
             max_silent_per_source: None,
+            max_memory_percent_per_source: None,
         }
     }
 }

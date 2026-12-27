@@ -1,5 +1,6 @@
 //! The proxy: configuration, and the path of one request through it.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,7 +24,8 @@ use crate::h2::{Http2Options, MIN_FRAME_SIZE};
 use crate::headers::strip_hop_by_hop;
 use crate::http3::AltSvc;
 use crate::inspect::{
-    DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd, open, wants,
+    ClientMemory, DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd,
+    open, wants,
 };
 use crate::jwt::{self, Authentication};
 use crate::mirror::{self, MirrorStats, Mirrors};
@@ -98,6 +100,9 @@ pub struct ListenerOptions {
     pub client_addr: ClientAddrOptions,
     /// Whose requests are answered; others get 403. `None` answers every client.
     pub sources: Option<SourceFilter>,
+    /// The share of the [`MemoryBudget`] that the requests of one client may hold, in percent;
+    /// `None` sets no limit. Requests that a trusted proxy sends count for the clients it names.
+    pub client_memory_percent: Option<u8>,
     /// Answers an HTTP/1.1 client that closed its sending side after the request. Otherwise
     /// that counts as leaving, and the request is given up at once.
     pub allow_half_close: bool,
@@ -270,6 +275,24 @@ impl Proxy {
                 crate::h1::serve(self.clone(), listener, conn, io, early, &drain).await;
             ConnectionSummary { requests, reject }
         }
+    }
+
+    /// The memory for `client`, which may hold `percent` of it.
+    pub(crate) fn memory_of(&self, percent: Option<u8>, client: IpAddr) -> ClientMemory {
+        ClientMemory {
+            budget: Arc::clone(&self.0.budget),
+            client,
+            percent,
+        }
+    }
+
+    /// The memory for a stream of `peer` whose head is not read yet.
+    pub(crate) fn memory_of_peer(&self, options: &ListenerOptions, peer: IpAddr) -> ClientMemory {
+        let mut memory = self.memory_of(options.client_memory_percent, peer);
+        if options.client_addr.trusts(peer.to_canonical(), 1) {
+            memory.percent = None;
+        }
+        memory
     }
 
     pub(crate) fn budget(&self) -> &dyn MemoryBudget {
@@ -500,7 +523,8 @@ impl Proxy {
         };
         watch.routed(head.client, || opened.observer());
         let state = body.state();
-        let inspected = opened.run(body, body_mode, &*self.0.budget);
+        let memory = self.memory_of(options.client_memory_percent, head.client);
+        let inspected = opened.run(body, body_mode, &memory);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
             Some(Err(refused)) => {
@@ -610,7 +634,7 @@ impl Proxy {
                 messages = Some(Messages {
                     options: sizes,
                     hook,
-                    budget: Arc::clone(&self.0.budget),
+                    budget: Arc::new(self.memory_of(options.client_memory_percent, head.client)),
                 });
             }
         }
@@ -693,7 +717,10 @@ impl Proxy {
                     head_only: false,
                     body: ReplyBody::full(Bytes::new()),
                 };
-                match self.inspect_response(options, &ending, reply).await {
+                match self
+                    .inspect_response(options, head.client, &ending, reply)
+                    .await
+                {
                     Ok(reply) => *response.headers_mut() = reply.headers,
                     Err(refused) => {
                         let (response, end) = shape.refused(refused);
@@ -740,6 +767,7 @@ impl Proxy {
     async fn inspect_response(
         &self,
         options: &ListenerOptions,
+        client: IpAddr,
         ending: &Ending,
         reply: Reply,
     ) -> Result<Reply, Refused> {
@@ -748,11 +776,12 @@ impl Proxy {
         let Some(on_failure) = wants(session, timeout, |i| i.response()).await? else {
             return Ok(reply);
         };
+        let memory = self.memory_of(options.client_memory_percent, client);
         let inspecting = Inspecting {
             session,
             timeout,
             on_failure,
-            budget: self.budget(),
+            budget: &memory,
         };
         inspecting.run(reply).await
     }
@@ -786,7 +815,7 @@ impl Way<'_> {
     /// Inspects a response and applies the rule to it.
     async fn deliver(&self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
         let rule = &self.selected.rule;
-        let inspected = proxy.inspect_response(self.options, &ending, reply);
+        let inspected = proxy.inspect_response(self.options, self.head.client, &ending, reply);
         let mut reply = match inspected.await {
             Ok(reply) => reply,
             Err(refused) => {

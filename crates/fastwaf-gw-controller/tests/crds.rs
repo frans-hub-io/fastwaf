@@ -118,6 +118,7 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
             "idleTimeoutMs",
             "maxConnections",
             "maxConnectionsPerSource",
+            "maxMemoryPercentPerSource",
             "maxSilentConnectionsPerSource",
             "socketBufferBytes",
             "writeStallTimeoutMs"

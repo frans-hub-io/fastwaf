@@ -48,7 +48,7 @@ pub struct ClientAddrOptions {
 
 impl ClientAddrOptions {
     /// Whether the hop `ip` is trusted; the peer has position 1.
-    fn trusts(&self, ip: IpAddr, position: usize) -> bool {
+    pub(crate) fn trusts(&self, ip: IpAddr, position: usize) -> bool {
         let near = position <= self.trusted_hops as usize;
         match (self.trusted_peers.is_empty(), self.trusted_hops) {
             (true, _) => near,

@@ -6,6 +6,7 @@
 //! own decision, and the end of the body only after the final one.
 
 use std::future::Future;
+use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -39,6 +40,30 @@ pub type Reservation = Box<dyn Send + Sync>;
 pub trait MemoryBudget: Send + Sync + 'static {
     /// Reserves `bytes` now, or returns `None` when they are not available.
     fn try_reserve(&self, bytes: u64) -> Option<Reservation>;
+
+    /// As [`Self::try_reserve`], for one client: `None` also when the client would then hold
+    /// more than `percent` of the memory. The default does not tell clients apart.
+    fn try_reserve_for(&self, client: IpAddr, percent: u8, bytes: u64) -> Option<Reservation> {
+        let _ = (client, percent);
+        self.try_reserve(bytes)
+    }
+}
+
+/// The part of a [`MemoryBudget`] that one client may hold.
+pub(crate) struct ClientMemory {
+    pub(crate) budget: Arc<dyn MemoryBudget>,
+    pub(crate) client: IpAddr,
+    /// `None`: all of it.
+    pub(crate) percent: Option<u8>,
+}
+
+impl MemoryBudget for ClientMemory {
+    fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
+        match self.percent {
+            Some(p) => self.budget.try_reserve_for(self.client, p, bytes),
+            None => self.budget.try_reserve(bytes),
+        }
+    }
 }
 
 /// Any error of an inspection.

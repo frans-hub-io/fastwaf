@@ -1,7 +1,7 @@
 //! A proxy on loopback with scripted backends and a scripted inspection.
 #![allow(dead_code)]
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -190,6 +190,13 @@ impl MemoryBudget for Budget {
             })
             .ok()?;
         Some(Box::new(Taken(Arc::clone(&self.used), bytes)))
+    }
+
+    /// Takes every reservation for the only one of its client.
+    fn try_reserve_for(&self, client: IpAddr, percent: u8, bytes: u64) -> Option<Reservation> {
+        assert!(client.is_loopback());
+        let most = self.limit.load(Ordering::SeqCst) / 100 * u64::from(percent);
+        (bytes <= most).then(|| self.try_reserve(bytes)).flatten()
     }
 }
 

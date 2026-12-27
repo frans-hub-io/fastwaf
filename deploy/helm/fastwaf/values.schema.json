@@ -1241,7 +1241,8 @@
                 "udpIdleTimeoutMs": {"type": "integer", "minimum": 1000, "maximum": 3600000},
                 "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 0, "maximum": 1000000},
                 "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
-                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000}
+                "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "maxMemoryPercentPerSource": {"type": "integer", "minimum": 1, "maximum": 100}
               }
             },
             "limitMaxima": {
@@ -1262,6 +1263,7 @@
                 "udpMaxUnconfirmedSessions": {"type": "integer", "minimum": 1, "maximum": 1000000},
                 "socketBufferBytes": {"type": "integer", "minimum": 4096, "maximum": 4194304},
                 "maxSilentConnectionsPerSource": {"type": "integer", "minimum": 1, "maximum": 1000000},
+                "maxMemoryPercentPerSource": {"type": "integer", "minimum": 1, "maximum": 100},
                 "http2MaxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "http2StreamWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},
                 "http2ConnectionWindowBytes": {"type": "integer", "minimum": 65535, "maximum": 16777216},

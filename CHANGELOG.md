@@ -27,6 +27,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   [Scan uploaded files](docs/guides/file-scan.md).
 - `csrf` in a policy refuses requests that another site makes a browser send, and `securityHeaders` adds HSTS, CSP and
   other headers to responses. See [Browser security](docs/guides/browser-security.md).
+- The HTTP requests of one client may hold at most 25 % of the memory budget of a gateway proxy
+  (`limits.maxMemoryPercentPerSource` of a `FastWafListenerPolicy`).
 
 ### Changed
 

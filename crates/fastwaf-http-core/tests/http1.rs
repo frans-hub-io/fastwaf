@@ -798,3 +798,26 @@ async fn dropping_the_proxy_ends_pooled_connections() {
     assert_eq!(seen.connections(), 1);
     assert_eq!(Arc::strong_count(&p.hook), 2);
 }
+
+#[tokio::test]
+async fn a_client_buffers_only_its_share_of_the_budget() {
+    let (backend, seen) = h1_backend(OK).await;
+    let p = Setup {
+        options: ListenerOptions {
+            client_memory_percent: Some(25),
+            ..ListenerOptions::default()
+        },
+        script: Script::Buffered(1 << 30),
+        body: BodyMode::Inspect { max_bytes: 50_000 },
+        ..Setup::default()
+    }
+    .start(backend)
+    .await;
+    p.budget.limit.store(100_000, Ordering::SeqCst);
+    let body = |n: usize| post(&"x".repeat(n));
+    assert_eq!(status(&p.exchange(&body(30_000)).await), "503");
+    assert_eq!(status(&p.exchange(&body(20_000)).await), "200");
+    assert_eq!(seen.requests().len(), 1);
+    p.wait_ends(2).await;
+    assert_eq!(p.budget.used.load(Ordering::SeqCst), 0);
+}

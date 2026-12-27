@@ -11,7 +11,7 @@
 //! connections keep the settings they started with and get the routes of every later snapshot.
 
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -522,6 +522,7 @@ impl HttpRuntime {
             options: Arc::new(ListenerOptions {
                 cache: caches.of(l.id),
                 sources: source_filter(&l.limits),
+                client_memory_percent: Some(l.limits.memory_percent_per_source()),
                 ..listener_options(&settings)
             }),
             routes,
@@ -906,6 +907,12 @@ impl MemoryBudget for PodMemory {
     fn try_reserve(&self, bytes: u64) -> Option<Reservation> {
         self.0
             .try_reserve(bytes)
+            .map(|r| Box::new(r) as Reservation)
+    }
+
+    fn try_reserve_for(&self, client: IpAddr, percent: u8, bytes: u64) -> Option<Reservation> {
+        self.0
+            .try_reserve_for(client, percent, bytes)
             .map(|r| Box::new(r) as Reservation)
     }
 }

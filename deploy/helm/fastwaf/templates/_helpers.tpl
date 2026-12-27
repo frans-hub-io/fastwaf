@@ -630,7 +630,7 @@ seccompProfile:
 {{- if gt (int $lim.udpMaxUnconfirmedSessions) (int $lim.udpMaxSessions) -}}
 {{- fail "gateway.proxy.limits.udpMaxUnconfirmedSessions must not exceed udpMaxSessions" -}}
 {{- end -}}
-{{- range $k := list "maxConnections" "maxConnectionsPerSource" "socketBufferBytes" "maxSilentConnectionsPerSource" "udpMaxUnconfirmedSessions" "udpMaxSessions" "udpMaxSessionsPerSource" "udpIdleTimeoutMs" -}}
+{{- range $k := list "maxConnections" "maxConnectionsPerSource" "socketBufferBytes" "maxSilentConnectionsPerSource" "maxMemoryPercentPerSource" "udpMaxUnconfirmedSessions" "udpMaxSessions" "udpMaxSessionsPerSource" "udpIdleTimeoutMs" -}}
 {{- if gt (int (index $lim $k)) (int (index $max $k)) -}}
 {{- fail (printf "gateway.proxy.limits.%s must not exceed gateway.proxy.limitMaxima.%s" $k $k) -}}
 {{- end -}}
@@ -653,6 +653,7 @@ seccompProfile:
 - --udp-max-unconfirmed-sessions={{ int $lim.udpMaxUnconfirmedSessions }}
 - --socket-buffer-bytes={{ int $lim.socketBufferBytes }}
 - --max-silent-connections-per-source={{ int $lim.maxSilentConnectionsPerSource }}
+- --max-memory-percent-per-source={{ int $lim.maxMemoryPercentPerSource }}
 {{- range (uniq $g.namespaces | sortAlpha) }}
 - --gateway-namespace={{ . }}
 {{- end }}

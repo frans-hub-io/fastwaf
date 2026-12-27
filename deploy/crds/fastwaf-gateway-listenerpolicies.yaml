@@ -178,6 +178,11 @@ spec:
                     minimum: 1
                     maximum: 1000000
                     description: Connections without a byte in either direction that one source address (IPv6 per /64) may hold per listener and proxy pod; a new one beyond it closes the source's oldest silent connection once that one has been silent for 2 s (default 16).
+                  maxMemoryPercentPerSource:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                    description: Percent of the proxy pod's memory budget that the HTTP requests of one client address (IPv6 per /64) may hold with bodies, streams and messages; a request that needs more gets 503 (default 25, 100 sets no limit).
                 x-kubernetes-validations:
                 - rule: '!has(self.maxConnections) || !has(self.maxConnectionsPerSource) || self.maxConnectionsPerSource <= self.maxConnections'
                   message: maxConnectionsPerSource must not exceed maxConnections
