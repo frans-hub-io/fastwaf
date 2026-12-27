@@ -1,0 +1,32 @@
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: orders
+  defaults:
+    mode: enforce-known
+    failureMode: failClosed
+    rateLimits:
+      - name: login
+        key: clientIP
+        requests: 5
+        period: 1m
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafListenerPolicy
+metadata:
+  name: edge
+  namespace: shop
+spec:
+  targetRefs:
+    - kind: Gateway
+      name: edge
+  limits:
+    allowCidrs:
+      - 203.0.113.0/24
+    idleTimeoutMs: 60000

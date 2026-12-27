@@ -61,6 +61,7 @@ Only linux x86_64 builds are pinned: every job runs on `ubuntu-24.04`, and the a
 
 ## Data the CI downloads that is pinned elsewhere
 
+- The API server, etcd and the definitions of Gateway API, Envoy Gateway, kgateway, Istio and Traefik for the API server suites (`tests/apiserver/fetch.sh`).
 - CRS v4.31.0 test data (`scripts/ftw/README.md`) and the Kubernetes and CRD schemas (`scripts/chart-check.sh`) carry their own commit or checksum pins.
 - Base images are pinned by digest in the `Dockerfile` and refreshed by Renovate (`renovate.json`).
 
