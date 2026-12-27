@@ -413,3 +413,112 @@ fn requests_that_never_reached_the_backend_are_no_distress() {
     }
     assert_eq!(l.p.stage(ROUTE), Stage::Watch);
 }
+
+const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";
+
+fn bot_policy(rules_json: serde_json::Value) -> std::sync::Arc<fastwaf_engine::CompiledPolicy> {
+    let ir = serde_json::json!({"rules": rules_json, "difficulty": 8, "validSeconds": 3600});
+    policy(&registry(), vec![object(ids::BOT_PROTECTION, &ir)], |_| {})
+}
+
+/// The cookie a browser would set after `page`.
+fn solve(page: &str) -> String {
+    let token = page
+        .split("T=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let n = (0_u32..)
+        .find(|n| {
+            fastwaf_core::Digest::sha256(format!("{token}.{n}").as_bytes())
+                .to_string()
+                .starts_with("sha256:00")
+        })
+        .unwrap();
+    format!("fw_ch={token}.{n}")
+}
+
+#[test]
+fn a_browser_passes_the_challenge_and_its_cookie_is_its_own() {
+    let p = bot_policy(serde_json::json!([{"name": "all", "action": "challenge"}]));
+    let ask = |head: &[(&str, &str)], method: &str| request(&p, method, "/", head, None).1;
+    let browser = [("user-agent", CHROME), ("accept", "text/html,*/*")];
+    let v = ask(&browser, "GET");
+    assert_eq!((v.reason, v.status), (Reason::BotProtection, 403));
+    let page = String::from_utf8(v.block.unwrap().body.to_vec()).unwrap();
+    assert!(page.contains("<script>") && !page.contains("{token}") && !page.contains("{bits}"));
+    let cookie = solve(&page);
+    let with = |cookie: &str, agent: &str| {
+        let cookies = format!("a=b; {cookie}");
+        ask(&[("user-agent", agent), ("cookie", &cookies)], "POST").action
+    };
+    assert_eq!(with(&cookie, CHROME), Action::Allow);
+    assert_eq!(with(&cookie, "other"), Action::Block, "another client");
+    let (signed, _) = cookie.rsplit_once('.').unwrap();
+    let wrong = (0_u32..)
+        .map(|n| format!("{signed}.{n}"))
+        .find(|c| {
+            let text = c.trim_start_matches("fw_ch=");
+            !fastwaf_core::Digest::sha256(text.as_bytes())
+                .to_string()
+                .starts_with("sha256:00")
+        })
+        .unwrap();
+    assert_eq!(with(&wrong, CHROME), Action::Block, "not solved");
+    let end: u64 = cookie[6..].split('.').next().unwrap().parse().unwrap();
+    let later = cookie.replacen(&end.to_string(), &(end - 5).to_string(), 1);
+    assert_eq!(with(&later, CHROME), Action::Block, "not signed");
+    for bad in [
+        "fw_ch=",
+        "fw_ch=1.2.3.4",
+        "fw_ch=...",
+        "fw_ch=1.99.\u{e9}.1",
+    ] {
+        assert_eq!(with(bad, CHROME), Action::Block, "{bad}");
+    }
+    // A program that takes no pages gets the plain refusal.
+    let v = ask(
+        &[("user-agent", CHROME), ("accept", "application/json")],
+        "GET",
+    );
+    let body = String::from_utf8(v.block.unwrap().body.to_vec()).unwrap();
+    assert!(!body.contains("script"), "{body}");
+}
+
+#[test]
+fn the_first_rule_for_a_bot_acts() {
+    let p = bot_policy(serde_json::json!([
+        {"name": "ours", "userAgents": ["OurMonitor/"], "action": "allow"},
+        {"name": "api", "paths": ["/api/*"], "signs": ["tool"], "action": {"tag": "tool"}},
+        {"name": "tools", "signs": ["tool", "noUserAgent"], "action": "block"},
+        {"name": "fakes", "signs": ["fakeBrowser"], "action": {"score": 2}},
+        {"name": "crawlers", "signs": ["crawler"], "methods": ["POST"], "action": "block"}
+    ]));
+    let ask = |path: &str, head: &[(&str, &str)]| {
+        let (tx, v) = request(&p, "GET", path, head, None);
+        (v.action, rules(&tx))
+    };
+    let named = |n: &str| vec![format!("bot-protection.{n}")];
+    let curl = [("user-agent", "curl/8.17.0")];
+    assert_eq!(
+        ask("/", &[("user-agent", "curl/8 ourmonitor/1")]).0,
+        Action::Allow
+    );
+    assert_eq!(ask("/api/a", &curl), (Action::Tag, named("api")));
+    assert_eq!(ask("/", &curl), (Action::Block, named("tools")));
+    assert_eq!(ask("/", &[]), (Action::Block, named("tools")));
+    assert_eq!(ask("/", &[("user-agent", CHROME)]).1, named("fakes"));
+    let real = [
+        ("user-agent", CHROME),
+        ("accept-language", "uk"),
+        ("accept-encoding", "gzip, br"),
+    ];
+    assert_eq!(ask("/", &real), (Action::Allow, vec![]));
+    let bot = [(
+        "user-agent",
+        "Mozilla/5.0 (compatible; Examplebot/2.1) Chrome/146.0 Safari/537.36",
+    )];
+    assert_eq!(ask("/", &bot), (Action::Allow, vec![]));
+}

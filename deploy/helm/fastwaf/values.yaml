@@ -265,6 +265,9 @@ otel:
     caKey: ca.crt
     clientCertificate: false
 
+challenge:
+  existingSecret: ""
+
 geo:
   countryDatabase: ""
   networkDatabase: ""

@@ -37,6 +37,8 @@ pub mod ids {
     pub const TLS_FINGERPRINT: &str = "tls-fingerprint";
     /// [`super::LoginProtectionIr`].
     pub const LOGIN_PROTECTION: &str = "login-protection";
+    /// [`super::BotProtectionIr`].
+    pub const BOT_PROTECTION: &str = "bot-protection";
     /// [`super::AdaptiveIr`].
     pub const ADAPTIVE: &str = "adaptive-protection";
     /// [`super::AiTrafficIr`].
@@ -511,6 +513,75 @@ pub struct LoginLimitIr {
     pub period_ms: u64,
     /// What happens to further attempts.
     pub action: ReputationActionIr,
+}
+
+/// `bot-protection`: rules for automated clients.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotProtectionIr {
+    /// Rules; the first that matches acts.
+    pub rules: Vec<BotRuleIr>,
+    /// Zero bits a solved challenge starts with.
+    pub difficulty: u32,
+    /// How long a solved challenge counts.
+    pub valid_seconds: u64,
+}
+
+/// One rule. It matches when every list that is not empty has a match.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BotRuleIr {
+    /// Name.
+    pub name: String,
+    /// Whole paths, or beginnings before `*`.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Methods.
+    #[serde(default)]
+    pub methods: Vec<String>,
+    /// Parts of the `User-Agent`, in any case.
+    #[serde(default)]
+    pub user_agents: Vec<String>,
+    /// Autonomous systems of the client.
+    #[serde(default)]
+    pub asns: Vec<u32>,
+    /// What the request shows.
+    #[serde(default)]
+    pub signs: Vec<BotSign>,
+    /// What happens.
+    pub action: BotActionIr,
+}
+
+/// A sign of an automated client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BotSign {
+    /// No `User-Agent`.
+    NoUserAgent,
+    /// The `User-Agent` of an HTTP library or an automation tool.
+    Tool,
+    /// The `User-Agent` of a crawler.
+    Crawler,
+    /// The `User-Agent` of a browser without the headers browsers send.
+    FakeBrowser,
+}
+
+/// What a rule for automated clients does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum BotActionIr {
+    /// Let it pass without looking at later rules.
+    Allow,
+    /// Record a finding.
+    Log,
+    /// Record a finding and tag the forwarded request.
+    Tag(String),
+    /// Add to the anomaly score.
+    Score(u32),
+    /// Answer a page in which a browser proves itself.
+    Challenge,
+    /// Refuse the request.
+    Block,
 }
 
 /// `ddosProtection`: adaptive protection per route.

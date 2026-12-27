@@ -91,6 +91,36 @@ Validation rules (CEL, evaluated by the API server):
 | `bodyLimits` | `!has(self.allowedContentTypes) \|\| self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `bodyLimits.decompression` | `!has(self.maxBytes) \|\| (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))` | maxBytes must be a positive integer or quantity |
 
+### botProtection
+
+Rules for automated clients.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `botProtection` | object |  |  |  |  |
+| `botProtection.challenge` | object |  |  |  | Settings of the action `challenge`. |
+| `botProtection.challenge.difficulty` | integer (int64) |  |  | min 8; max 22 | Work for the browser, in bits (default 17); each one more doubles it. |
+| `botProtection.challenge.validity` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How long a client that solved it is not asked again (duration, default 1h, at most 168h). |
+| `botProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `botProtection.rules` | []object |  |  | minItems 1; maxItems 32 | Rules in order. |
+| `botProtection.rules[].action` | string | yes |  | one of: `allow`, `log`, `tag`, `score`, `challenge`, `block` | `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the anomaly score), `challenge` (a page in which a browser proves itself) or `block`. |
+| `botProtection.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 64 | The client is in one of these autonomous systems. Needs the network database of `geo`. |
+| `botProtection.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods. |
+| `botProtection.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `bot-protection.<name>`. |
+| `botProtection.rules[].paths` | []string |  |  | minItems 1; maxItems 32 | Whole paths, or beginnings of paths before `*`. |
+| `botProtection.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `botProtection.rules[].signs` | []string |  |  | minItems 1; maxItems 4 | The request shows one of these signs. |
+| `botProtection.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `botProtection.rules[].userAgents` | []string |  |  | minItems 1; maxItems 64 | The `User-Agent` contains one of these texts, in any case. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `botProtection.challenge.validity` | `duration(self) >= duration('1m') && duration(self) <= duration('168h')` | validity must be between 1m and 168h |
+| `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+
 ### ddosProtection
 
 Adaptive layer-7 protection.

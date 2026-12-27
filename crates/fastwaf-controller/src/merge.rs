@@ -46,12 +46,13 @@ use std::collections::BTreeMap;
 use fastwaf_ir::Level;
 
 use crate::crd::{
-    AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, DdosProtectionSpec,
-    DecompressionSpec, DlpSpec, ExclusionSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
-    JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
-    MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings,
-    ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
-    TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
+    AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, BotChallengeSpec,
+    BotProtectionSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec, ExclusionSpec, GeoSpec,
+    GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec,
+    LoginProtectionSpec, McpSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec,
+    PayloadCaptureSpec, PolicySettings, ProtocolsSpec, ResponseInspectionSpec,
+    ResponseValidationSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
+    VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
@@ -198,6 +199,22 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             set(&mut d.per_client, &s.per_client);
             set(&mut d.per_account, &s.per_account);
             set(&mut d.per_endpoint, &s.per_endpoint);
+        },
+    );
+    deep(
+        &mut dst.bot_protection,
+        &src.bot_protection,
+        |d: &mut BotProtectionSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            deep(
+                &mut d.challenge,
+                &s.challenge,
+                |d: &mut BotChallengeSpec, s| {
+                    set(&mut d.difficulty, &s.difficulty);
+                    set(&mut d.validity, &s.validity);
+                },
+            );
+            keyed(&mut d.rules, &s.rules, |r| r.name.clone());
         },
     );
     deep(

@@ -17,6 +17,7 @@
 
 pub mod audit;
 pub mod binding;
+pub mod challenge;
 pub mod decision;
 pub mod decode;
 pub mod diag;
@@ -41,6 +42,7 @@ pub use audit::{
     SizeLimitContext, SnapshotRef, StaticContext, StaticMatch, VirtualPatchContext, Withheld,
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
+pub use challenge::ChallengeKeys;
 pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};
 pub use decode::{
     BodySession, Decoded, DecodedField, Denial, HeadFacts, PluginContext, PluginObject,

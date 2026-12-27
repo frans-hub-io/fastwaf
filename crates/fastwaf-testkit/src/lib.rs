@@ -130,6 +130,7 @@ pub fn begin_from(
     tx.set_route_key("httproute/demo/orders/rule/0".into());
     tx.set_client_geo(geo);
     tx.set_client_ja4(ja4);
+    tx.set_challenge_keys(Arc::new(fastwaf_core::ChallengeKeys::of_process([7; 32])));
     let h = headers(head);
     let step = tx.on_request_headers(&RequestHead {
         method: method.as_bytes(),

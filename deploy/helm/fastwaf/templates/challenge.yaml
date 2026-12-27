@@ -1,0 +1,13 @@
+{{- if not .Values.challenge.existingSecret }}
+{{- $s := lookup "v1" "Secret" .Release.Namespace "fastwaf-challenge" | default dict }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: fastwaf-challenge
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "fastwaf.labels" . | nindent 4 }}
+type: Opaque
+data:
+  key: {{ index ($s.data | default dict) "key" | default (randAlphaNum 48 | b64enc) }}
+{{- end }}

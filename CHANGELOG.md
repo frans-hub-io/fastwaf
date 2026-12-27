@@ -19,6 +19,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `fastwaf watch -o json` show the fingerprint. See [TLS fingerprint rules](docs/guides/tls-fingerprint.md).
 - `loginProtection` in a policy: limits on failed logins per client, per account and per login endpoint. See
   [Login protection](docs/guides/login-protection.md).
+- `botProtection` in a policy: ordered rules for tools, crawlers and programs that pretend to be browsers, with a browser
+  challenge that needs no other service. See [Bot protection](docs/guides/bot-protection.md).
 
 ### Changed
 

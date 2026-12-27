@@ -336,6 +336,9 @@ pub struct PolicySettings {
     /// Limits on failed logins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_protection: Option<LoginProtectionSpec>,
+    /// Rules for automated clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_protection: Option<BotProtectionSpec>,
     /// Adaptive layer-7 protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddos_protection: Option<DdosProtectionSpec>,

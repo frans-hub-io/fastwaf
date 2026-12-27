@@ -270,6 +270,7 @@ pub(crate) fn shared(
         client_ip,
         client_ip_stats: Arc::default(),
         geo: Arc::default(),
+        challenge: Arc::new(fastwaf_core::ChallengeKeys::of_process([7; 32])),
         payload: crate::payload::PayloadCapturer::new(&payload_cfg)
             .ok()
             .flatten()

@@ -881,6 +881,13 @@
         }
       }
     },
+    "challenge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "existingSecret": {"type": "string", "description": "Secret whose data key named key holds the keys that sign browser challenges, one per line, the active one first; empty: the chart makes one."}
+      }
+    },
     "geo": {
       "type": "object",
       "additionalProperties": false,

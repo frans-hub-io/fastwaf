@@ -305,7 +305,8 @@ def check(path, gateway_only=False):
     errors += console_errors(kinds, deployments)
     errors += database_errors(kinds)
     for s in kinds.get("Secret", []):
-        if s.get("type") != "kubernetes.io/tls":
+        want = "Opaque" if s["metadata"]["name"] == "fastwaf-challenge" else "kubernetes.io/tls"
+        if s.get("type") != want:
             errors.append(f"Secret {s['metadata']['name']}: unexpected type {s.get('type')}")
     return errors, len(docs)
 

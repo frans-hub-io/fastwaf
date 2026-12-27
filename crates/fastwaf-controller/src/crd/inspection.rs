@@ -813,6 +813,123 @@ pub struct LoginLimitSpec {
     pub score: Option<i64>,
 }
 
+/// `botProtection`: rules for automated clients. The first rule that matches a request acts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProtectionSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Settings of the action `challenge`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<BotChallengeSpec>,
+    /// Rules in order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    pub rules: Option<Vec<BotRuleSpec>>,
+}
+
+/// `botProtection.challenge`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChallengeSpec {
+    /// Work for the browser, in bits (default 17); each one more doubles it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 8, max = 22))]
+    pub difficulty: Option<i64>,
+    /// How long a client that solved it is not asked again (duration, default 1h, at most 168h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1m') && duration(self) <= duration('168h')", "message": "validity must be between 1m and 168h"}]))]
+    pub validity: Option<String>,
+}
+
+/// `botProtection.rules[]`. A rule matches when all its conditions do; without any it matches
+/// every request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct BotRuleSpec {
+    /// Name, unique in the policy; the audit log shows `bot-protection.<name>`.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    pub name: String,
+    /// Whole paths, or beginnings of paths before `*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 32),
+        inner(length(max = 1024), regex(pattern = r"^/[^?#]*$"))
+    )]
+    pub paths: Option<Vec<String>>,
+    /// Methods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8), inner(regex(pattern = r"^[A-Z]{1,16}$")))]
+    pub methods: Option<Vec<String>>,
+    /// The `User-Agent` contains one of these texts, in any case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64), inner(length(min = 1, max = 128)))]
+    pub user_agents: Option<Vec<String>>,
+    /// The client is in one of these autonomous systems. Needs the network database of `geo`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 64),
+        inner(range(min = 1, max = 4_294_967_295_i64))
+    )]
+    pub asns: Option<Vec<i64>>,
+    /// The request shows one of these signs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4))]
+    pub signs: Option<Vec<BotSignSpec>>,
+    /// `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
+    /// anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+    pub action: BotActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
+/// A sign of an automated client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum BotSignSpec {
+    /// No `User-Agent`.
+    NoUserAgent,
+    /// The `User-Agent` of an HTTP library or an automation tool.
+    Tool,
+    /// The `User-Agent` of a crawler.
+    Crawler,
+    /// The `User-Agent` of a browser without the headers browsers send.
+    FakeBrowser,
+}
+
+/// Action of a rule for automated clients.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum BotActionKind {
+    /// Skip the rules after it.
+    Allow,
+    /// Record a finding.
+    #[default]
+    Log,
+    /// Tag the forwarded request.
+    Tag,
+    /// Add to the anomaly score.
+    Score,
+    /// Answer a page in which a browser proves itself.
+    Challenge,
+    /// Refuse the request.
+    Block,
+}
+
 /// `ddosProtection`: protection of a route against a rate far
 /// above its learned baseline while the backend shows distress. Each data-plane pod learns on
 /// its own.

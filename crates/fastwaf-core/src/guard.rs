@@ -55,6 +55,17 @@ pub enum GuardDecision {
         /// `Retry-After`; the status is then 429.
         retry_after: Option<Duration>,
     },
+    /// Refuse the request with a page that lets a browser prove itself.
+    Challenge {
+        /// What matched.
+        hit: GuardHit,
+        /// Reason of the decision.
+        reason: Reason,
+        /// Stable code for the audit log.
+        code: &'static str,
+        /// The HTML page.
+        page: String,
+    },
 }
 
 /// A compiled guard.

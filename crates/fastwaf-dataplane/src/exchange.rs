@@ -442,6 +442,7 @@ impl Exchange {
                 tx.set_wall_ceiling(shared.limiter.wall_ceiling());
                 tx.set_client_geo(facts.client_geo);
                 tx.set_client_ja4(facts.client_ja4);
+                tx.set_challenge_keys(Arc::clone(&shared.challenge));
                 if facts.observe {
                     tx.observe_only();
                 }

@@ -252,6 +252,7 @@ impl DataPlane {
             client_ip,
             client_ip_stats,
             geo: crate::geo::GeoDatabases::start(&cfg.geo, Arc::clone(&metrics)),
+            challenge: Arc::new(cfg.challenge.keys()?),
             cfg,
             store,
             metrics,

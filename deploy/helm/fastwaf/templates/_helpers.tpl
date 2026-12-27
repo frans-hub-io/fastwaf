@@ -287,6 +287,9 @@ true
 {{- end -}}
 
 {{- define "fastwaf.pluginVolumeMounts" -}}
+- name: challenge
+  mountPath: /etc/fastwaf/challenge
+  readOnly: true
 {{- if include "fastwaf.geoEnabled" . }}
 - name: geo
   mountPath: /etc/fastwaf/geo
@@ -322,6 +325,10 @@ true
 {{- end -}}
 
 {{- define "fastwaf.pluginVolumes" -}}
+- name: challenge
+  secret:
+    secretName: {{ .Values.challenge.existingSecret | default "fastwaf-challenge" }}
+    defaultMode: 0440
 {{- if include "fastwaf.geoEnabled" . }}
 - {{ merge (dict "name" "geo") .Values.geo.volume | toYaml | nindent 2 | trim }}
 {{- end }}
@@ -423,6 +430,7 @@ true
 {{- end -}}
 {{- $_ := set $forced "payloadCapture" (dict "enabled" true "keys" $keys "activeKey" .Values.payloadCapture.activeKey "perPodPerSecond" (int .Values.payloadCapture.perPodPerSecond)) -}}
 {{- end -}}
+{{- $_ := set $forced "challenge" (dict "keyFile" "/etc/fastwaf/challenge/key") -}}
 {{- if include "fastwaf.geoEnabled" . -}}
 {{- $geo := dict "reloadSeconds" (int .Values.geo.reloadSeconds) -}}
 {{- with .Values.geo.countryDatabase -}}{{- $_ := set $geo "countryDatabase" (printf "/etc/fastwaf/geo/%s" .) -}}{{- end -}}

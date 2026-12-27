@@ -231,6 +231,8 @@ pub struct TxView<'a> {
     pub client_geo: crate::ClientGeo,
     /// TLS fingerprint of the client, when the gateway gives it.
     pub client_ja4: Option<crate::Ja4>,
+    /// Keys that sign browser challenges.
+    pub challenge_keys: Option<&'a crate::ChallengeKeys>,
     /// Matched OpenAPI operation id.
     pub operation_id: Option<&'a str>,
 }

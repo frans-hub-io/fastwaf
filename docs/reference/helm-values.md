@@ -112,6 +112,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `metrics.prometheusRule.memoryHighRatio` / `memoryHighFor` | `0.85` / `15m` | `FastWafDataPlaneMemoryHigh`: working set of the data-plane container above this fraction of its memory limit (0 to 1) for this long |
 | `metrics.prometheusRule.licenseExpiringDays` / `licenseExpiringFor` | `30` / `1h` | `FastWafLicenseExpiring` (rendered only with `edition: enterprise`): the license expires within this many days |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
+| `challenge.existingSecret` | `""` | Secret with the entry `key`: the keys that sign [browser challenges](../guides/bot-protection.md), one per line, the active one first; without it the chart makes one |
 | `geo.countryDatabase`, `geo.networkDatabase` | `""` | files in `geo.volume` with the country and the autonomous system of addresses (MMDB format) for [country and network rules](../guides/geo.md) |
 | `geo.volume` | `{}` | volume source with these files, as in a pod (`image`, `persistentVolumeClaim`, ...); mounted read-only into the data-plane and gateway proxy pods |
 | `geo.reloadSeconds` | `60` | how often the pods check the files for a change |

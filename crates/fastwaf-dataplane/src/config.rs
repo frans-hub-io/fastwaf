@@ -36,6 +36,8 @@ pub struct DataPlaneConfig {
     pub client_ip: ClientIpConfig,
     /// Country and network databases.
     pub geo: crate::geo::GeoConfig,
+    /// Keys of browser challenges.
+    pub challenge: ChallengeConfig,
     /// Shutdown.
     pub shutdown: ShutdownConfig,
     /// Log format.
@@ -62,6 +64,7 @@ impl Default for DataPlaneConfig {
             test_mode: TestModeConfig::default(),
             client_ip: ClientIpConfig::default(),
             geo: crate::geo::GeoConfig::default(),
+            challenge: ChallengeConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
             plugins: BTreeMap::new(),
@@ -853,5 +856,29 @@ clientIp:
                 String::from_utf8_lossy(bad)
             );
         }
+    }
+}
+
+/// `challenge`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct ChallengeConfig {
+    /// File with the keys that sign browser challenges, one per line, the active one first. The
+    /// same for every pod; without it each process makes up its own.
+    pub key_file: Option<PathBuf>,
+}
+
+impl ChallengeConfig {
+    /// Reads the keys.
+    pub fn keys(&self) -> anyhow::Result<fastwaf_core::ChallengeKeys> {
+        let Some(path) = &self.key_file else {
+            let mut key = [0; 32];
+            aws_lc_rs::rand::fill(&mut key).map_err(|_| anyhow::anyhow!("no random numbers"))?;
+            return Ok(fastwaf_core::ChallengeKeys::of_process(key));
+        };
+        std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|t| fastwaf_core::ChallengeKeys::from_lines(&t))
+            .map_err(|e| anyhow::anyhow!("challenge.keyFile {}: {e}", path.display()))
     }
 }

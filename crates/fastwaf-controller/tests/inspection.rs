@@ -79,6 +79,7 @@ fn stubs() -> PluginRegistry {
         (ids::GEO, read::<plugins::GeoIr>),
         (ids::TLS_FINGERPRINT, read::<plugins::TlsFingerprintIr>),
         (ids::LOGIN_PROTECTION, read::<plugins::LoginProtectionIr>),
+        (ids::BOT_PROTECTION, read::<plugins::BotProtectionIr>),
         (ids::ADAPTIVE, read::<plugins::AdaptiveIr>),
     ] {
         r.detectors.push(Arc::new(Stub(id, f)));
@@ -156,6 +157,7 @@ async fn the_examples_of_the_guides_compile() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides");
     let expected = [
         ("ai-traffic", vec![ids::AI_TRAFFIC]),
+        ("bot-protection", vec![ids::BOT_PROTECTION]),
         ("ddos-protection", vec![ids::ADAPTIVE]),
         ("geo", vec![ids::GEO]),
         ("graphql", vec![ids::GRAPHQL]),

@@ -160,6 +160,141 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  botProtection:
+                    description: Rules for automated clients.
+                    nullable: true
+                    properties:
+                      challenge:
+                        description: Settings of the action `challenge`.
+                        nullable: true
+                        properties:
+                          difficulty:
+                            description: Work for the browser, in bits (default 17); each one more doubles it.
+                            format: int64
+                            maximum: 22.0
+                            minimum: 8.0
+                            nullable: true
+                            type: integer
+                          validity:
+                            description: >-
+                              How long a client that solved it is not asked again (duration, default 1h, at
+                              most 168h).
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: validity must be between 1m and 168h
+                              rule: duration(self) >= duration('1m') && duration(self) <= duration('168h')
+                        type: object
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules in order.
+                        items:
+                          description: |-
+                            `botProtection.rules[]`. A rule matches when all its conditions do; without any it matches
+                            every request.
+                          properties:
+                            action:
+                              description: |-
+                                `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
+                                anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+                              enum:
+                              - allow
+                              - log
+                              - tag
+                              - score
+                              - challenge
+                              - block
+                              type: string
+                            asns:
+                              description: >-
+                                The client is in one of these autonomous systems. Needs the network database of
+                                `geo`.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 1.0
+                                type: integer
+                              maxItems: 64
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            methods:
+                              description: Methods.
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            paths:
+                              description: Whole paths, or beginnings of paths before `*`.
+                              items:
+                                maxLength: 1024
+                                pattern: ^/[^?#]*$
+                                type: string
+                              maxItems: 32
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            signs:
+                              description: The request shows one of these signs.
+                              items:
+                                description: A sign of an automated client.
+                                enum:
+                                - noUserAgent
+                                - tool
+                                - crawler
+                                - fakeBrowser
+                                type: string
+                              maxItems: 4
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                            userAgents:
+                              description: The `User-Agent` contains one of these texts, in any case.
+                              items:
+                                maxLength: 128
+                                minLength: 1
+                                type: string
+                              maxItems: 64
+                              minItems: 1
+                              nullable: true
+                              type: array
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                    type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true
@@ -2622,6 +2757,141 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  botProtection:
+                    description: Rules for automated clients.
+                    nullable: true
+                    properties:
+                      challenge:
+                        description: Settings of the action `challenge`.
+                        nullable: true
+                        properties:
+                          difficulty:
+                            description: Work for the browser, in bits (default 17); each one more doubles it.
+                            format: int64
+                            maximum: 22.0
+                            minimum: 8.0
+                            nullable: true
+                            type: integer
+                          validity:
+                            description: >-
+                              How long a client that solved it is not asked again (duration, default 1h, at
+                              most 168h).
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: validity must be between 1m and 168h
+                              rule: duration(self) >= duration('1m') && duration(self) <= duration('168h')
+                        type: object
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules in order.
+                        items:
+                          description: |-
+                            `botProtection.rules[]`. A rule matches when all its conditions do; without any it matches
+                            every request.
+                          properties:
+                            action:
+                              description: |-
+                                `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
+                                anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+                              enum:
+                              - allow
+                              - log
+                              - tag
+                              - score
+                              - challenge
+                              - block
+                              type: string
+                            asns:
+                              description: >-
+                                The client is in one of these autonomous systems. Needs the network database of
+                                `geo`.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 1.0
+                                type: integer
+                              maxItems: 64
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            methods:
+                              description: Methods.
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            paths:
+                              description: Whole paths, or beginnings of paths before `*`.
+                              items:
+                                maxLength: 1024
+                                pattern: ^/[^?#]*$
+                                type: string
+                              maxItems: 32
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            signs:
+                              description: The request shows one of these signs.
+                              items:
+                                description: A sign of an automated client.
+                                enum:
+                                - noUserAgent
+                                - tool
+                                - crawler
+                                - fakeBrowser
+                                type: string
+                              maxItems: 4
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                            userAgents:
+                              description: The `User-Agent` contains one of these texts, in any case.
+                              items:
+                                maxLength: 128
+                                minLength: 1
+                                type: string
+                              maxItems: 64
+                              minItems: 1
+                              nullable: true
+                              type: array
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                    type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true

@@ -125,6 +125,7 @@ nav:
       - Country and network rules: guides/geo.md
       - TLS fingerprint rules: guides/tls-fingerprint.md
       - Login protection: guides/login-protection.md
+      - Bot protection: guides/bot-protection.md
       - Adaptive layer-7 protection: guides/ddos-protection.md
   - Gateways:
       - Overview: gateways/index.md

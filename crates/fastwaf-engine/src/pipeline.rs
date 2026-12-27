@@ -625,6 +625,9 @@ pub struct Transaction {
     view: Option<ViewFacts>,
     client_geo: fastwaf_core::ClientGeo,
     client_ja4: Option<fastwaf_core::Ja4>,
+    challenge_keys: Option<Arc<fastwaf_core::ChallengeKeys>>,
+    /// Page of a guard's challenge.
+    challenge: Option<String>,
     static_rule: Option<String>,
     skip_inspection: bool,
     /// The path as sent resolves to the routing form the same way on every server
@@ -731,6 +734,8 @@ impl Transaction {
             uninspected_body: false,
             client_geo: fastwaf_core::ClientGeo::default(),
             client_ja4: None,
+            challenge_keys: None,
+            challenge: None,
             budget: ScanBudget::unlimited(),
             cpu_budget: Duration::MAX,
             cpu_spent: Duration::ZERO,
@@ -822,6 +827,11 @@ impl Transaction {
     /// Sets the country and network of the client address, for guards. Before the head.
     pub fn set_client_geo(&mut self, geo: fastwaf_core::ClientGeo) {
         self.client_geo = geo;
+    }
+
+    /// Sets the keys that sign browser challenges. Before the head.
+    pub fn set_challenge_keys(&mut self, keys: Arc<fastwaf_core::ChallengeKeys>) {
+        self.challenge_keys = Some(keys);
     }
 
     /// Sets the TLS fingerprint of the client, for guards. Before the head.
@@ -1230,8 +1240,13 @@ impl Transaction {
                 if self.enforcement != Enforcement::Enforced {
                     return Verdict::suppressed_block(reason, score, threshold);
                 }
-                let mut response = self
-                    .block_response(status)
+                let page = self
+                    .challenge
+                    .as_ref()
+                    .filter(|_| reason == Reason::BotProtection)
+                    .and_then(|p| BlockResponse::page(403, p.clone(), &self.meta.request_id).ok());
+                let mut response = page
+                    .or_else(|| self.block_response(status))
                     .or_else(|| self.block_response(400));
                 if reason == Reason::RateLimited
                     && let Some(hit) = self.rate_limit
@@ -1660,6 +1675,7 @@ impl Transaction {
                 client_ip: view.client_ip,
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
+                challenge_keys: self.challenge_keys.as_deref(),
                 operation_id: op_id.as_deref(),
             };
             let mut out = Findings::new();

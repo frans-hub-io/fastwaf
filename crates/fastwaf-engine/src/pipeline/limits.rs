@@ -87,6 +87,7 @@ impl Transaction {
                 client_ip: head.client_ip,
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
+                challenge_keys: self.challenge_keys.as_deref(),
                 operation_id: self.operation_id(),
             },
             query: &query,
@@ -110,7 +111,10 @@ impl Transaction {
                 }
                 let (d, visit) = g.visit(facts);
                 visits.extend(visit);
-                let stop = matches!(d, GuardDecision::Deny { .. });
+                let stop = matches!(
+                    d,
+                    GuardDecision::Deny { .. } | GuardDecision::Challenge { .. }
+                );
                 if !stop && g.wants_outcome() {
                     admitted.push(i);
                 }
@@ -171,6 +175,17 @@ impl Transaction {
             match d {
                 GuardDecision::Pass => {}
                 GuardDecision::Note(hits) => hits.into_iter().for_each(|h| self.guard_hit(h)),
+                GuardDecision::Challenge {
+                    hit,
+                    reason,
+                    code,
+                    page,
+                } => {
+                    self.guard_hit(hit);
+                    self.challenge = Some(page);
+                    self.set_hard(reason, 403, code);
+                    return true;
+                }
                 GuardDecision::Deny {
                     hit,
                     reason,

@@ -92,6 +92,8 @@ pub enum Reason {
     TlsFingerprint,
     /// Too many failed logins (hard, 429 with `Retry-After`).
     LoginProtection,
+    /// A rule for automated clients refuses the request or asks for a challenge (hard).
+    BotProtection,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -116,7 +118,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 25] = [
+    pub const ALL: [Reason; 26] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -133,6 +135,7 @@ impl Reason {
         Reason::Geo,
         Reason::TlsFingerprint,
         Reason::LoginProtection,
+        Reason::BotProtection,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -163,6 +166,7 @@ impl Reason {
             Reason::Geo => "geo",
             Reason::TlsFingerprint => "tls_fingerprint",
             Reason::LoginProtection => "login_protection",
+            Reason::BotProtection => "bot_protection",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -189,6 +193,7 @@ impl Reason {
             | Reason::IpReputation
             | Reason::Geo
             | Reason::TlsFingerprint
+            | Reason::BotProtection
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation
@@ -339,6 +344,17 @@ impl BlockResponse {
             status,
             headers: standard_headers(content_type.header_value(), request_id),
             body: Bytes::from(body),
+        })
+    }
+
+    /// A page of a guard in place of the policy's response.
+    pub fn page(status: u16, html: String, request_id: &RequestId) -> Result<Self, VerdictError> {
+        check_block_status(status)?;
+        check_body(html.as_bytes(), Self::MAX_CUSTOM_BODY)?;
+        Ok(BlockResponse {
+            status,
+            headers: standard_headers(BlockContentType::Html.header_value(), request_id),
+            body: Bytes::from(html),
         })
     }
 

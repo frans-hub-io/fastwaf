@@ -10,22 +10,24 @@ use std::collections::BTreeMap;
 use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
-    AdaptiveIr, AiTrafficIr, ApiKeyIr, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr,
-    GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
-    LeakActionIr, LeaksIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr,
-    PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
-    ResponseValidationIr, TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
+    AdaptiveIr, AiTrafficIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr, BotSign,
+    CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, GeoIr, GeoRuleIr, GraphQlIr, GrpcIr,
+    IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr, LlmIr,
+    LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
+    RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
+    TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
 
 use crate::config::GeoDatabases;
 use crate::crd::{
-    AiTrafficSpec, CheckActionSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec,
-    DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
-    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
-    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, TlsFingerprintSpec, WebSocketSpec,
+    AiTrafficSpec, BotActionKind, BotProtectionSpec, BotSignSpec, CheckActionSpec, DdosModeSpec,
+    DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec,
+    IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec, LoginProtectionSpec,
+    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
+    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, TlsFingerprintSpec,
+    WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -74,6 +76,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::GEO => "geo",
         ids::TLS_FINGERPRINT => "tlsFingerprint",
         ids::LOGIN_PROTECTION => "loginProtection",
+        ids::BOT_PROTECTION => "botProtection",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -682,6 +685,85 @@ impl Builder {
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
 
+    fn bots(&mut self, b: &BotProtectionSpec, docs: &Documents) {
+        let c = b.challenge.clone().unwrap_or_default();
+        let validity = "/botProtection/challenge/validity";
+        let valid_ms = self.cx.duration(&c.validity, validity, 3_600_000);
+        if !(60_000..=604_800_000).contains(&valid_ms) {
+            self.cx
+                .errors
+                .push(bad(validity, "must be between 1m and 168h"));
+        }
+        let mut ir = BotProtectionIr {
+            rules: Vec::new(),
+            difficulty: self
+                .cx
+                .int(c.difficulty, "/botProtection/challenge/difficulty", 17),
+            valid_seconds: valid_ms / 1000,
+        };
+        let mut networks = false;
+        for (i, r) in b.rules.iter().flatten().enumerate() {
+            let at = format!("/botProtection/rules/{i}");
+            let action = match (r.action, &r.tag, r.score) {
+                (BotActionKind::Allow, None, None) => BotActionIr::Allow,
+                (BotActionKind::Log, None, None) => BotActionIr::Log,
+                (BotActionKind::Challenge, None, None) => BotActionIr::Challenge,
+                (BotActionKind::Block, None, None) => BotActionIr::Block,
+                (BotActionKind::Tag, Some(t), None) => BotActionIr::Tag(t.clone()),
+                (BotActionKind::Score, None, Some(n)) => {
+                    BotActionIr::Score(self.cx.int(Some(n), &format!("{at}/score"), 1))
+                }
+                _ => {
+                    self.cx.errors.push(bad(
+                        &at,
+                        "action tag requires only tag, action score only score, the others neither",
+                    ));
+                    continue;
+                }
+            };
+            networks |= r.asns.is_some();
+            ir.rules.push(BotRuleIr {
+                name: r.name.clone(),
+                paths: r.paths.clone().unwrap_or_default(),
+                methods: r.methods.clone().unwrap_or_default(),
+                user_agents: r.user_agents.clone().unwrap_or_default(),
+                asns: r
+                    .asns
+                    .iter()
+                    .flatten()
+                    .map(|n| self.cx.int(Some(*n), &format!("{at}/asns"), 0))
+                    .collect(),
+                signs: r
+                    .signs
+                    .iter()
+                    .flatten()
+                    .map(|s| match s {
+                        BotSignSpec::NoUserAgent => BotSign::NoUserAgent,
+                        BotSignSpec::Tool => BotSign::Tool,
+                        BotSignSpec::Crawler => BotSign::Crawler,
+                        BotSignSpec::FakeBrowser => BotSign::FakeBrowser,
+                    })
+                    .collect(),
+                action,
+            });
+        }
+        if ir.rules.is_empty() {
+            self.inactive("botProtection", "it has no rules");
+            return;
+        }
+        if networks && !docs.geo.network {
+            self.out.warnings.push(
+                Diagnostic::warning(
+                    codes::POLICY_FEATURE_INACTIVE,
+                    "botProtection: the data plane has no network database, so rules with asns match nobody; set geo.networkDatabase in the Helm values",
+                )
+                .with_source("policy")
+                .with_pointer("/botProtection/rules"),
+            );
+        }
+        self.push(ids::BOT_PROTECTION, &ir);
+    }
+
     fn login_limit(&mut self, field: &str, l: &Option<LoginLimitSpec>) -> Option<LoginLimitIr> {
         let l = l.as_ref()?;
         let at = format!("/loginProtection/{field}");
@@ -831,6 +913,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(l) = s.login_protection.as_ref().filter(|l| on(l.enabled)) {
         b.login(l);
     }
+    if let Some(p) = s.bot_protection.as_ref().filter(|p| on(p.enabled)) {
+        b.bots(p, docs);
+    }
     if let Some(d) = s.ddos_protection.as_ref().filter(|d| on(d.enabled)) {
         let v = AdaptiveIr::default();
         let at = |f: &str| format!("/ddosProtection/{f}");
@@ -906,6 +991,10 @@ mod tests {
                 {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
             ]},
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
+            "botProtection": {"rules": [
+                {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "allow"},
+                {"name": "tools", "signs": ["tool", "fakeBrowser"], "action": "challenge"}
+            ], "challenge": {"validity": "30m"}},
             "loginProtection": {
                 "endpoints": [{"name": "web", "path": "/login"}],
                 "perClient": {"failures": 10, "action": "block"},
@@ -942,6 +1031,7 @@ mod tests {
                 ids::GEO,
                 ids::TLS_FINGERPRINT,
                 ids::LOGIN_PROTECTION,
+                ids::BOT_PROTECTION,
                 ids::ADAPTIVE
             ]
         );
@@ -969,6 +1059,16 @@ mod tests {
             json!({"score": 4})
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
+        let bots = config(ids::BOT_PROTECTION);
+        assert_eq!(
+            (&bots["difficulty"], &bots["validSeconds"]),
+            (&json!(17), &json!(1800))
+        );
+        assert_eq!(
+            bots["rules"][1],
+            json!({"name": "tools", "paths": [], "methods": [], "userAgents": [], "asns": [],
+                   "signs": ["tool", "fakeBrowser"], "action": "challenge"})
+        );
         assert_eq!(
             config(ids::LOGIN_PROTECTION),
             &json!({
@@ -984,10 +1084,11 @@ mod tests {
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 3
+            warnings.len() == 4
                 && warnings[0].contains("category gone")
                 && warnings[1].contains("no network database")
-                && warnings[2].contains("no accountField"),
+                && warnings[2].contains("no accountField")
+                && warnings[3].contains("botProtection"),
             "{warnings:?}"
         );
     }
