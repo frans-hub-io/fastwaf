@@ -364,6 +364,11 @@ Namespace scopes apply only to the hub's own cluster.
   Gateway of another namespace appears only with the caller's routes, without its hostnames, policies or glue. Rule hit
   counts of CVE packs and virtual patches are kept for the whole cluster, so only callers with `packs:read` in every
   namespace see them.
+- **Live traffic.** The page *Live traffic* shows every request as it is decided, allowed ones included, like
+  [`fastwaf watch`](watch.md), and needs `events:read`. Client addresses are masked without `events:client-ip`. Nothing
+  is stored. While somebody watches, each console replica with viewers keeps one stream to every data-plane pod; the page
+  gets at most 200 events per second and says how many were left out. It counts as a live tail for the limits below, and
+  opening it is in the console's audit log.
 - **Live tail.** The console checks the caller's sign-in, token and permissions again about every minute and ends the
   tail when any of them is gone or the client-address visibility changed; a tail also ends after 15 minutes. The browser
   reconnects and resumes after the last event it received. One user or token may keep three tails open per replica.

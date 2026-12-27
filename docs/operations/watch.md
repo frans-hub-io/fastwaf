@@ -3,6 +3,7 @@
 `fastwaf watch` prints requests as they are decided, from every pod that inspects traffic: the data plane and the proxies
 of [FastWAF's own gateway](../gateway/index.md). Allowed requests are shown too, although they are not in the audit log.
 It is part of Community.
+The [console](console.md) of Enterprise shows the same on a page.
 
 ```sh
 fastwaf watch
@@ -69,7 +70,8 @@ rules:
 
 It connects like `kubectl port-forward`. The live view listens only inside the pod, on `127.0.0.1:9091`, so other pods
 cannot reach it and no NetworkPolicy changes. `pods/portforward` covers every port of the pods in the namespace; give it
-to people who may also read the audit log. One pod serves up to four watchers.
+to people who may also read the audit log. One pod serves up to four watchers; each console replica that somebody
+watches on counts as one.
 
 ## What is shown
 
