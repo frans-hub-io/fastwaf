@@ -221,7 +221,8 @@ controller:
         maxGitPackBytes: 67108864
 ```
 
-The Community edition accepts and ignores these keys; a policy with a remote source reports `LicenseRequired`.
+In the Community edition the controller reads key sets (`callerIdentity.jwt.issuers[].jwks.url`) with `allowedCIDRs`,
+`allowHttp` and the times above. A policy with a remote specification source reports `LicenseRequired`.
 
 ## Licensing and expiry
 

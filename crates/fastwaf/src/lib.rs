@@ -35,6 +35,7 @@ pub mod explain;
 pub mod gate;
 pub mod gateway_cmd;
 pub mod inspect;
+mod key_sets;
 pub mod mcp;
 pub mod migrate;
 pub mod migrate_objects;

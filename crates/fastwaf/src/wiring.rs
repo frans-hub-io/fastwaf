@@ -84,7 +84,10 @@ impl Wiring {
             offline_features: Vec::new(),
             dataplane_plugins: Arc::new(|_, _| Ok(Vec::new())),
             controller_plugins: Arc::new(|cfg: &ControllerConfig| {
-                ControllerPlugins::community_for(&cfg.sources)
+                let mut plugins = ControllerPlugins::community_for(&cfg.sources);
+                let keys = crate::key_sets::KeySetSource::new(&cfg.sources.remote);
+                plugins.sources.push(Arc::new(keys));
+                plugins
             }),
             licensing: Arc::new(|_: &ControllerConfig| Licensing {
                 entitlements: Arc::new(CommunityEntitlements::new()),

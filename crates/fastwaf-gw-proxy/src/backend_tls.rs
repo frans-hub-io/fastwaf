@@ -1,14 +1,43 @@
 //! TLS to backends: the trust anchors and the names of a `BackendTLSPolicy`.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fastwaf_gw_model::http::SanIr;
 use rustls::client::WebPkiServerVerifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, Error, RootCertStore, SignatureScheme,
 };
+
+/// The CAs of the system.
+fn public_roots() -> Arc<RootCertStore> {
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    Arc::clone(ROOTS.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        let found = rustls_native_certs::load_native_certs();
+        let (added, _) = roots.add_parsable_certificates(found.certs);
+        if added == 0 {
+            tracing::warn!("no CA certificates on this system; key servers need caCertificates");
+        }
+        Arc::new(roots)
+    }))
+}
+
+/// The CAs of `pem`; without it, those of the system.
+pub fn trusted_roots(pem: Option<&str>) -> Result<Arc<RootCertStore>, String> {
+    let Some(pem) = pem else {
+        return Ok(public_roots());
+    };
+    let failed = |e: &dyn std::fmt::Display| format!("CA certificates: {e}");
+    let mut roots = RootCertStore::empty();
+    for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+        let cert = cert.map_err(|e| failed(&e))?;
+        roots.add(cert).map_err(|e| failed(&e))?;
+    }
+    Ok(Arc::new(roots))
+}
 
 /// The client configuration for backends whose certificates chain to `roots`. Without `sans`
 /// the certificate must have the name the connection is made for; with them, one of `sans`

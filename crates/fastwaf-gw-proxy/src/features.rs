@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -28,12 +28,9 @@ use fastwaf_http_core::{
     TokenSource, WebSocketOptions,
 };
 use http::HeaderName;
-use rustls::RootCertStore;
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject;
 use serde::Serialize;
 
-use crate::backend_tls::client_config;
+use crate::backend_tls::{client_config, trusted_roots};
 use crate::conn::lock;
 
 /// Lets the proxy's own requests go only where the snapshot permits it.
@@ -92,20 +89,6 @@ pub(crate) struct Features {
     caches: Mutex<HashMap<ListenerId, Stored>>,
 }
 
-/// The CAs of the system.
-fn public_roots() -> Arc<RootCertStore> {
-    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
-    Arc::clone(ROOTS.get_or_init(|| {
-        let mut roots = RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        let (added, _) = roots.add_parsable_certificates(found.certs);
-        if added == 0 {
-            tracing::warn!("no CA certificates on this system; key servers need caCertificates");
-        }
-        Arc::new(roots)
-    }))
-}
-
 impl Features {
     pub(crate) fn new(dial: Arc<dyn Connector>) -> Self {
         Features {
@@ -121,19 +104,7 @@ impl Features {
     }
 
     fn fetcher(&self, ca_pem: Option<&str>) -> Result<Arc<HttpsFetcher>, String> {
-        let roots = match ca_pem {
-            None => public_roots(),
-            Some(pem) => {
-                let mut roots = RootCertStore::empty();
-                for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
-                    let cert = cert.map_err(|e| format!("CA certificates: {e}"))?;
-                    roots
-                        .add(cert)
-                        .map_err(|e| format!("CA certificates: {e}"))?;
-                }
-                Arc::new(roots)
-            }
-        };
+        let roots = trusted_roots(ca_pem)?;
         let tls = client_config(roots, &[])?;
         let guard = Arc::clone(&self.guard) as Arc<dyn Connector>;
         Ok(Arc::new(HttpsFetcher::new(&tls, guard)))
