@@ -41,7 +41,7 @@ use serde::de::DeserializeOwned;
 use zeroize::Zeroizing;
 
 use crate::client_chain::BoundedClientVerifier;
-use crate::http::{HttpActionIr, HttpTargetIr, OidcCredentialsIr};
+use crate::http::{BasicUsersIr, HttpActionIr, HttpTargetIr, OidcCredentialsIr};
 use crate::http::{MAX_COOKIE_KEYS, MIN_COOKIE_KEY_BYTES};
 use crate::ir::{
     ClientAuth, ClientCaIr, EndpointsIr, GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol,
@@ -62,6 +62,8 @@ pub struct SecretMap {
     pub certs: HashMap<Digest, Arc<ListenerCert>>,
     /// Secrets of OpenID Connect logins.
     pub oidc: HashMap<Digest, Arc<OidcCredentials>>,
+    /// Users of basic authentication.
+    pub basic: HashMap<Digest, Arc<BasicUsersFile>>,
 }
 
 impl SecretMap {
@@ -69,6 +71,7 @@ impl SecretMap {
         match kind {
             ObjectKind::GwTlsCert => self.certs.contains_key(digest),
             ObjectKind::GwOidcCredentials => self.oidc.contains_key(digest),
+            ObjectKind::GwBasicUsers => self.basic.contains_key(digest),
             _ => false,
         }
     }
@@ -117,6 +120,36 @@ impl fmt::Debug for OidcCredentials {
             .field("digest", &self.digest)
             .finish_non_exhaustive()
     }
+}
+
+/// A parsed `GW_BASIC_USERS`; overwritten with zeros when dropped. `Debug` shows only the
+/// digest.
+pub struct BasicUsersFile {
+    /// Object digest.
+    pub digest: Digest,
+    /// `user:hash` lines.
+    pub file: Zeroizing<String>,
+}
+
+impl fmt::Debug for BasicUsersFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BasicUsersFile")
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parses a reassembled `GW_BASIC_USERS` object, as [`parse_oidc_credentials`] does.
+pub fn parse_basic_users(digest: Digest, bytes: Vec<u8>) -> Result<BasicUsersFile, SnapshotError> {
+    let decoded = serde_json::from_slice::<BasicUsersIr>(&bytes);
+    zero(bytes);
+    let ir = decoded
+        .map_err(|e| cert_error(&digest, format!("not a list of users (line {})", e.line())))?;
+    let file = Zeroizing::new(ir.file);
+    if file.is_empty() {
+        return Err(cert_error(&digest, "the list of users is empty"));
+    }
+    Ok(BasicUsersFile { digest, file })
 }
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -557,11 +590,8 @@ pub fn build_gateway_snapshot(
                 HttpActionIr::Forward { backends } => backends.as_slice(),
                 _ => &[],
             };
-            let mirrors = r.features.as_deref().map_or(&[][..], |f| &f.mirrors);
-            backends
-                .iter()
-                .map(|b| &b.target)
-                .chain(mirrors.iter().map(|m| &m.target))
+            let others = r.features.iter().flat_map(|f| f.targets());
+            backends.iter().map(|b| &b.target).chain(others)
         });
     for target in targets {
         let HttpTargetIr::Service {
@@ -615,6 +645,7 @@ pub fn build_gateway_snapshot(
         http_endpoints,
         backend_cas,
         oidc_credentials: secrets.oidc.clone(),
+        basic_users: secrets.basic.clone(),
         waf,
     })
 }

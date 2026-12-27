@@ -298,7 +298,8 @@ Exit code 0, 1 when a policy has errors, 2 for an input error or an unknown poli
 ```sh
 fastwaf migrate ingress-nginx --file ingresses.yaml [--file ...] [--configmap ingress-nginx/ingress-nginx-controller]
                               [--route-name ingress|ingress-host] [--ingress-class nginx]
-                              [--out policies.yaml] [--report report.json] [--no-check]
+                              [--out policies.yaml] [--route-policies route-policies.yaml]
+                              [--report report.json] [--no-check]
 fastwaf migrate ingress-nginx --from-cluster [--kubeconfig PATH] [--context NAME] [--namespace NS]
 ```
 
@@ -306,8 +307,9 @@ Reads Ingress objects and the ingress-nginx controller ConfigMap from files (mul
 allowed) or, with `--from-cluster`, from the cluster of the kubeconfig (read-only: list Ingresses, get the
 ConfigMap), and writes one `FastWafPolicy` per Ingress that has ModSecurity on. A report of every item that was not
 translated goes to stderr (and as JSON to `--report`). The generated policies are compiled with the controller's
-checks unless `--no-check`. See [Migrating from ingress-nginx](../operations/migrate-ingress-nginx.md) for the
-translation table.
+checks unless `--no-check`. `--route-policies` also writes authentication and cookie affinity as `FastWafRoutePolicy`
+objects for FastWAF's own gateway. See [Migrating from ingress-nginx](../operations/migrate-ingress-nginx.md) for the
+translation tables.
 
 The policy has the Ingress's namespace and name and targets HTTPRoutes by name, so the routes must exist (for example
 converted with ingress2gateway). `--route-name ingress` (default) assumes one HTTPRoute with the Ingress's name;

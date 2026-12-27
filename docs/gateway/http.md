@@ -58,7 +58,7 @@ chart. The controller then writes no configuration for other gateways.
 |---|---|
 | Matches | path `Exact` and `PathPrefix`, method, headers and query parameters `Exact`; gRPC service, method and headers `Exact` |
 | Filters | `RequestHeaderModifier`, `ResponseHeaderModifier`, `RequestMirror`, and for `HTTPRoute` `RequestRedirect`, `URLRewrite` (host and path) and `CORS` |
-| With a [`FastWafRoutePolicy`](reference/routepolicy.md) | authentication, compression, caching, WebSocket limits |
+| With a [`FastWafRoutePolicy`](reference/routepolicy.md) | authentication, session affinity, compression, caching, WebSocket limits |
 | With a [`FastWafListenerPolicy`](reference/listenerpolicy.md#spechttp) | HTTP/3, WebSocket over HTTP/2, a response cache |
 | Timeouts | `request` and `backendRequest` |
 | Retry | `retry.attempts`, for failed connections only; more than 10 count as 10 |
@@ -80,7 +80,8 @@ never narrower than written, and answers 500:
 | A rule has no backend with a weight above 0 | 500 | |
 
 Among the unsupported parts are regular expression matches, `ExternalAuth` and `ExtensionRef` filters, `CORS` on a
-`GRPCRoute`, filters on a single `backendRef`, `sessionPersistence`, `retry.codes` and `retry.backoff`.
+`GRPCRoute`, filters on a single `backendRef`, `sessionPersistence`, `retry.codes` and `retry.backoff`. A
+[`FastWafRoutePolicy`](reference/routepolicy.md) has external authentication and session affinity.
 
 ## HTTP/3
 

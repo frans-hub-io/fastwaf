@@ -14,17 +14,20 @@ use std::sync::Arc;
 
 use fastwaf_core::Digest;
 use fastwaf_gw_model::http::{
-    AuthenticationIr, CacheRuleIr, ClaimHeaderIr, CompressionIr, ContentCodingIr, FetchIr,
-    JwtAlgorithmIr, JwtIr, JwtIssuerIr, JwtKeysIr, OidcEndpointsIr, OidcIr, RuleFeaturesIr,
-    TokenSourceIr, WebSocketIr,
+    AuthenticationIr, BasicIr, CacheRuleIr, ClaimHeaderIr, CompressionIr, ContentCodingIr,
+    ExternalIr, FetchIr, HttpTargetIr, JwtAlgorithmIr, JwtIr, JwtIssuerIr, JwtKeysIr,
+    OidcEndpointsIr, OidcIr, RuleFeaturesIr, SameSiteIr, SessionAffinityIr, TokenSourceIr,
+    WebSocketIr,
 };
 use fastwaf_gw_model::ir::RouteKindIr;
 use fastwaf_http_core::{JwtAlgorithm, JwtIssuer, JwtKeys, JwtVerifier};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::certs::{self, LOGIN_SECRET_TYPE, LoginSecret};
-use crate::model::{CaConfigMapView, GATEWAY_GROUP, GatewayView, RoutePolicyView, RouteView};
+use crate::certs::{self, BASIC_SECRET_TYPE, LOGIN_SECRET_TYPE, LoginSecret};
+use crate::model::{
+    BackendRef, CaConfigMapView, GATEWAY_GROUP, GatewayView, RoutePolicyView, RouteView,
+};
 use crate::model::{route_kind_name, route_kind_of};
 use crate::plan::{GwWorld, NsName, namespace_allowed};
 use crate::refs::{MAX_GATEWAY_REFS, is_object_name};
@@ -36,6 +39,8 @@ const MAX_GATEWAY_POLICY_BYTES: usize = 8 * 1024 * 1024;
 const MAX_NAMESPACE_POLICY_BYTES: usize = MAX_GATEWAY_POLICY_BYTES / 2;
 /// Largest inline key set.
 pub const MAX_INLINE_JWKS: usize = 32 * 1024;
+/// Start of the name of the affinity cookie.
+pub(crate) const AFFINITY_COOKIE: &str = "fastwaf-affinity";
 const DEFAULT_CLOCK_SKEW_SECONDS: u32 = 30;
 const DEFAULT_MIN_COMPRESS_BYTES: u32 = 1024;
 const DEFAULT_ALGORITHMS: [JwtAlgorithmIr; 2] = [JwtAlgorithmIr::RS256, JwtAlgorithmIr::ES256];
@@ -49,6 +54,24 @@ struct Spec {
     compression: Option<CompressionSpec>,
     cache: Option<CacheSpec>,
     authentication: Option<AuthenticationSpec>,
+    session_affinity: Option<AffinitySpec>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+enum SameSiteSpec {
+    #[default]
+    Lax,
+    Strict,
+    None,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AffinitySpec {
+    cookie_name: Option<String>,
+    max_age_seconds: Option<u32>,
+    #[serde(default)]
+    same_site: SameSiteSpec,
 }
 
 #[derive(Deserialize)]
@@ -90,6 +113,40 @@ struct CacheSpec {
 struct AuthenticationSpec {
     jwt: Option<JwtSpec>,
     oidc: Option<OidcSpec>,
+    basic: Option<BasicSpec>,
+    external: Option<ExternalSpec>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BasicSpec {
+    secret_ref: SecretRefSpec,
+    realm: Option<String>,
+    user_header: Option<String>,
+    #[serde(default)]
+    forward_credentials: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ServiceRefSpec {
+    name: String,
+    namespace: Option<String>,
+    port: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExternalSpec {
+    backend_ref: ServiceRefSpec,
+    path: Option<String>,
+    #[serde(default)]
+    request_headers: Vec<String>,
+    #[serde(default)]
+    response_headers: Vec<String>,
+    sign_in_url: Option<String>,
+    return_parameter: Option<String>,
+    timeout_seconds: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -179,8 +236,13 @@ struct OidcSpec {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Settings {
     pub(crate) features: RuleFeaturesIr,
-    /// The Secret behind `authentication.oidc`; its digest is not in `features` yet.
+    /// The Secret behind `authentication.oidc` or `.basic`; its digest is not in `features`
+    /// yet.
     pub(crate) login: Option<Arc<LoginSecret>>,
+    /// The service of `authentication.external`; `features` has no target yet.
+    pub(crate) external: Option<BackendRef>,
+    /// `sessionAffinity` names no cookie.
+    pub(crate) unnamed_cookie: bool,
     /// Ports of the servers the proxy asks for keys and tokens.
     pub(crate) fetch_ports: BTreeSet<u16>,
 }
@@ -352,28 +414,93 @@ fn oidc(spec: OidcSpec, fetch: &FetchIr, ports: &mut BTreeSet<u16>) -> Result<Oi
     })
 }
 
-/// The settings `spec` asks for and the name of the Secret they need.
-fn read(spec: &Value, fetch: &FetchIr) -> Result<(Settings, Option<String>), Fault> {
+fn basic(spec: BasicSpec) -> BasicIr {
+    BasicIr {
+        users: Digest::sha256(b""),
+        realm: spec.realm.unwrap_or_else(|| "Restricted".into()),
+        user_header: spec.user_header.map(|h| h.to_ascii_lowercase()),
+        forward_credentials: spec.forward_credentials,
+    }
+}
+
+fn external(spec: ExternalSpec, ns: &str) -> (ExternalIr, BackendRef) {
+    let ir = ExternalIr {
+        target: HttpTargetIr::Invalid,
+        path: spec.path.unwrap_or_else(|| "/".into()),
+        request_headers: lower(spec.request_headers),
+        response_headers: lower(spec.response_headers),
+        sign_in: spec.sign_in_url,
+        return_parameter: spec.return_parameter.unwrap_or_else(|| "rd".into()),
+        timeout_ms: spec.timeout_seconds.unwrap_or(5).saturating_mul(1000),
+    };
+    let service = BackendRef {
+        group: String::new(),
+        kind: "Service".into(),
+        namespace: spec.backend_ref.namespace.unwrap_or_else(|| ns.to_owned()),
+        name: spec.backend_ref.name,
+        port: Some(spec.backend_ref.port.into()),
+        weight: 1,
+    };
+    (ir, service)
+}
+
+/// The routes some policy asks session affinity for.
+pub(crate) fn routes_with_affinity(world: &GwWorld) -> BTreeSet<(RouteKindIr, NsName)> {
+    let asks = |p: &&RoutePolicyView| p.spec.get("sessionAffinity").is_some_and(|a| !a.is_null());
+    let policies = world.route_policies.iter().filter(asks);
+    policies
+        .flat_map(targets)
+        .map(|(kind, route, _)| (kind, route))
+        .collect()
+}
+
+/// The services of `authentication.external`.
+pub(crate) fn external_services(world: &GwWorld) -> BTreeSet<NsName> {
+    let policies = world.route_policies.iter();
+    policies
+        .filter_map(|p| {
+            let service = p.spec.pointer("/authentication/external/backendRef")?;
+            let text = |name: &str| service.get(name).and_then(Value::as_str);
+            let ns = text("namespace").unwrap_or(&p.meta.key.namespace);
+            Some(NsName::new(ns, text("name")?))
+        })
+        .collect()
+}
+
+/// The settings the `spec` of a policy in `ns` asks for and the name of the Secret they need.
+fn read(spec: &Value, ns: &str, fetch: &FetchIr) -> Result<(Settings, Option<String>), Fault> {
     let spec: Spec =
         serde_json::from_value(spec.clone()).map_err(|e| invalid(format!("spec: {e}")))?;
     let mut fetch_ports = BTreeSet::new();
     let mut secret = None;
+    let mut service = None;
     let authentication = match spec.authentication {
         None => None,
-        Some(AuthenticationSpec {
-            jwt: Some(s),
-            oidc: None,
-        }) => Some(AuthenticationIr::Jwt(jwt(s, fetch, &mut fetch_ports)?)),
-        Some(AuthenticationSpec {
-            jwt: None,
-            oidc: Some(s),
-        }) => {
-            secret = Some(s.secret_ref.name.clone());
-            let oidc = oidc(s, fetch, &mut fetch_ports)?;
-            Some(AuthenticationIr::Oidc(Box::new(oidc)))
-        }
-        Some(_) => return Err(invalid("authentication needs either jwt or oidc")),
+        Some(a) => Some(match (a.jwt, a.oidc, a.basic, a.external) {
+            (Some(s), None, None, None) => AuthenticationIr::Jwt(jwt(s, fetch, &mut fetch_ports)?),
+            (None, Some(s), None, None) => {
+                secret = Some(s.secret_ref.name.clone());
+                let oidc = oidc(s, fetch, &mut fetch_ports)?;
+                AuthenticationIr::Oidc(Box::new(oidc))
+            }
+            (None, None, Some(s), None) => {
+                secret = Some(s.secret_ref.name.clone());
+                AuthenticationIr::Basic(basic(s))
+            }
+            (None, None, None, Some(s)) => {
+                let (ir, backend) = external(s, ns);
+                service = Some(backend);
+                AuthenticationIr::External(Box::new(ir))
+            }
+            _ => {
+                return Err(invalid(
+                    "authentication needs one of jwt, oidc, basic and external",
+                ));
+            }
+        }),
     };
+    let affinity = spec.session_affinity;
+    let unnamed_cookie = affinity.as_ref().is_some_and(|a| a.cookie_name.is_none());
     let features = RuleFeaturesIr {
         web_socket: spec.web_socket.map(|s| {
             let d = WebSocketIr::default();
@@ -403,6 +530,16 @@ fn read(spec: &Value, fetch: &FetchIr) -> Result<(Settings, Option<String>), Fau
             ignore_headers: lower(s.ignore_headers),
         }),
         authentication,
+        session_affinity: affinity.map(|a| SessionAffinityIr {
+            cookie_name: a.cookie_name.unwrap_or_else(|| AFFINITY_COOKIE.into()),
+            key: Digest::sha256(b""),
+            max_age_seconds: a.max_age_seconds,
+            same_site: match a.same_site {
+                SameSiteSpec::Lax => SameSiteIr::Lax,
+                SameSiteSpec::Strict => SameSiteIr::Strict,
+                SameSiteSpec::None => SameSiteIr::None,
+            },
+        }),
         ..RuleFeaturesIr::default()
     };
     let problems = features.problems();
@@ -412,6 +549,8 @@ fn read(spec: &Value, fetch: &FetchIr) -> Result<(Settings, Option<String>), Fau
     let settings = Settings {
         features,
         login: None,
+        external: service,
+        unnamed_cookie,
         fetch_ports,
     };
     Ok((settings, secret))
@@ -476,9 +615,12 @@ pub(crate) fn login_secrets(world: &GwWorld, gw: &GatewayView) -> (Vec<NsName>, 
         .iter()
         .filter(|p| world.gateway_namespaces.contains(&p.meta.key.namespace))
         .filter_map(|p| {
-            let name = p
-                .spec
-                .pointer("/authentication/oidc/secretRef/name")
+            let name = ["oidc", "basic"]
+                .iter()
+                .find_map(|a| {
+                    p.spec
+                        .pointer(&format!("/authentication/{a}/secretRef/name"))
+                })
                 .and_then(Value::as_str)
                 .filter(|n| is_object_name(n))?;
             Some((p, NsName::new(p.meta.key.namespace.clone(), name)))
@@ -543,9 +685,13 @@ impl<'a> RoutePolicies<'a> {
         if let Some(done) = self.read.get(key) {
             return done.clone();
         }
-        let out = read(&p.spec, &self.fetch).and_then(|(mut settings, secret)| {
+        let out = read(&p.spec, &key.namespace, &self.fetch).and_then(|(mut settings, secret)| {
             if let Some(name) = secret {
-                settings.login = Some(self.login(world, &key.namespace, &name)?);
+                let basic = matches!(
+                    settings.features.authentication,
+                    Some(AuthenticationIr::Basic(_))
+                );
+                settings.login = Some(self.login(world, &key.namespace, &name, basic)?);
             }
             Ok(settings)
         });
@@ -558,7 +704,13 @@ impl<'a> RoutePolicies<'a> {
         world: &GwWorld,
         namespace: &str,
         name: &str,
+        basic: bool,
     ) -> Result<Arc<LoginSecret>, Fault> {
+        let type_ = if basic {
+            BASIC_SECRET_TYPE
+        } else {
+            LOGIN_SECRET_TYPE
+        };
         let secret = NsName::new(namespace, name);
         let fault = |reason: &'static str, why: String| Fault {
             reason,
@@ -588,11 +740,11 @@ impl<'a> RoutePolicies<'a> {
             return Err(fault(reasons::PENDING, why.clone()));
         }
         match world.logins.get(&secret).map(|l| &l.data) {
-            None => Err(fault(
-                bad,
-                format!("not found; it needs type {LOGIN_SECRET_TYPE}"),
-            )),
+            None => Err(fault(bad, format!("not found; it needs type {type_}"))),
             Some(Err(e)) => Err(fault(bad, e.clone())),
+            Some(Ok(s)) if matches!(**s, LoginSecret::Basic(_)) != basic => {
+                Err(fault(bad, format!("it needs type {type_}")))
+            }
             Some(Ok(s)) => Ok(Arc::clone(s)),
         }
     }
@@ -661,9 +813,13 @@ impl<'a> RoutePolicies<'a> {
             };
             let s = settings.features;
             let grpc = route.kind == RouteKindIr::Grpc;
-            let login = matches!(s.authentication, Some(AuthenticationIr::Oidc(_)));
+            let other = !matches!(s.authentication, None | Some(AuthenticationIr::Jwt(_)));
             if grpc
-                && (login || s.web_socket.is_some() || s.compression.is_some() || s.cache.is_some())
+                && (other
+                    || s.session_affinity.is_some()
+                    || s.web_socket.is_some()
+                    || s.compression.is_some()
+                    || s.cache.is_some())
             {
                 let why = format!("{at}: only authentication.jwt is supported for a GRPCRoute");
                 refused.get_or_insert_with(|| why.clone());
@@ -674,9 +830,14 @@ impl<'a> RoutePolicies<'a> {
             f.web_socket = f.web_socket.take().or(s.web_socket);
             f.compression = f.compression.take().or(s.compression);
             f.cache = f.cache.take().or(s.cache);
+            if f.session_affinity.is_none() && s.session_affinity.is_some() {
+                f.session_affinity = s.session_affinity;
+                out.unnamed_cookie = settings.unnamed_cookie;
+            }
             if f.authentication.is_none() && s.authentication.is_some() {
                 f.authentication = s.authentication;
                 out.login = settings.login;
+                out.external = settings.external;
                 out.fetch_ports = settings.fetch_ports;
             }
         }

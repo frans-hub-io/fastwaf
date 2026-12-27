@@ -15,7 +15,7 @@
 //!   reconcile ([`fastwaf_controller::offline`]).
 //! - `fastwaf test`: [`test_cmd`], HAR requests through the compiled snapshot.
 //! - `fastwaf conformance`: [`conformance`], go-ftw tests from OpenAPI specs.
-//! - `fastwaf migrate ingress-nginx`: [`migrate`].
+//! - `fastwaf migrate ingress-nginx`: [`migrate`], [`migrate_routes`].
 //! - `fastwaf migrate config-maps`: [`migrate_objects`].
 //! - `fastwaf snapshot inspect`: [`inspect`].
 //! - `fastwaf check-config`: [`check_config`].
@@ -38,6 +38,7 @@ pub mod inspect;
 pub mod mcp;
 pub mod migrate;
 pub mod migrate_objects;
+pub mod migrate_routes;
 pub mod test_cmd;
 pub mod tooling;
 pub mod tune;

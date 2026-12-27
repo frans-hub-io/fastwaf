@@ -6,7 +6,9 @@ use std::sync::{Arc, LazyLock};
 
 use fastwaf_core::PluginRegistry;
 use fastwaf_engine::CompiledPolicy;
-use fastwaf_ir::plugins::{AiTrafficIr, LlmIr, McpIr, PromptInjectionIr, ids};
+use fastwaf_ir::plugins::{
+    AiTrafficIr, ClaimConditionIr, ClaimTestIr, LlmIr, McpIr, PromptInjectionIr, ToolRuleIr, ids,
+};
 use fastwaf_testkit::{object, policy, request};
 use libfuzzer_sys::fuzz_target;
 
@@ -21,6 +23,15 @@ static POLICY: LazyLock<Arc<CompiledPolicy>> = LazyLock::new(|| {
             max_body_bytes: 65_536,
             max_batch: 8,
             max_argument_bytes: 4096,
+            min_version: "2025-06-18".into(),
+            tool_rules: vec![ToolRuleIr {
+                name: "docs".into(),
+                tools: vec!["docs_*".into()],
+                require: vec![ClaimConditionIr {
+                    claim: "scope".into(),
+                    is: ClaimTestIr::AnyOf(vec!["docs".into()]),
+                }],
+            }],
         }),
         llm: Some(LlmIr {
             paths: vec!["/v1/chat/completions".into()],
@@ -44,6 +55,9 @@ fuzz_target!(|data: &[u8]| {
     } else {
         "/v1/chat/completions"
     };
-    let head = [("content-type", "application/json")];
+    let head = [
+        ("content-type", "application/json"),
+        ("mcp-protocol-version", "2025-06-18"),
+    ];
     let _ = request(&POLICY, "POST", path, &head, Some(body));
 });

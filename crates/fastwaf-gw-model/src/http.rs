@@ -884,6 +884,13 @@ pub(crate) fn validate_http_routes(
                 let what = format!("{what} mirror {i}");
                 validate_target(manifest, &what, r.kind, &m.target, p);
             }
+            if let Some(AuthenticationIr::External(e)) = &features.authentication {
+                let what = format!("{what} external authentication");
+                if e.target == HttpTargetIr::Invalid {
+                    p.push(codes::ROUTE, format!("{what}: no service"));
+                }
+                validate_target(manifest, &what, r.kind, &e.target, p);
+            }
         }
     }
 }

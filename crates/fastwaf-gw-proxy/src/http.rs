@@ -24,8 +24,8 @@ use fastwaf_dataplane::live::LiveTap;
 use fastwaf_dataplane::{DataPlaneConfig, PeerService};
 use fastwaf_gw_model::apply::ObjectBytes;
 use fastwaf_gw_model::http::{
-    AppProtocolIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr, HttpActionIr,
-    HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr,
+    AppProtocolIr, AuthenticationIr, BackendTlsIr, ClientAddressHeader, HeaderChangesIr, HeaderIr,
+    HttpActionIr, HttpBackendIr, HttpListenerIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr,
     ParsingRelaxation, PathChangeIr, RedirectIr, RefuseReason, RuleFeaturesIr, SchemeIr,
     ValueMatchIr,
 };
@@ -634,10 +634,17 @@ impl HttpRuntime {
     ) -> Result<Vec<Filter>, String> {
         let mut out = Vec::new();
         if let Some(a) = &f.authentication {
-            let filter = self
-                .features
-                .authentication(snapshot, a, &mut used.features)?;
+            let filter = if let AuthenticationIr::External(e) = a {
+                let service = self.service(snapshot, &e.target, &mut used.tls)?;
+                features::external(e, service.ok_or("no service for the authentication")?)?
+            } else {
+                self.features
+                    .authentication(snapshot, a, &mut used.features)?
+            };
             out.push(filter);
+        }
+        if let Some(a) = &f.session_affinity {
+            out.push(features::session_affinity(a)?);
         }
         out.extend(f.cors.as_ref().map(features::cors));
         for m in &f.mirrors {

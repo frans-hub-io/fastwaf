@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 
 use crate::DataPlaneTemplate;
 use crate::certs::{ListenerCert, LoginSecret};
-use crate::endpoints::HeadlessEndpoints;
+use crate::endpoints::ReadyEndpoints;
 use crate::http::{BackendTls, BackendTlsPlans, HttpRoutePlan, connects_itself, plan_route};
 use crate::listener_http;
 use crate::model::{
@@ -240,8 +240,8 @@ pub struct GwWorld {
     /// Backend Services whose endpoints are not, or may not be, the pods they select, and why
     /// (contract amendments A26-C and A42-C).
     pub refused_backends: BTreeMap<NsName, String>,
-    /// Endpoints of the headless Services that routes name.
-    pub headless: HeadlessEndpoints,
+    /// Ready endpoints of the Services in [`GwWorld::direct_backends`].
+    pub endpoints: ReadyEndpoints,
     /// Gateways this leader has published a snapshot of.
     pub published: BTreeSet<NsName>,
     /// Data-plane observations by Gateway.
@@ -249,12 +249,23 @@ pub struct GwWorld {
 }
 
 impl GwWorld {
-    /// The headless Services that the routes name as a backend.
-    pub(crate) fn headless_backends(&self) -> BTreeSet<NsName> {
-        let named = self.routes.iter().flat_map(|r| &r.backends);
+    /// The backends that the proxies reach at their endpoints: headless Services, and those of
+    /// routes with session affinity.
+    pub(crate) fn direct_backends(&self) -> BTreeSet<NsName> {
+        let sticky = crate::route_policy::routes_with_affinity(self);
+        let external = crate::route_policy::external_services(self);
+        let named = self.routes.iter().flat_map(|r| {
+            let sticky = sticky.contains(&(r.kind, r.meta.key.clone()));
+            r.backends.iter().map(move |b| (b, sticky))
+        });
         named
-            .map(|b| NsName::new(b.namespace.clone(), b.name.clone()))
-            .filter(|k| self.services.get(k).is_some_and(ServiceView::headless))
+            .map(|(b, sticky)| (NsName::new(b.namespace.clone(), b.name.clone()), sticky))
+            .chain(external.into_iter().map(|k| (k, false)))
+            .filter(|(k, sticky)| {
+                let service = self.services.get(k);
+                service.is_some_and(|s| *sticky || s.headless())
+            })
+            .map(|(k, _)| k)
             .collect()
     }
 
@@ -262,13 +273,7 @@ impl GwWorld {
     /// endpoints of a headless Service.
     pub(crate) fn addresses(&self, service: &ServiceView, port: i64) -> Vec<SocketAddr> {
         if service.headless() {
-            let name = service.ports.iter().find(|p| p.port == port);
-            let name = name.and_then(|p| p.name.as_deref()).unwrap_or_default();
-            let ports = self.headless.get(&service.key);
-            return ports
-                .and_then(|p| p.get(name))
-                .map(|a| a.iter().copied().collect())
-                .unwrap_or_default();
+            return self.endpoint_addresses(service, port);
         }
         let Ok(port) = u16::try_from(port) else {
             return Vec::new();
@@ -277,6 +282,17 @@ impl GwWorld {
         ips.filter_map(|ip| ip.parse::<IpAddr>().ok())
             .map(|ip| SocketAddr::new(ip, port))
             .collect()
+    }
+
+    /// The ready endpoints for `port` of a Service in [`GwWorld::direct_backends`].
+    pub(crate) fn endpoint_addresses(&self, service: &ServiceView, port: i64) -> Vec<SocketAddr> {
+        let name = service.ports.iter().find(|p| p.port == port);
+        let name = name.and_then(|p| p.name.as_deref()).unwrap_or_default();
+        let ports = self.endpoints.get(&service.key);
+        ports
+            .and_then(|p| p.get(name))
+            .map(|a| a.iter().copied().collect())
+            .unwrap_or_default()
     }
 
     /// Names of the GatewayClasses whose `controllerName` is ours.

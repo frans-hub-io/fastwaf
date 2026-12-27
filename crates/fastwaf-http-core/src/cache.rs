@@ -426,6 +426,7 @@ impl Lookup {
         selected: &Selected,
         head: &RequestHead,
         headers: &HeaderMap,
+        personal: bool,
     ) -> Option<Self> {
         if !matches!(head.method, Method::GET | Method::HEAD)
             || head.has_body
@@ -467,7 +468,8 @@ impl Lookup {
             rule: matched.rule,
             keyed,
             headers: headers.clone(),
-            credentials: head.authentication.claims().is_some()
+            credentials: personal
+                || head.authentication.claims().is_some()
                 || headers.contains_key(header::AUTHORIZATION)
                 || headers.contains_key(header::COOKIE),
             asked: Instant::now(),

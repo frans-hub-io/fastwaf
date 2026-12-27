@@ -13,7 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use fastwaf_core::{Digest, SnapshotError};
 use fastwaf_gw_model::apply::{
-    ListenerCert, OidcCredentials, SecretMap, parse_oidc_credentials, parse_tls_cert,
+    BasicUsersFile, ListenerCert, OidcCredentials, SecretMap, parse_basic_users,
+    parse_oidc_credentials, parse_tls_cert,
 };
 use fastwaf_snapshot::{Manifest, ObjectKind};
 
@@ -22,6 +23,7 @@ use crate::conn::lock;
 enum Secret {
     Cert(Arc<ListenerCert>),
     Oidc(Arc<OidcCredentials>),
+    Basic(Arc<BasicUsersFile>),
 }
 
 #[derive(Default)]
@@ -93,6 +95,7 @@ impl KeyStore {
             ObjectKind::GwOidcCredentials => {
                 Secret::Oidc(Arc::new(parse_oidc_credentials(digest, bytes)?))
             }
+            ObjectKind::GwBasicUsers => Secret::Basic(Arc::new(parse_basic_users(digest, bytes)?)),
             _ => Secret::Cert(Arc::new(parse_tls_cert(digest, bytes)?)),
         };
         lock(&self.inner).held.insert(digest, secret);
@@ -110,6 +113,9 @@ impl KeyStore {
                 }
                 Some(Secret::Oidc(c)) => {
                     out.oidc.insert(d, Arc::clone(c));
+                }
+                Some(Secret::Basic(u)) => {
+                    out.basic.insert(d, Arc::clone(u));
                 }
                 None => {}
             }

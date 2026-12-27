@@ -594,6 +594,7 @@ fn snapshot(policy_ir: &MqttPolicyIr, mode: ListenerMode) -> GatewaySnapshot {
         http_endpoints: Default::default(),
         backend_cas: Default::default(),
         oidc_credentials: Default::default(),
+        basic_users: Default::default(),
         waf: None,
     }
 }

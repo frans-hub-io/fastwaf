@@ -469,6 +469,12 @@ fn features_of_a_rule_are_checked() {
             ignore_headers: vec!["user-agent".into()],
         }),
         authentication: Some(AuthenticationIr::Jwt(jwt.clone())),
+        session_affinity: Some(SessionAffinityIr {
+            cookie_name: "stay".into(),
+            key: Digest::sha256(b"key"),
+            max_age_seconds: None,
+            same_site: SameSiteIr::Lax,
+        }),
     };
     let p = with_features(good.clone());
     assert_eq!(problems(&p), Vec::<String>::new());
@@ -501,6 +507,9 @@ fn features_of_a_rule_are_checked() {
     jwt.sources.clear();
     jwt.claim_headers[0].header = "host".into();
     bad.authentication = Some(AuthenticationIr::Jwt(jwt));
+    let affinity = bad.session_affinity.as_mut().unwrap();
+    affinity.cookie_name = "a;b".into();
+    affinity.max_age_seconds = Some(0);
     expect(
         &with_features(bad),
         &[
@@ -515,8 +524,58 @@ fn features_of_a_rule_are_checked() {
             "jwt issuer",
             "jwt.sources",
             "claimHeaders",
+            "sessionAffinity.cookieName",
+            "sessionAffinity.maxAgeSeconds",
         ],
     );
+}
+
+#[test]
+fn passwords_and_external_services_are_checked() {
+    let features = |a: AuthenticationIr| RuleFeaturesIr {
+        authentication: Some(a),
+        ..RuleFeaturesIr::default()
+    };
+    let basic = BasicIr {
+        users: Digest::sha256(b"other"),
+        realm: "a\"b".into(),
+        user_header: Some("authorization".into()),
+        forward_credentials: false,
+    };
+    expect(
+        &with_features(features(AuthenticationIr::Basic(basic))),
+        &[
+            "basic.realm",
+            "basic.userHeader",
+            "not a listed GW_BASIC_USERS",
+        ],
+    );
+    let external = ExternalIr {
+        target: HttpTargetIr::Invalid,
+        path: "/auth#x".into(),
+        request_headers: vec!["host".into()],
+        response_headers: vec!["x-user".into(), "x-user".into()],
+        sign_in: Some("/\\evil.example".into()),
+        return_parameter: "a b".into(),
+        timeout_ms: 0,
+    };
+    expect(
+        &with_features(features(AuthenticationIr::External(Box::new(external)))),
+        &[
+            "external.path",
+            "external.requestHeaders",
+            "external.responseHeaders",
+            "external.signInUrl",
+            "external.returnParameter",
+            "external.timeoutMs",
+            "external authentication: no service",
+        ],
+    );
+    let users = BasicUsersIr {
+        salt: "s".into(),
+        file: "hidden".into(),
+    };
+    assert!(!format!("{users:?}").contains("hidden"));
 }
 
 #[test]

@@ -1,7 +1,9 @@
 # Migrating from ingress-nginx
 
 `fastwaf migrate ingress-nginx` turns the ModSecurity settings of ingress-nginx into `FastWafPolicy` objects, one per
-Ingress that has ModSecurity on, and reports everything it could not carry over. It does not convert the routing
+Ingress that has ModSecurity on, and reports everything it could not carry over. For FastWAF's
+[own gateway](../gateway/index.md) it also translates external authentication, basic authentication and cookie
+affinity. It does not convert the routing
 itself: convert the Ingresses to HTTPRoutes first (for example with ingress2gateway), then attach the generated
 policies to those routes.
 
@@ -18,7 +20,7 @@ policies to those routes.
 
     ```sh
     fastwaf migrate ingress-nginx --file ingresses.yaml --file controller-configmap.yaml \
-      --out policies.yaml --report report.json
+      --out policies.yaml --route-policies route-policies.yaml --report report.json
     # or: fastwaf migrate ingress-nginx --from-cluster --kubeconfig ~/.kube/config --out policies.yaml
     ```
 
@@ -78,6 +80,37 @@ Excluded targets map to exclusion fields: `ARGS:x` to `x` (any parameter or top-
 Simple path conditions are `REQUEST_URI` or `REQUEST_FILENAME` with `@beginsWith`, `@streq`, or `@rx` on an anchored
 literal (`^/admin/`, `^/login$`); FastWAF matches the normalized path without the query string (a note says so).
 
+## Authentication and session affinity
+
+With `--route-policies routes.yaml` the command also writes one
+[`FastWafRoutePolicy`](../gateway/reference/routepolicy.md) per Ingress that has one of these annotations. These objects
+work on FastWAF's own gateway only; without the flag the annotations are reported.
+
+| Annotation | Route policy |
+|---|---|
+| `auth-url` with the cluster name of a Service | `authentication.external.backendRef` and `.path` |
+| `auth-url: https://$host/oauth2/auth` | the same, with the Service that another Ingress in the input serves that path with |
+| `auth-signin`, `auth-signin-redirect-param` | `.signInUrl` without the return address, `.returnParameter` |
+| `auth-response-headers` | `.responseHeaders` |
+| `auth-type: basic`, `auth-realm` | `authentication.basic` |
+| `auth-secret` | `.secretRef`; the report has the command that creates the Secret with the type the policy needs |
+| `affinity: cookie` | `sessionAffinity` |
+| `session-cookie-name`, `session-cookie-max-age` or `-expires`, `session-cookie-samesite` | `.cookieName`, `.maxAgeSeconds`, `.sameSite` |
+
+Differences to know:
+
+- The service of `auth-url` gets a [fixed set of request headers](../gateway/reference/routepolicy.md#authentication-by-your-own-service),
+  not all of them.
+- With basic authentication nginx passes the password on to the backend; FastWAF does so only with
+  `forwardCredentials: true`.
+- A route has one kind of authentication. nginx asks for both when an Ingress has `auth-url` and `auth-type`.
+- Users get a new affinity cookie, so a session can move to another pod once at the switch.
+
+Not translated are services outside the cluster, addresses with nginx variables, `auth-method`, `auth-snippet`,
+`auth-proxy-set-headers`, `global-auth-url`, digest authentication, `auth-tls-*` and `upstream-hash-by`. **An Ingress
+whose authentication is not translated gives a route without authentication**: search the report for
+`without this authentication` before you switch traffic.
+
 ## Reported, not translated
 
 - custom `SecRule`s that detect or block (`deny`, `block`, `setvar`, `chain`, conditions on anything but the path),
@@ -88,7 +121,7 @@ literal (`^/admin/`, `^/login$`); FastWAF matches the normalized path without th
 - audit and debug logging (`SecAuditEngine`, `SecAuditLog*`, `SecDebugLog*`): FastWAF writes its own
   [audit log](../reference/audit-log.md);
 - body access and response settings (`SecRequestBodyAccess`, `SecResponseBody*`): FastWAF inspects request bodies
-  within `bodyLimits` and no responses;
+  within `bodyLimits`, and responses with [`responseInspection`](../reference/fastwafpolicy.md#responseinspection);
 - any other directive, and lines that do not parse.
 
 ## Route names

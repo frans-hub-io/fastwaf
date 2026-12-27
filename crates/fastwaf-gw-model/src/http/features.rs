@@ -26,6 +26,10 @@ pub const MAX_CLOCK_SKEW_SECONDS: u32 = 300;
 pub const MAX_CACHE_BYTES: u64 = 1024 * 1024 * 1024;
 /// Longest time a response may stay in the cache: 30 days.
 pub const MAX_CACHE_TTL_SECONDS: u32 = 2_592_000;
+/// Largest `authentication.external.timeoutMs`.
+pub const MAX_EXTERNAL_TIMEOUT_MS: u32 = 60_000;
+/// Longest lifetime of an affinity cookie: 400 days, the most browsers keep.
+pub const MAX_AFFINITY_SECONDS: u32 = 34_560_000;
 /// Longest session of a login: 30 days.
 pub const MAX_SESSION_SECONDS: u32 = 2_592_000;
 /// Shortest key for the cookies of a login.
@@ -58,6 +62,9 @@ pub struct RuleFeaturesIr {
     /// Who may use the rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authentication: Option<AuthenticationIr>,
+    /// Keeps the requests of a client on one endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_affinity: Option<SessionAffinityIr>,
 }
 
 /// `HTTPCORSFilter` of the Gateway API.
@@ -161,6 +168,94 @@ pub enum AuthenticationIr {
     Jwt(JwtIr),
     /// Login of a browser at an OpenID provider.
     Oidc(Box<OidcIr>),
+    /// User name and password.
+    Basic(BasicIr),
+    /// A service in the cluster decides.
+    External(Box<ExternalIr>),
+}
+
+/// Basic authentication.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasicIr {
+    /// Digest of the [`BasicUsersIr`], a secret object.
+    pub users: Digest,
+    /// Shown by browsers.
+    pub realm: String,
+    /// Lowercase name of the header with the user for the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_header: Option<String>,
+    /// Whether the backend gets the password.
+    #[serde(default)]
+    pub forward_credentials: bool,
+}
+
+/// The users of a rule; `Debug` shows none of them.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BasicUsersIr {
+    /// 32 hex digits, random, so the digest is not a stable fingerprint of the secrets.
+    pub salt: String,
+    /// `user:hash` lines as `htpasswd` writes them.
+    pub file: String,
+}
+
+impl fmt::Debug for BasicUsersIr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BasicUsersIr").finish_non_exhaustive()
+    }
+}
+
+/// A service that answers 2xx for the requests that may pass.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalIr {
+    /// The service.
+    pub target: HttpTargetIr,
+    /// Path of the question, with a query if it has one.
+    pub path: String,
+    /// More request headers for the service.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<String>,
+    /// Headers of the answer for the backend.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<String>,
+    /// Where a browser goes after a 401: a path or a URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
+    /// Parameter of `sign_in` with the address to come back to.
+    pub return_parameter: String,
+    /// For the whole answer.
+    pub timeout_ms: u32,
+}
+
+/// Affinity by a cookie.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionAffinityIr {
+    /// Name of the cookie.
+    pub cookie_name: String,
+    /// Key of the values, the same for all proxies. Clients must not learn it.
+    pub key: Digest,
+    /// Lifetime of the cookie; absent ends it with the browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age_seconds: Option<u32>,
+    /// `SameSite` of the cookie.
+    #[serde(default)]
+    pub same_site: SameSiteIr,
+}
+
+/// `SameSite` of a cookie.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SameSiteIr {
+    /// With top-level navigation only.
+    #[default]
+    Lax,
+    /// Never from other sites.
+    Strict,
+    /// Always.
+    None,
 }
 
 /// A signature algorithm of JOSE.
@@ -519,7 +614,109 @@ impl OidcIr {
     }
 }
 
+/// Whether the backend may get this header from the proxy as a fact about the user.
+fn is_identity_header(name: &str) -> bool {
+    is_lower_token(name)
+        && !is_reserved_header(name)
+        && name != "cookie"
+        && !name.starts_with("x-forwarded-for")
+        && !matches!(name, "x-forwarded-proto" | "x-forwarded-host")
+}
+
+impl BasicIr {
+    fn problems(&self, out: &mut Vec<String>) {
+        if !is_header_value(&self.realm) || self.realm.contains(['"', '\\']) {
+            out.push("basic.realm".to_owned());
+        }
+        if let Some(name) = &self.user_header
+            && (!is_identity_header(name) || name == "authorization")
+        {
+            out.push(format!("basic.userHeader {name:?}"));
+        }
+    }
+}
+
+impl ExternalIr {
+    fn problems(&self, out: &mut Vec<String>) {
+        let path = self.path.split('?').next().unwrap_or_default();
+        let visible = |s: &str| s.bytes().all(|b| (b'!'..=b'~').contains(&b) && b != b'#');
+        if !is_route_path(path) || !visible(&self.path) {
+            out.push(format!("external.path {:?}", self.path));
+        }
+        let mut seen = HashSet::new();
+        let asked = &self.request_headers;
+        if asked.len() > MAX_FEATURE_LIST
+            || !asked
+                .iter()
+                .all(|n| is_lower_token(n) && !is_reserved_header(n) && seen.insert(n))
+        {
+            out.push("external.requestHeaders".to_owned());
+        }
+        let mut seen = HashSet::new();
+        let given = &self.response_headers;
+        if given.len() > MAX_FEATURE_LIST
+            || !given
+                .iter()
+                .all(|n| is_identity_header(n) && seen.insert(n))
+        {
+            out.push("external.responseHeaders".to_owned());
+        }
+        if let Some(url) = &self.sign_in {
+            let own = url.starts_with('/') && !url.starts_with("//") && !url.starts_with("/\\");
+            let plain = url.strip_prefix("http://").is_some_and(|r| !r.is_empty());
+            let printable = url.bytes().all(|b| (b'!'..=b'~').contains(&b));
+            if !printable || !(own || plain || url.starts_with("https://") && url.len() > 8) {
+                out.push("external.signInUrl is neither a path nor an http(s) URL".to_owned());
+            }
+        }
+        if !is_token(&self.return_parameter) {
+            out.push("external.returnParameter".to_owned());
+        }
+        if !(1..=MAX_EXTERNAL_TIMEOUT_MS).contains(&self.timeout_ms) {
+            out.push(format!(
+                "external.timeoutMs must be 1..={MAX_EXTERNAL_TIMEOUT_MS}"
+            ));
+        }
+    }
+}
+
+impl SessionAffinityIr {
+    fn problems(&self, out: &mut Vec<String>) {
+        if !is_token(&self.cookie_name) || self.cookie_name.len() > 64 {
+            out.push("sessionAffinity.cookieName".to_owned());
+        }
+        if let Some(age) = self.max_age_seconds
+            && !(1..=MAX_AFFINITY_SECONDS).contains(&age)
+        {
+            out.push(format!(
+                "sessionAffinity.maxAgeSeconds must be 1..={MAX_AFFINITY_SECONDS}"
+            ));
+        }
+    }
+}
+
 impl RuleFeaturesIr {
+    /// The services these settings refer to.
+    pub fn targets(&self) -> impl Iterator<Item = &HttpTargetIr> {
+        let external = match &self.authentication {
+            Some(AuthenticationIr::External(e)) => Some(&e.target),
+            _ => None,
+        };
+        self.mirrors.iter().map(|m| &m.target).chain(external)
+    }
+
+    /// [`Self::targets`] to change.
+    pub fn targets_mut(&mut self) -> impl Iterator<Item = &mut HttpTargetIr> {
+        let external = match &mut self.authentication {
+            Some(AuthenticationIr::External(e)) => Some(&mut e.target),
+            _ => None,
+        };
+        self.mirrors
+            .iter_mut()
+            .map(|m| &mut m.target)
+            .chain(external)
+    }
+
     /// Problems with these settings that need no other object.
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -569,7 +766,12 @@ impl RuleFeaturesIr {
         match &self.authentication {
             Some(AuthenticationIr::Jwt(jwt)) => jwt.problems(&mut out),
             Some(AuthenticationIr::Oidc(oidc)) => oidc.problems(&mut out),
+            Some(AuthenticationIr::Basic(basic)) => basic.problems(&mut out),
+            Some(AuthenticationIr::External(external)) => external.problems(&mut out),
             None => {}
+        }
+        if let Some(affinity) = &self.session_affinity {
+            affinity.problems(&mut out);
         }
         out
     }
@@ -582,16 +784,21 @@ pub(super) fn validate_credentials(
     features: &RuleFeaturesIr,
     p: &mut Problems,
 ) {
-    if let Some(AuthenticationIr::Oidc(oidc)) = &features.authentication {
-        let kind = manifest.object(&oidc.credentials).map(|o| o.kind);
-        if kind != Some(ObjectKind::GwOidcCredentials) {
-            p.push(
-                codes::REFERENCE,
-                format!(
-                    "{what}: the login's credentials are not a listed GW_OIDC_CREDENTIALS object"
-                ),
-            );
-        }
+    let (digest, kind, message) = match &features.authentication {
+        Some(AuthenticationIr::Oidc(oidc)) => (
+            &oidc.credentials,
+            ObjectKind::GwOidcCredentials,
+            "the login's credentials are not a listed GW_OIDC_CREDENTIALS object",
+        ),
+        Some(AuthenticationIr::Basic(basic)) => (
+            &basic.users,
+            ObjectKind::GwBasicUsers,
+            "the users are not a listed GW_BASIC_USERS object",
+        ),
+        _ => return,
+    };
+    if manifest.object(digest).map(|o| o.kind) != Some(kind) {
+        p.push(codes::REFERENCE, format!("{what}: {message}"));
     }
 }
 

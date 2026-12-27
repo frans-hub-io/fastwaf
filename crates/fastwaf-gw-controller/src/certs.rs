@@ -5,7 +5,7 @@
 
 use base64::Engine;
 use fastwaf_core::Digest;
-use fastwaf_gw_model::http::{MIN_COOKIE_KEY_BYTES, OidcCredentialsIr};
+use fastwaf_gw_model::http::{BasicUsersIr, MIN_COOKIE_KEY_BYTES, OidcCredentialsIr};
 use fastwaf_gw_model::ir::{NsNameIr, TlsCertIr};
 use k8s_openapi::api::core::v1::Secret;
 use kube::ResourceExt;
@@ -20,8 +20,10 @@ use crate::model::{CaConfigMapView, SecretView};
 pub const MAX_SECRET_BYTES: usize = 64 * 1024;
 /// Type of a Secret with the client secret and the cookie keys of a login.
 pub const LOGIN_SECRET_TYPE: &str = "fastwaf.franshub.io/oidc";
-/// Largest data of such a Secret.
-pub const MAX_LOGIN_SECRET_BYTES: usize = 8 * 1024;
+/// Type of a Secret with the users of basic authentication.
+pub const BASIC_SECRET_TYPE: &str = "fastwaf.franshub.io/basic-auth";
+/// Largest data of a Secret of either type.
+pub const MAX_LOGIN_SECRET_BYTES: usize = 32 * 1024;
 /// Largest accepted `ca.crt` of a client CA ConfigMap.
 pub const MAX_CA_BYTES: usize = 64 * 1024;
 
@@ -51,31 +53,37 @@ impl Drop for ListenerCert {
     }
 }
 
-/// The secrets of a login as the snapshot carries them, zeroed when the last user drops them.
+/// The secrets of an authentication as the snapshot carries them, zeroed when the last user
+/// drops them.
 #[derive(Debug)]
-pub struct LoginSecret(OidcCredentialsIr);
-
-impl std::ops::Deref for LoginSecret {
-    type Target = OidcCredentialsIr;
-
-    fn deref(&self) -> &OidcCredentialsIr {
-        &self.0
-    }
+pub enum LoginSecret {
+    /// Of [`LOGIN_SECRET_TYPE`].
+    Oidc(OidcCredentialsIr),
+    /// Of [`BASIC_SECRET_TYPE`].
+    Basic(BasicUsersIr),
 }
 
 impl Drop for LoginSecret {
     fn drop(&mut self) {
-        self.0.client_secret.zeroize();
-        self.0.cookie_keys.zeroize();
+        match self {
+            LoginSecret::Oidc(o) => {
+                o.client_secret.zeroize();
+                o.cookie_keys.zeroize();
+            }
+            LoginSecret::Basic(b) => b.file.zeroize(),
+        }
     }
 }
 
-/// The client secret and cookie keys of a Secret of [`LOGIN_SECRET_TYPE`], or why they are not
-/// usable: `client-secret` as text, `cookie-key` and optionally `cookie-key-previous` as bytes.
+/// What is in a Secret of [`LOGIN_SECRET_TYPE`] or [`BASIC_SECRET_TYPE`], or why it is not
+/// usable. A login has `client-secret` as text, `cookie-key` and optionally
+/// `cookie-key-previous` as bytes; basic authentication has `auth`, a file of `htpasswd`.
 pub fn login_secret(secret: &Secret, salt_key: &[u8]) -> Result<LoginSecret, String> {
     let type_ = secret.type_.as_deref().unwrap_or_default();
-    if type_ != LOGIN_SECRET_TYPE {
-        return Err(format!("Secret type is {type_:?}, not {LOGIN_SECRET_TYPE}"));
+    if type_ != LOGIN_SECRET_TYPE && type_ != BASIC_SECRET_TYPE {
+        return Err(format!(
+            "Secret type is {type_:?}, not {LOGIN_SECRET_TYPE} or {BASIC_SECRET_TYPE}"
+        ));
     }
     let data = secret.data.iter().flatten();
     if data.clone().map(|(_, v)| v.0.len()).sum::<usize>() > MAX_LOGIN_SECRET_BYTES {
@@ -84,25 +92,32 @@ pub fn login_secret(secret: &Secret, salt_key: &[u8]) -> Result<LoginSecret, Str
         ));
     }
     let find = |name: &str| data.clone().find(|(k, _)| *k == name).map(|(_, v)| &v.0);
+    let salt = salt_of(
+        salt_key,
+        &secret.uid().unwrap_or_default(),
+        &secret.resource_version().unwrap_or_default(),
+    );
+    if type_ == BASIC_SECRET_TYPE {
+        let file = find("auth").and_then(|v| std::str::from_utf8(v).ok());
+        let file = file.ok_or("the key auth is missing or not text")?;
+        // The same check as in the proxy, which must not get a list it cannot use.
+        fastwaf_http_core::BasicUsers::parse(file).map_err(|e| format!("the key auth: {e}"))?;
+        return Ok(LoginSecret::Basic(BasicUsersIr {
+            salt,
+            file: file.to_owned(),
+        }));
+    }
     let text = find("client-secret")
         .and_then(|v| std::str::from_utf8(v).ok())
         .map(|v| v.trim_end_matches(['\r', '\n']))
         .filter(|v| !v.is_empty() && !v.contains(char::is_control))
         .ok_or("the key client-secret is missing or not a line of text")?;
-    let mut out = LoginSecret(OidcCredentialsIr {
-        salt: salt_of(
-            salt_key,
-            &secret.uid().unwrap_or_default(),
-            &secret.resource_version().unwrap_or_default(),
-        ),
-        client_secret: text.to_owned(),
-        cookie_keys: Vec::new(),
-    });
+    let mut cookie_keys = Vec::new();
     for (name, required) in [("cookie-key", true), ("cookie-key-previous", false)] {
         match find(name) {
             Some(key) if key.len() >= MIN_COOKIE_KEY_BYTES => {
                 let key = base64::engine::general_purpose::STANDARD.encode(key);
-                out.0.cookie_keys.push(key);
+                cookie_keys.push(key);
             }
             None if !required => {}
             _ => {
@@ -112,7 +127,11 @@ pub fn login_secret(secret: &Secret, salt_key: &[u8]) -> Result<LoginSecret, Str
             }
         }
     }
-    Ok(out)
+    Ok(LoginSecret::Oidc(OidcCredentialsIr {
+        salt,
+        client_secret: text.to_owned(),
+        cookie_keys,
+    }))
 }
 
 /// The CA certificates of a ConfigMap's `ca.crt`, or why they are not usable. Every certificate

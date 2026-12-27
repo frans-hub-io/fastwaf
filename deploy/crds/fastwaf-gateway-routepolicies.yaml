@@ -52,9 +52,9 @@ spec:
             required:
             - targetRefs
             x-kubernetes-validations:
-            - rule: has(self.webSocket) || has(self.compression) || has(self.cache) || has(self.authentication)
-              message: set at least one of webSocket, compression, cache, authentication
-            - rule: '!self.targetRefs.exists(t, t.kind == ''GRPCRoute'') || !(has(self.webSocket) || has(self.compression) || has(self.cache) || (has(self.authentication) && has(self.authentication.oidc)))'
+            - rule: has(self.webSocket) || has(self.compression) || has(self.cache) || has(self.authentication) || has(self.sessionAffinity)
+              message: set at least one of webSocket, compression, cache, authentication, sessionAffinity
+            - rule: '!self.targetRefs.exists(t, t.kind == ''GRPCRoute'') || !(has(self.webSocket) || has(self.compression) || has(self.cache) || has(self.sessionAffinity) || (has(self.authentication) && !has(self.authentication.jwt)))'
               message: a GRPCRoute supports only authentication.jwt
             properties:
               targetRefs:
@@ -165,13 +165,141 @@ spec:
                       maxLength: 256
                       pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
                     description: Request headers that never change the response, so a request with them may use the cache.
+              sessionAffinity:
+                type: object
+                description: Keeps the requests of a client on one endpoint of the backend with a cookie. When the endpoint is gone or does not answer, another one takes over.
+                properties:
+                  cookieName:
+                    type: string
+                    minLength: 1
+                    maxLength: 64
+                    pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                    description: Name of the cookie. Without it the name is fastwaf-affinity- with a suffix for the backends of the rule.
+                  maxAgeSeconds:
+                    type: integer
+                    minimum: 1
+                    maximum: 34560000
+                    description: Lifetime of the cookie. Without it the cookie ends with the browser.
+                  sameSite:
+                    type: string
+                    enum:
+                    - Lax
+                    - Strict
+                    - None
+                    default: Lax
+                    description: Attribute SameSite of the cookie. None needs HTTPS.
               authentication:
                 type: object
                 description: Who may use the rules. A rule whose authentication cannot be set up answers 500.
                 x-kubernetes-validations:
-                - rule: has(self.jwt) != has(self.oidc)
-                  message: set either jwt or oidc
+                - rule: '[has(self.jwt), has(self.oidc), has(self.basic), has(self.external)].filter(x, x).size() == 1'
+                  message: set one of jwt, oidc, basic, external
                 properties:
+                  basic:
+                    type: object
+                    description: Asks for a user name and a password. Use it on HTTPS listeners only; the password is in every request.
+                    required:
+                    - secretRef
+                    properties:
+                      secretRef:
+                        type: object
+                        description: Secret of type fastwaf.franshub.io/basic-auth in the namespace of this object. Its key auth has lines as htpasswd writes them, with bcrypt or MD5 (apr1) hashes.
+                        required:
+                        - name
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 253
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            description: Name of the Secret.
+                      realm:
+                        type: string
+                        maxLength: 256
+                        pattern: ^[^"\\\x00-\x1f\x7f]*$
+                        default: Restricted
+                        description: Shown by browsers when they ask for the password.
+                      userHeader:
+                        type: string
+                        minLength: 1
+                        maxLength: 256
+                        pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        description: Header the backend gets the name of the user in. A header of the same name from the client is always removed.
+                      forwardCredentials:
+                        type: boolean
+                        default: false
+                        description: Whether the backend gets the user name and the password.
+                  external:
+                    type: object
+                    description: Asks a Service about every request with a GET that describes it. A 2xx answer lets the request pass; 3xx and 4xx go to the client; anything else, or no answer, is a 503.
+                    required:
+                    - backendRef
+                    properties:
+                      backendRef:
+                        type: object
+                        description: The Service. In another namespace it needs a ReferenceGrant for HTTPRoute.
+                        required:
+                        - name
+                        - port
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                            maxLength: 63
+                            description: Name of the Service.
+                          namespace:
+                            type: string
+                            minLength: 1
+                            maxLength: 63
+                            description: Its namespace. Default is that of this object.
+                          port:
+                            type: integer
+                            minimum: 1
+                            maximum: 65535
+                            description: Port of the Service.
+                      path:
+                        type: string
+                        maxLength: 1024
+                        pattern: ^/[^#\s]*$
+                        default: /
+                        description: Path of the question, with a query if the Service needs one.
+                      requestHeaders:
+                        type: array
+                        maxItems: 64
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        description: Request headers the Service gets besides Authorization, Cookie, Accept, User-Agent, X-Requested-With and those that describe the request.
+                      responseHeaders:
+                        type: array
+                        maxItems: 64
+                        items:
+                          type: string
+                          minLength: 1
+                          maxLength: 256
+                          pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                        description: Headers of the answer that the backend gets. Headers of the same names from the client are always removed.
+                      signInUrl:
+                        type: string
+                        minLength: 1
+                        maxLength: 1024
+                        pattern: ^(/([^/\\\s]\S*)?|https?://\S+)$
+                        description: Where a browser goes when the answer is 401, a path of the same host or a URL. Other requests get the 401.
+                      returnParameter:
+                        type: string
+                        minLength: 1
+                        maxLength: 64
+                        pattern: ^[A-Za-z0-9._~-]+$
+                        default: rd
+                        description: Query parameter of signInUrl with the address the browser wanted.
+                      timeoutSeconds:
+                        type: integer
+                        minimum: 1
+                        maximum: 60
+                        default: 5
+                        description: Time for the whole answer.
                   jwt:
                     type: object
                     description: Accepts requests with a JSON Web Token of one of the issuers and answers 401 to others.

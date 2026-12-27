@@ -820,6 +820,61 @@ async fn a_login_sends_the_browser_to_the_provider() {
 }
 
 #[tokio::test]
+async fn passwords_an_external_service_and_sessions_from_a_snapshot() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (to, seen) = web("shop").await;
+    let mut site = shop(port, to).await;
+    // The password is "secret".
+    let users = site
+        .world
+        .basic_users("bob:$apr1$abcdefgh$h9FWgUz3n9YxylKLlR5SQ/\n");
+    site.features(1).authentication = Some(AuthenticationIr::Basic(BasicIr {
+        users,
+        realm: "Shop".into(),
+        user_header: Some("x-user".into()),
+        forward_credentials: false,
+    }));
+    site.features(1).session_affinity = Some(SessionAffinityIr {
+        cookie_name: "stay".into(),
+        key: Digest::sha256(b"key"),
+        max_age_seconds: None,
+        same_site: SameSiteIr::Lax,
+    });
+    site.apply(&proxy).await;
+    let (head, _) = fetch(port, "GET / HTTP/1.1").await;
+    assert!(head.starts_with("http/1.1 401") && head.contains("basic realm=\"shop\""));
+    // bob:secret
+    let bob = "GET / HTTP/1.1\r\nAuthorization: Basic Ym9iOnNlY3JldA==";
+    let (head, _) = fetch(port, bob).await;
+    assert!(head.starts_with("http/1.1 200") && head.contains("set-cookie: stay="));
+    let request = seen.lock().unwrap().pop().unwrap();
+    assert!(request.contains("x-user: bob") && !request.contains("authorization"));
+
+    let (sso, asked) = web_with("", "x-user: jane\r\n").await;
+    let endpoints = site.world.endpoints("sso", sso);
+    site.features(1).authentication = Some(AuthenticationIr::External(Box::new(ExternalIr {
+        target: HttpTargetIr::Service {
+            endpoints,
+            protocol: AppProtocolIr::Http1,
+            tls: None,
+        },
+        path: "/check".into(),
+        request_headers: vec![],
+        response_headers: vec!["x-user".into()],
+        sign_in: None,
+        return_parameter: "rd".into(),
+        timeout_ms: 5000,
+    })));
+    site.apply(&proxy).await;
+    let (head, _) = fetch(port, "GET /a HTTP/1.1\r\nX-User: root").await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    assert!(asked.lock().unwrap()[0].starts_with("get /check "));
+    let request = seen.lock().unwrap().pop().unwrap();
+    assert!(request.contains("x-user: jane") && !request.contains("root"));
+}
+
+#[tokio::test]
 async fn the_cache_outlives_snapshots_but_not_a_change_of_its_routes() {
     let (proxy, _) = start_proxy();
     let port = free_port();

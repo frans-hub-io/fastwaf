@@ -1,12 +1,14 @@
 //! `FastWafRoutePolicy`.
 
-use fastwaf_gw_model::http::{AuthenticationIr, HttpActionIr, JwtKeysIr, RefuseReason};
+use fastwaf_gw_model::http::{
+    AuthenticationIr, HttpActionIr, HttpTargetIr, JwtKeysIr, RefuseReason,
+};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::core::v1::Secret;
 
 use super::http::{NEW, OLD, add_route, http_world, ir, to, web};
 use super::*;
-use crate::certs::{LOGIN_SECRET_TYPE, login_secret};
+use crate::certs::{BASIC_SECRET_TYPE, LOGIN_SECRET_TYPE, login_secret};
 use crate::model::RoutePolicyView;
 use crate::refs::Loaded;
 
@@ -41,6 +43,22 @@ fn oidc() -> Value {
         "clientId": "shop",
         "secretRef": {"name": "login"}
     }})
+}
+
+fn basic(more: Value) -> Value {
+    let mut v = json!({"secretRef": {"name": "users"}});
+    v.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    json!({"authentication": {"basic": v}})
+}
+
+fn ask(more: Value) -> Value {
+    let mut v = json!({"backendRef": {"name": "echo", "port": 8080}});
+    v.as_object_mut()
+        .unwrap()
+        .extend(more.as_object().unwrap().clone());
+    json!({"authentication": {"external": v}})
 }
 
 fn login(type_: &str, data: &[(&str, &[u8])]) -> Secret {
@@ -166,8 +184,53 @@ fn a_policy_that_cannot_be_applied_refuses_its_rules() {
             jwks(json!({"url": "https://id.example.com/keys", "caCertificates": "x"})),
             "caCertificates",
         ),
-        (json!({"authentication": {}}), "either jwt or oidc"),
-        (json!({"authentication": {"basic": {}}}), "basic"),
+        (json!({"authentication": {}}), "needs one of"),
+        (json!({"authentication": {"basic": {}}}), "secretRef"),
+        (
+            json!({"authentication": {"basic": {"secretRef": {"name": "u"}}, "external": {"backendRef": {"name": "echo", "port": 8080}}}}),
+            "needs one of",
+        ),
+        (
+            basic(json!({})),
+            "not found; it needs type fastwaf.franshub.io/basic-auth",
+        ),
+        (basic(json!({"realm": "a\"b"})), "realm"),
+        (basic(json!({"userHeader": "Authorization"})), "userHeader"),
+        (
+            ask(json!({"backendRef": {"name": "nobody", "port": 80}})),
+            "Service not found",
+        ),
+        (
+            ask(json!({"backendRef": {"name": "echo", "port": 1}})),
+            "no port 1",
+        ),
+        (
+            ask(json!({"backendRef": {"name": "echo", "namespace": "other", "port": 8080}})),
+            "ReferenceGrant",
+        ),
+        (ask(json!({"path": "auth"})), "path"),
+        (
+            ask(json!({"signInUrl": "//evil.example.com/"})),
+            "signInUrl",
+        ),
+        (
+            ask(json!({"signInUrl": "javascript:alert(1)"})),
+            "signInUrl",
+        ),
+        (ask(json!({"responseHeaders": ["Host"]})), "responseHeaders"),
+        (
+            ask(json!({"responseHeaders": ["X-Forwarded-For"]})),
+            "responseHeaders",
+        ),
+        (ask(json!({"timeoutSeconds": 0})), "timeoutMs"),
+        (
+            json!({"sessionAffinity": {"cookieName": "a b"}}),
+            "cookieName",
+        ),
+        (
+            json!({"sessionAffinity": {"maxAgeSeconds": 0}}),
+            "maxAgeSeconds",
+        ),
         (json!({"somethingNew": true}), "somethingNew"),
         (json!({"webSocket": {"maxFrameBytes": 1}}), "webSocket"),
         (json!({"authentication": oidc()}), "not found"),
@@ -499,4 +562,112 @@ fn routes_leave_room_for_the_policies_and_rules_of_others() {
     let big = cond(&parents(&p, "big")[0].conditions, types::ACCEPTED);
     assert_eq!((big.status, big.reason.as_str()), (false, "LimitExceeded"));
     assert!(!refused(&p, 0));
+}
+
+#[test]
+fn basic_authentication_brings_its_users() {
+    const LINE: &str = "bob:$apr1$qHDFfhPC$nITSVHgYbDAK1Y0acGRnY0";
+    let (mut w, k) = shop_world();
+    let spec = basic(json!({"userHeader": "X-User"}));
+    policy(&mut w, "users", OLD, shop(None), spec);
+    let secret = NsName::new(NS, "users");
+    assert_eq!(
+        crate::refs::wanted(&w).logins,
+        std::slice::from_ref(&secret)
+    );
+    let key = [7_u8; 32];
+    for (bad, why) in [
+        (login("Opaque", &[("auth", LINE.as_bytes())]), "Secret type"),
+        (login(BASIC_SECRET_TYPE, &[("users", b"x")]), "the key auth"),
+        (
+            login(BASIC_SECRET_TYPE, &[("auth", b"bob:hidden")]),
+            "line 1",
+        ),
+        (
+            login(
+                LOGIN_SECRET_TYPE,
+                &[("client-secret", b"hidden"), ("cookie-key", &key)],
+            ),
+            BASIC_SECRET_TYPE,
+        ),
+    ] {
+        w.logins
+            .insert(secret.clone(), Loaded::new(login_secret(&bad, b"salt")));
+        let p = plan_gateway(&w, &k, now());
+        assert!(refused(&p, 0) && refused(&p, 1));
+        let c = status(&p, "users", types::RESOLVED_REFS);
+        assert!(!c.status && c.message.contains(why), "{c:?}");
+        assert!(!c.message.contains("hidden"));
+    }
+    let good = login(BASIC_SECRET_TYPE, &[("auth", LINE.as_bytes())]);
+    w.logins
+        .insert(secret, Loaded::new(login_secret(&good, b"salt")));
+    let p = plan_gateway(&w, &k, now());
+    let f = ir(&p, "shop").rules[0].features.as_deref().unwrap();
+    let Some(AuthenticationIr::Basic(b)) = &f.authentication else {
+        panic!()
+    };
+    assert_eq!(b.user_header.as_deref(), Some("x-user"));
+    let (kind, _) = p.snapshot.as_ref().unwrap().object(&b.users).unwrap();
+    assert_eq!(kind, ObjectKind::GwBasicUsers);
+    assert!(!format!("{p:?}").contains("apr1"));
+    sealed_valid(&p);
+}
+
+#[test]
+fn an_external_service_is_resolved_and_may_be_reached() {
+    let (mut w, k) = shop_world();
+    let spec = ask(json!({"signInUrl": "/oauth2/start", "responseHeaders": ["X-User"]}));
+    policy(&mut w, "ask", OLD, shop(Some("api")), spec);
+    let p = plan_gateway(&w, &k, now());
+    let rules = &ir(&p, "shop").rules;
+    assert!(rules[1].features.is_none());
+    let Some(AuthenticationIr::External(e)) = &rules[0].features.as_ref().unwrap().authentication
+    else {
+        panic!()
+    };
+    assert!(matches!(e.target, HttpTargetIr::Service { .. }));
+    assert_eq!((e.path.as_str(), e.timeout_ms), ("/", 5000));
+    assert_eq!(e.response_headers, ["x-user"]);
+    assert!(status(&p, "ask", types::ACCEPTED).status);
+    sealed_valid(&p);
+}
+
+#[test]
+fn sessions_stay_with_the_endpoints_of_the_service() {
+    let (mut w, k) = shop_world();
+    let affinity = json!({"sessionAffinity": {"maxAgeSeconds": 3600, "sameSite": "Strict"}});
+    policy(&mut w, "stay", OLD, shop(Some("api")), affinity);
+    let echo = NsName::new(NS, "echo");
+    assert_eq!(w.direct_backends(), BTreeSet::from([echo.clone()]));
+    let port = w.services[&echo].ports[0].name.clone().unwrap_or_default();
+    let pods: BTreeSet<std::net::SocketAddr> = ["10.1.0.1:80", "10.1.0.2:80"]
+        .map(|a| a.parse().unwrap())
+        .into();
+    w.endpoints = BTreeMap::from([(echo, BTreeMap::from([(port, pods.clone())]))]);
+    let p = plan_gateway(&w, &k, now());
+    let rules = &ir(&p, "shop").rules;
+    let addresses = |rule: usize| {
+        let HttpActionIr::Forward { backends } = &rules[rule].action else {
+            panic!()
+        };
+        let HttpTargetIr::Service { endpoints, .. } = &backends[0].target else {
+            panic!()
+        };
+        let (_, bytes) = p.snapshot.as_ref().unwrap().object(endpoints).unwrap();
+        let ep: fastwaf_gw_model::ir::EndpointsIr = serde_json::from_slice(bytes).unwrap();
+        ep.addresses.into_iter().collect::<BTreeSet<_>>()
+    };
+    assert_eq!(addresses(0), pods);
+    assert_ne!(
+        addresses(1),
+        pods,
+        "the other rule keeps the cluster address"
+    );
+    let a = rules[0].features.as_ref().unwrap().session_affinity.clone();
+    let a = a.unwrap();
+    assert!(a.cookie_name.starts_with("fastwaf-affinity-"), "{a:?}");
+    assert_ne!(a.key, fastwaf_core::Digest::sha256(b""));
+    assert_eq!(a.max_age_seconds, Some(3600));
+    sealed_valid(&p);
 }

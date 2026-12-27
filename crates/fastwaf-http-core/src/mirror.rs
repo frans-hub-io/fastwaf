@@ -165,8 +165,11 @@ impl Volley {
 }
 
 async fn send(proxy: &Inner, request: Outgoing, selected: &Selected, backend: &Backend) -> bool {
-    let sent = proxy.upstream.send(request, selected, None, backend).await;
-    let Ok(Answer::Response(response)) = sent else {
+    let sent = proxy
+        .upstream
+        .send(request, selected, None, backend, None)
+        .await;
+    let Ok((Answer::Response(response), _)) = sent else {
         return false;
     };
     let mut body = response.into_body();

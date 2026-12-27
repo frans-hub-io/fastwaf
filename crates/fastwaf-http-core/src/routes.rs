@@ -24,12 +24,15 @@ use http::{HeaderMap, Method, StatusCode};
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 
+use crate::affinity::SessionAffinity;
+use crate::basic::BasicAuth;
 use crate::cache::CacheRule;
 use crate::canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, join_target, parse_authority,
 };
 use crate::compress::Compression;
 use crate::cors::{Cors, CorsRule};
+use crate::external::ExternalAuth;
 use crate::headers::HeaderChanges;
 use crate::jwt::JwtRule;
 use crate::mirror::Mirror;
@@ -134,6 +137,12 @@ pub enum Filter {
     Jwt(JwtRule),
     /// Demands a login at an identity provider. Excludes [`Filter::Jwt`].
     Oidc(Arc<OidcLogin>),
+    /// Demands a user name and a password. Excludes the other filters for authentication.
+    Basic(BasicAuth),
+    /// Asks a service of the user. Excludes the other filters for authentication.
+    External(ExternalAuth),
+    /// Keeps the requests of a client on one endpoint. At most one per rule.
+    Affinity(SessionAffinity),
     /// Uses the listener's [`ListenerCache`](crate::ListenerCache). At most one per rule.
     Cache(CacheRule),
     /// Compresses responses. At most one per rule.
@@ -351,6 +360,8 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
 pub(crate) enum Auth {
     Jwt(JwtRule),
     Oidc(Arc<OidcLogin>),
+    Basic(BasicAuth),
+    External(ExternalAuth),
 }
 
 #[derive(Debug)]
@@ -372,6 +383,7 @@ pub(crate) struct Rule {
     pub(crate) compression: Option<Compression>,
     pub(crate) cache: Option<CacheRule>,
     pub(crate) auth: Option<Auth>,
+    pub(crate) affinity: Option<SessionAffinity>,
     pub(crate) body: BodyMode,
 }
 
@@ -513,6 +525,7 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
         compression: None,
         cache: None,
         auth: None,
+        affinity: None,
     };
     for b in &spec.backends {
         check_changes(&b.request_headers)?;
@@ -571,6 +584,27 @@ fn compile_rule(route: &Arc<str>, index: usize, spec: &RuleSpec) -> Result<Rule,
             Filter::Oidc(login) => {
                 if rule.auth.replace(Auth::Oidc(Arc::clone(login))).is_some() {
                     return Err("two filters for authentication".into());
+                }
+            }
+            Filter::Basic(basic) => {
+                basic.compile()?;
+                if rule.auth.replace(Auth::Basic(basic.clone())).is_some() {
+                    return Err("two filters for authentication".into());
+                }
+            }
+            Filter::External(external) => {
+                external.compile()?;
+                if rule
+                    .auth
+                    .replace(Auth::External(external.clone()))
+                    .is_some()
+                {
+                    return Err("two filters for authentication".into());
+                }
+            }
+            Filter::Affinity(affinity) => {
+                if rule.affinity.replace(affinity.clone()).is_some() {
+                    return Err("two filters for session affinity".into());
                 }
             }
             Filter::Cache(cache) => {

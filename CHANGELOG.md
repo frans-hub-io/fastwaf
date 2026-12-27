@@ -17,6 +17,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `toolRules` gives tools only to callers with certain claims. See [MCP and LLM traffic](docs/guides/ai-traffic.md).
 - LLM: `tokenBudgets` limits the tokens of a user, an API key or an address in a period; with `distributed: true`
   (Enterprise) over all pods. See [Token budgets](docs/guides/ai-traffic.md#token-budgets).
+- FastWAF's own gateway: `FastWafRoutePolicy` has authentication by your own service (`external`), by user name and
+  password (`basic`), and `sessionAffinity` with a cookie. `fastwaf migrate ingress-nginx --route-policies` writes them
+  from the annotations of ingress-nginx. See [FastWafRoutePolicy](docs/gateway/reference/routepolicy.md).
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27

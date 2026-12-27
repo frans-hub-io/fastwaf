@@ -7,15 +7,15 @@
 //! stays refused for [`HOLD`] after the last such slice is gone, so its connections do not come
 //! and go with the slice. Nothing in one namespace has an effect on a Service of another.
 //!
-//! Slices are judged when they arrive ([`judge`]); the verdict is cached, and the ready endpoints
-//! of slices that a headless Service may need: it has no address of its own, so the proxies
-//! connect to its endpoints ([`headless`]).
+//! Slices are judged when they arrive ([`judge`]); the verdict is cached with the ready
+//! endpoints. The proxies connect to those of a headless Service, which has no address of its
+//! own, and to those of a Service whose sessions stay with one endpoint ([`ready`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use k8s_openapi::api::discovery::v1::{Endpoint, EndpointSlice};
+use k8s_openapi::api::discovery::v1::{Endpoint, EndpointPort, EndpointSlice};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::ResourceExt;
 
@@ -27,13 +27,17 @@ pub(crate) const HOLD: Duration = Duration::from_secs(300);
 /// The verdict on a cached slice: present when the slice is not acceptable, with the reason.
 /// [`judge`] replaces all annotations, so the value is never the one of the object.
 const VERDICT: &str = "fastwaf.franshub.io/refused";
-/// Set by the EndpointSlice controller on the slices of headless Services.
-const HEADLESS_LABEL: &str = "service.kubernetes.io/headless";
-/// Most addresses of one headless Service port that the proxies get.
+/// Most addresses of one Service port that the proxies get.
 const MAX_ADDRESSES: usize = 1000;
+/// Most ports of a slice, as in Kubernetes.
+const MAX_PORTS: usize = 100;
+/// Longest name of a port, as in Kubernetes.
+const MAX_PORT_NAME: usize = 63;
+/// Longest text of an IP address.
+const MAX_ADDRESS_LENGTH: usize = 45;
 
-/// The ready endpoints of the headless Services, by the name of the port (empty without one).
-pub type HeadlessEndpoints = BTreeMap<NsName, BTreeMap<String, BTreeSet<SocketAddr>>>;
+/// The ready endpoints of Services, by the name of the port (empty without one).
+pub type ReadyEndpoints = BTreeMap<NsName, BTreeMap<String, BTreeSet<SocketAddr>>>;
 
 /// Why `slice` is not acceptable for a Service of its namespace.
 fn problem(slice: &EndpointSlice) -> Option<&'static str> {
@@ -56,28 +60,34 @@ fn problem(slice: &EndpointSlice) -> Option<&'static str> {
         .then_some("the Service has an endpoint that is not a pod of its namespace")
 }
 
-/// Judges a slice and keeps only its name, its Service and the verdict, so what is cached does
-/// not depend on the endpoints and ports. Slices of headless Services, and those that the
-/// EndpointSlice controller does not manage, also keep their ports and ready addresses. One look
-/// at every address.
+/// Judges a slice and keeps only its name, its Service, the verdict, the ports and one address
+/// of each ready endpoint, all in one list and no more than a slice may have. One look at every
+/// address.
 pub(crate) fn judge(s: &mut EndpointSlice) {
     let verdict = problem(s);
-    let labels = s.labels();
-    let keep = labels.contains_key(HEADLESS_LABEL)
-        || labels.get(MANAGED_BY_LABEL).map(String::as_str) != Some(ENDPOINTSLICE_CONTROLLER);
-    let (mut endpoints, mut ports) = (Vec::new(), None);
-    if keep {
-        let ready = |e: &Endpoint| e.conditions.as_ref().and_then(|c| c.ready) != Some(false);
-        endpoints = std::mem::take(&mut s.endpoints)
-            .into_iter()
-            .filter(ready)
-            .map(|e| Endpoint {
-                addresses: e.addresses,
-                ..Endpoint::default()
+    let ready = |e: &Endpoint| e.conditions.as_ref().and_then(|c| c.ready) != Some(false);
+    // The other addresses of an endpoint are the same pod.
+    let addresses: Vec<String> = std::mem::take(&mut s.endpoints)
+        .into_iter()
+        .filter(ready)
+        .filter_map(|e| e.addresses.into_iter().next())
+        .filter(|a| a.len() <= MAX_ADDRESS_LENGTH)
+        .take(MAX_ADDRESSES)
+        .collect();
+    let endpoints = vec![Endpoint {
+        addresses,
+        ..Endpoint::default()
+    }];
+    let ports = s.ports.take().map(|ports| {
+        let ports = ports.into_iter().take(MAX_PORTS);
+        ports
+            .map(|p| EndpointPort {
+                name: p.name.filter(|n| n.len() <= MAX_PORT_NAME),
+                port: p.port,
+                ..EndpointPort::default()
             })
-            .collect();
-        ports = s.ports.take();
-    }
+            .collect()
+    });
     let service = s
         .metadata
         .labels
@@ -99,11 +109,11 @@ pub(crate) fn judge(s: &mut EndpointSlice) {
 }
 
 /// The endpoints of the Services in `wanted` from slices that went through [`judge`].
-pub(crate) fn headless<'s>(
+pub(crate) fn ready<'s>(
     slices: impl IntoIterator<Item = &'s EndpointSlice>,
     wanted: &BTreeSet<NsName>,
-) -> HeadlessEndpoints {
-    let mut out = HeadlessEndpoints::new();
+) -> ReadyEndpoints {
+    let mut out = ReadyEndpoints::new();
     for s in slices {
         let (Some(ns), Some(name)) = (s.namespace(), s.labels().get(SERVICE_NAME_LABEL)) else {
             continue;
@@ -120,8 +130,7 @@ pub(crate) fn headless<'s>(
             let to = by_port
                 .entry(p.name.clone().unwrap_or_default())
                 .or_default();
-            // One address per endpoint: the others are the same pod.
-            let ips = s.endpoints.iter().filter_map(|e| e.addresses.first());
+            let ips = s.endpoints.iter().flat_map(|e| &e.addresses);
             to.extend(
                 ips.filter_map(|ip| ip.parse::<IpAddr>().ok())
                     .map(|ip| SocketAddr::new(ip, port)),
@@ -214,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn ready_endpoints_of_headless_services_are_kept() {
+    fn ready_endpoints_are_kept() {
         let mut a = slice("a", pod("a"));
         let mut other = a.endpoints[0].clone();
         other.addresses = vec!["203.0.113.2".into(), "2001:db8::2".into()];
@@ -226,10 +235,8 @@ mod tests {
         let found = |s: &EndpointSlice| {
             let mut s = s.clone();
             judge(&mut s);
-            headless([&s], &wanted)
+            super::ready([&s], &wanted)
         };
-        assert!(found(&a)[&NsName::new("a", "s")].is_empty());
-        a.labels_mut().insert(HEADLESS_LABEL.into(), String::new());
         let expected = ["203.0.113.1:1883", "203.0.113.2:1883"].map(|a| a.parse().unwrap());
         assert_eq!(
             found(&a)[&NsName::new("a", "s")]["p"],

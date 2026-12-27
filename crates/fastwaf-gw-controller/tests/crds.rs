@@ -307,6 +307,7 @@ fn route_policy_bounds_are_those_of_the_model() {
             "authentication",
             "cache",
             "compression",
+            "sessionAffinity",
             "targetRefs",
             "webSocket"
         ]
@@ -330,4 +331,17 @@ fn route_policy_bounds_are_those_of_the_model() {
     }
     let session = &auth["oidc"]["properties"]["sessionSeconds"];
     assert_eq!(session["maximum"], m::MAX_SESSION_SECONDS);
+    let affinity = &spec["sessionAffinity"]["properties"];
+    assert_eq!(
+        affinity["maxAgeSeconds"]["maximum"],
+        m::MAX_AFFINITY_SECONDS
+    );
+    let external = &auth["external"]["properties"];
+    assert_eq!(
+        external["timeoutSeconds"]["maximum"],
+        m::MAX_EXTERNAL_TIMEOUT_MS / 1000
+    );
+    for list in ["requestHeaders", "responseHeaders"] {
+        assert_eq!(external[list]["maxItems"], m::MAX_FEATURE_LIST);
+    }
 }

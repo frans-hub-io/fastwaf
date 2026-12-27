@@ -441,6 +441,10 @@ impl Proxy {
             Some(Auth::Oidc(login)) => {
                 guarded.extend(login.claim_headers().iter().map(|c| c.header.clone()));
             }
+            Some(Auth::Basic(basic)) => guarded.extend(basic.user_header.clone()),
+            Some(Auth::External(external)) => {
+                guarded.extend(external.response_headers.iter().cloned());
+            }
             None => {}
         }
         body.guard_trailers(guarded);
@@ -453,10 +457,16 @@ impl Proxy {
             watch.note("redirect");
             return Outcome::Reply(response);
         }
+        let affinity = rule.affinity.as_ref().filter(|_| !answered);
+        let kept = affinity.and_then(|a| a.find(&head.headers, &rule.backends));
         let target = if answered {
             None
         } else {
-            let Some(reference) = selected.pick(self.0.picker.next()) else {
+            let reference = match kept {
+                Some((reference, _)) => Some(reference),
+                None => selected.pick(self.0.picker.next()),
+            };
+            let Some(reference) = reference else {
                 return fail(watch, StatusCode::INTERNAL_SERVER_ERROR, "backend_invalid");
             };
             let backend = match &reference.target {
@@ -481,7 +491,11 @@ impl Proxy {
         let deadline = deadline.and_then(|t| started.checked_add(t));
         let mut body_mode = rule.body;
         let mut visit = None;
-        if let Some(auth) = rule.auth.as_ref().filter(|_| !answered) {
+        let claims = match &rule.auth {
+            Some(auth @ (Auth::Jwt(_) | Auth::Oidc(_))) if !answered => Some(auth),
+            _ => None,
+        };
+        if let Some(auth) = claims {
             let (found, claim_headers) = match auth {
                 Auth::Jwt(jwt) => {
                     let found = by(deadline, jwt.authenticate(&head.headers)).await;
@@ -496,6 +510,7 @@ impl Proxy {
                     visit = Some((login, next));
                     (found, login.claim_headers())
                 }
+                Auth::Basic(_) | Auth::External(_) => (Authentication::None, &[][..]),
             };
             jwt::write_claims(claim_headers, found.claims(), &mut head.headers);
             if found.claims().is_none()
@@ -544,6 +559,8 @@ impl Proxy {
         };
 
         let mut admitted = None;
+        let mut user = None;
+        let mut allowed = None;
         let refusal = match (visit, &head.authentication) {
             (Some((login, visit)), _) => match by(deadline, login.proceed(visit, &head)).await {
                 Some(Ok(a)) => {
@@ -558,7 +575,29 @@ impl Proxy {
                 }
             },
             (None, Authentication::Failed(error)) => Some(jwt::refusal(*error)),
-            (None, _) => None,
+            (None, _) => {
+                let asked = async {
+                    match rule.auth.as_ref().filter(|_| !answered) {
+                        Some(Auth::Basic(basic)) => {
+                            user = Some((basic, basic.check(&head.headers).await?));
+                        }
+                        Some(Auth::External(external)) => {
+                            let found = external.check(&self.0.upstream, &head).await?;
+                            allowed = Some((external, found));
+                        }
+                        _ => {}
+                    }
+                    Ok::<_, Box<DenyResponse>>(())
+                };
+                match by(deadline, asked).await {
+                    Some(answer) => answer.err().map(|a| *a),
+                    None => {
+                        watch.note("timeout");
+                        ending.set(RequestEnd::Timeout);
+                        return Outcome::Reply(finish(shape.timeout(), ending));
+                    }
+                }
+            }
         };
         if let Some(refusal) = refusal {
             watch.note("authentication");
@@ -602,6 +641,18 @@ impl Proxy {
             login.admit(&admitted, &mut outgoing.headers);
             cookies = admitted.cookies;
         }
+        // What only this user may see must not come from the cache for another one.
+        let personal = user.is_some() || allowed.is_some();
+        if let Some((basic, name)) = user {
+            basic.admit(&name, &mut outgoing.headers);
+        }
+        if let Some((external, allowed)) = allowed {
+            external.admit(&allowed, &mut outgoing.headers);
+            cookies = allowed.cookies;
+        }
+        if let Some(affinity) = affinity {
+            affinity.hide(&mut outgoing.headers);
+        }
         let mut messages = None;
         if head.websocket {
             let session = ending.session();
@@ -638,7 +689,7 @@ impl Proxy {
                 });
             }
         }
-        let way = Way {
+        let mut way = Way {
             options,
             selected: &selected,
             reference,
@@ -649,7 +700,7 @@ impl Proxy {
         };
         let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
         let lookup = lookup.and_then(|(cache, rule)| {
-            Lookup::new(cache, rule, &selected, &head, &outgoing.headers)
+            Lookup::new(cache, rule, &selected, &head, &outgoing.headers, personal)
         });
         if let Some(reply) = lookup.as_ref().and_then(|l| l.find(shape.head_only)) {
             watch.note("cache");
@@ -659,7 +710,13 @@ impl Proxy {
             mirror::start(&self.0, &selected, &mut outgoing);
         }
         let upstream = &self.0.upstream;
-        let sent = upstream.send(outgoing, &selected, Some(reference), backend);
+        let sent = upstream.send(
+            outgoing,
+            &selected,
+            Some(reference),
+            backend,
+            kept.map(|(_, addr)| addr),
+        );
         let sent = async {
             tokio::select! {
                 answer = sent => Some(answer),
@@ -695,7 +752,14 @@ impl Proxy {
                 ending.set(end);
                 return Outcome::Reply(finish(response, ending));
             }
-            Some(Ok(answer)) => answer,
+            Some(Ok((answer, addr))) => {
+                if let Some(affinity) = affinity
+                    && kept.is_none_or(|(_, first)| first != addr)
+                {
+                    way.cookies.extend(affinity.cookie(addr, conn.tls));
+                }
+                answer
+            }
         };
         match answer {
             Answer::Upgraded(mut response, upgraded) => {

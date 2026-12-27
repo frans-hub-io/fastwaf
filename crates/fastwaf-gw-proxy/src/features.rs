@@ -14,17 +14,18 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use fastwaf_core::Digest;
 use fastwaf_gw_model::http::{
-    AuthenticationIr, CacheRuleIr, ClaimHeaderIr, CompressionIr, ContentCodingIr, CorsIr, FetchIr,
-    HttpActionIr, HttpTargetIr, JwtAlgorithmIr, JwtIr, JwtIssuerIr, JwtKeysIr, ListenerCacheIr,
-    OidcIr, TokenSourceIr, WebSocketIr,
+    AuthenticationIr, BasicIr, CacheRuleIr, ClaimHeaderIr, CompressionIr, ContentCodingIr, CorsIr,
+    ExternalIr, FetchIr, HttpActionIr, HttpTargetIr, JwtAlgorithmIr, JwtIr, JwtIssuerIr, JwtKeysIr,
+    ListenerCacheIr, OidcIr, SameSiteIr, SessionAffinityIr, TokenSourceIr, WebSocketIr,
 };
 use fastwaf_gw_model::ir::ListenerIr;
 use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
-    CacheOptions, CacheRule, CacheStats, ClaimHeader, Compression, ConnectFuture, Connector,
-    ContentCoding, Cors, Filter, HttpsFetcher, JwtAlgorithm, JwtIssuer, JwtKeys, JwtRule,
-    JwtVerifier, ListenerCache, MemoryBudget, OidcConfig, OidcEndpoints, OidcLogin, RemoteKeys,
-    ResponseCache, TokenSource, WebSocketOptions,
+    Backend, BasicAuth, BasicUsers, CacheOptions, CacheRule, CacheStats, ClaimHeader, Compression,
+    ConnectFuture, Connector, ContentCoding, Cors, ExternalAuth, Filter, HttpsFetcher,
+    JwtAlgorithm, JwtIssuer, JwtKeys, JwtRule, JwtVerifier, ListenerCache, MemoryBudget,
+    OidcConfig, OidcEndpoints, OidcLogin, RemoteKeys, ResponseCache, SameSite, SessionAffinity,
+    TokenSource, WebSocketOptions,
 };
 use http::HeaderName;
 use rustls::RootCertStore;
@@ -79,6 +80,7 @@ pub(crate) struct CacheNews {
 pub(crate) struct Used {
     issuers: HashSet<String>,
     logins: HashSet<String>,
+    users: HashSet<Digest>,
 }
 
 /// The state of the features that outlives a snapshot.
@@ -86,6 +88,7 @@ pub(crate) struct Features {
     guard: Arc<Guarded>,
     issuers: Mutex<HashMap<String, Arc<JwtVerifier>>>,
     logins: Mutex<HashMap<String, Arc<OidcLogin>>>,
+    users: Mutex<HashMap<Digest, Arc<BasicUsers>>>,
     caches: Mutex<HashMap<ListenerId, Stored>>,
 }
 
@@ -112,6 +115,7 @@ impl Features {
             }),
             issuers: Mutex::default(),
             logins: Mutex::default(),
+            users: Mutex::default(),
             caches: Mutex::default(),
         }
     }
@@ -145,7 +149,34 @@ impl Features {
         match ir {
             AuthenticationIr::Jwt(jwt) => self.jwt(jwt, used).map(Filter::Jwt),
             AuthenticationIr::Oidc(oidc) => self.login(snapshot, oidc, used).map(Filter::Oidc),
+            AuthenticationIr::Basic(basic) => self.basic(snapshot, basic, used).map(Filter::Basic),
+            AuthenticationIr::External(_) => Err("a service without its endpoints".into()),
         }
+    }
+
+    fn basic(
+        &self,
+        snapshot: &GatewaySnapshot,
+        ir: &BasicIr,
+        used: &mut Used,
+    ) -> Result<BasicAuth, String> {
+        let mut known = lock(&self.users);
+        let users = match known.get(&ir.users) {
+            Some(users) => Arc::clone(users),
+            None => {
+                let file = snapshot.basic_users.get(&ir.users);
+                let users = BasicUsers::parse(&file.ok_or("the users are missing")?.file)?;
+                known.insert(ir.users, Arc::clone(&users));
+                users
+            }
+        };
+        used.users.insert(ir.users);
+        Ok(BasicAuth {
+            users,
+            realm: ir.realm.clone(),
+            user_header: ir.user_header.as_deref().map(header_name).transpose()?,
+            forward_credentials: ir.forward_credentials,
+        })
     }
 
     fn jwt(&self, ir: &JwtIr, used: &mut Used) -> Result<JwtRule, String> {
@@ -305,6 +336,7 @@ impl Features {
         self.guard.permitted.store(Arc::new(permitted));
         lock(&self.issuers).retain(|key, _| used.issuers.contains(key));
         lock(&self.logins).retain(|key, _| used.logins.contains(key));
+        lock(&self.users).retain(|key, _| used.users.contains(key));
         let mut current = lock(&self.caches);
         for (id, next) in &caches.0 {
             // Nothing finds the responses of an earlier generation; this frees their memory.
@@ -322,6 +354,7 @@ impl Features {
     pub(crate) fn clear(&self) {
         lock(&self.issuers).clear();
         lock(&self.logins).clear();
+        lock(&self.users).clear();
         lock(&self.caches).clear();
     }
 
@@ -391,9 +424,10 @@ fn content(snapshot: &GatewaySnapshot, l: &ListenerIr) -> Digest {
                 if let HttpActionIr::Forward { backends } = &mut rule.action {
                     backends.iter_mut().for_each(|b| service(&mut b.target));
                 }
-                for m in rule.features.iter_mut().flat_map(|f| &mut f.mirrors) {
-                    service(&mut m.target);
-                }
+                rule.features
+                    .iter_mut()
+                    .flat_map(|f| f.targets_mut())
+                    .for_each(service);
             }
             r
         })
@@ -443,6 +477,28 @@ fn algorithms(list: &[JwtAlgorithmIr]) -> Vec<JwtAlgorithm> {
             JwtAlgorithmIr::EdDSA => JwtAlgorithm::EdDSA,
         })
         .collect()
+}
+
+pub(crate) fn external(e: &ExternalIr, backend: Arc<Backend>) -> Result<Filter, String> {
+    Ok(Filter::External(ExternalAuth {
+        backend,
+        path: e.path.clone(),
+        request_headers: header_names(&e.request_headers)?,
+        response_headers: header_names(&e.response_headers)?,
+        sign_in: e.sign_in.clone(),
+        return_parameter: e.return_parameter.clone(),
+        timeout: Duration::from_millis(u64::from(e.timeout_ms)),
+    }))
+}
+
+pub(crate) fn session_affinity(a: &SessionAffinityIr) -> Result<Filter, String> {
+    let max_age = a.max_age_seconds.map(|s| Duration::from_secs(s.into()));
+    let same_site = match a.same_site {
+        SameSiteIr::Lax => SameSite::Lax,
+        SameSiteIr::Strict => SameSite::Strict,
+        SameSiteIr::None => SameSite::None,
+    };
+    SessionAffinity::new(&a.cookie_name, a.key.as_bytes(), max_age, same_site).map(Filter::Affinity)
 }
 
 pub(crate) fn cors(c: &CorsIr) -> Filter {

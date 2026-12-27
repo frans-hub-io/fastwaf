@@ -128,6 +128,14 @@ impl Backend {
         self.protocol
     }
 
+    pub(crate) fn scheme(&self) -> &'static str {
+        if self.tls.is_some() { "https" } else { "http" }
+    }
+
+    pub(crate) fn endpoints(&self) -> Arc<Vec<SocketAddr>> {
+        self.endpoints.load_full()
+    }
+
     pub(crate) fn has_endpoints(&self) -> bool {
         !self.endpoints.load().is_empty()
     }
@@ -425,6 +433,15 @@ pub(crate) struct Outgoing {
     pub(crate) state: Arc<BodyState>,
 }
 
+/// Where a request goes.
+struct Exchange<'a> {
+    backend: &'a Backend,
+    attempts: u32,
+    /// The endpoint that is tried first; the next one in turn when absent.
+    first: Option<SocketAddr>,
+    websocket: bool,
+}
+
 pub(crate) struct Upstream {
     options: UpstreamOptions,
     connector: Arc<dyn Connector>,
@@ -458,17 +475,57 @@ impl Upstream {
         selected: &Selected,
         reference: Option<&WeightedBackend>,
         backend: &Backend,
-    ) -> Result<Answer, SendError> {
+        first: Option<SocketAddr>,
+    ) -> Result<(Answer, SocketAddr), SendError> {
         let websocket = request.head.websocket;
         // A backend may answer HEAD with a body by mistake, which the next request would get.
-        let mut single = request.head.method == Method::HEAD
+        let single = request.head.method == Method::HEAD
             || has_connection_login(&request.headers, &header::AUTHORIZATION);
         let attempts = selected.rule.connect_attempts;
         let attempts = attempts.unwrap_or(self.options.connect_attempts).max(1);
         let state = Arc::clone(&request.state);
         let over = CancellationToken::new();
-        let mut request = build(request, selected, reference, backend, &over)?;
+        let request = build(request, selected, reference, backend, &over)?;
         let over = over.drop_guard();
+        let way = Exchange {
+            backend,
+            attempts,
+            first,
+            websocket,
+        };
+        self.exchange(request, way, single, &state, over).await
+    }
+
+    /// Sends a request of the proxy itself, which has no body.
+    pub(crate) async fn ask(
+        &self,
+        request: Request<ForwardBody>,
+        backend: &Backend,
+    ) -> Result<Answer, SendError> {
+        let way = Exchange {
+            backend,
+            attempts: self.options.connect_attempts.max(1),
+            first: None,
+            websocket: false,
+        };
+        let over = CancellationToken::new().drop_guard();
+        let single = has_connection_login(request.headers(), &header::AUTHORIZATION);
+        let state = BodyState::default();
+        let sent = self.exchange(request, way, single, &state, over).await?;
+        Ok(sent.0)
+    }
+
+    async fn exchange(
+        &self,
+        mut request: Request<ForwardBody>,
+        way: Exchange<'_>,
+        mut single: bool,
+        state: &BodyState,
+        over: DropGuard,
+    ) -> Result<(Answer, SocketAddr), SendError> {
+        let Exchange {
+            backend, websocket, ..
+        } = way;
         // Servers that ignore a body leave it on the connection, in front of the next request.
         // They do so for methods that rarely have one, and in answers given before the handler.
         let body = !request.body().is_end_stream();
@@ -497,7 +554,8 @@ impl Upstream {
             None => FRESH,
         });
         loop {
-            let error = match self.connection(backend, attempts, kept).await? {
+            let (lease, addr) = self.connection(&way, kept).await?;
+            let error = match lease {
                 Lease::H1 {
                     active,
                     mut conn,
@@ -513,7 +571,8 @@ impl Upstream {
                                     !single && (!body || response.status().is_success())
                                 }),
                             };
-                            return answer(response, lease, over, websocket).await;
+                            let answer = answer(response, lease, over, websocket).await?;
+                            return Ok((answer, addr));
                         }
                         Err(mut e) => {
                             let closed = |e: &hyper::Error| {
@@ -525,7 +584,7 @@ impl Upstream {
                             };
                             if let Some(unsent) = e.take_message() {
                                 if kept.take().is_none() {
-                                    return Err(failure(&state));
+                                    return Err(failure(state));
                                 }
                                 request = unsent;
                                 continue;
@@ -533,7 +592,7 @@ impl Upstream {
                             let Some((method, uri, headers)) =
                                 again.take().filter(|_| used && closed(e.error()))
                             else {
-                                return Err(failure(&state));
+                                return Err(failure(state));
                             };
                             let body = ForwardBody::new(None, Rest::End, None);
                             request = Request::new(body);
@@ -550,7 +609,8 @@ impl Upstream {
                     match send.try_send_request(request).await {
                         Ok(response) => {
                             let lease = Lease::H2(active, conn);
-                            return answer(response, lease, over, websocket).await;
+                            let answer = answer(response, lease, over, websocket).await?;
+                            return Ok((answer, addr));
                         }
                         Err(e) => e,
                     }
@@ -562,28 +622,29 @@ impl Upstream {
                     request = unsent;
                     kept = None;
                 }
-                _ => return Err(failure(&state)),
+                _ => return Err(failure(state)),
             }
         }
     }
 
     async fn connection(
         &self,
-        backend: &Backend,
-        attempts: u32,
+        way: &Exchange<'_>,
         kept: Option<Duration>,
-    ) -> Result<Lease, SendError> {
+    ) -> Result<(Lease, SocketAddr), SendError> {
+        let backend = way.backend;
         let endpoints = backend.endpoints.load_full();
         if endpoints.is_empty() {
             return Err(SendError::NoEndpoints);
         }
         let start = backend.next.fetch_add(1, Ordering::Relaxed);
-        for attempt in 0..attempts as usize {
-            let addr = endpoints[start.wrapping_add(attempt) % endpoints.len()];
+        for attempt in 0..way.attempts as usize {
+            let next = endpoints[start.wrapping_add(attempt) % endpoints.len()];
+            let addr = way.first.filter(|_| attempt == 0).unwrap_or(next);
             let opened =
                 tokio::time::timeout(self.options.connect_timeout, self.open(backend, addr, kept));
             if let Ok(Ok(lease)) = opened.await {
-                return Ok(lease);
+                return Ok((lease, addr));
             }
         }
         Err(SendError::Connect)

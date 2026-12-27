@@ -42,9 +42,10 @@ use crate::tooling::read_document_files;
 pub const ANNOTATION_PREFIX: &str = "nginx.ingress.kubernetes.io/";
 /// Default ConfigMap of the ingress-nginx controller (Helm chart release `ingress-nginx`).
 pub const DEFAULT_CONFIGMAP: &str = "ingress-nginx/ingress-nginx-controller";
-const CM_KEYS: [&str; 3] = [
+const CM_KEYS: [&str; 4] = [
     "enable-modsecurity",
     "enable-owasp-modsecurity-crs",
+    "global-auth-url",
     "modsecurity-snippet",
 ];
 
@@ -102,6 +103,10 @@ pub struct IngressNginxArgs {
     /// Write the policies here instead of stdout.
     #[arg(long)]
     pub out: Option<PathBuf>,
+    /// Also translate authentication and session affinity into FastWafRoutePolicy objects for
+    /// FastWAF's own gateway, and write them here.
+    #[arg(long)]
+    pub route_policies: Option<PathBuf>,
     /// Write the report as JSON here (the text report always goes to stderr).
     #[arg(long)]
     pub report: Option<PathBuf>,
@@ -658,19 +663,19 @@ fn other(
         }
         "secrequestbodyaccess" | "secresponsebodyaccess" | "secresponsebodymimetype"
         | "secresponsebodylimit" | "secresponsebodylimitaction" => {
-            ctx.not(line, shown, "body access is not configurable; FastWAF inspects request bodies within bodyLimits and no responses")
+            ctx.not(line, shown, "body access is not configurable; FastWAF inspects request bodies within bodyLimits, and responses with responseInspection")
         }
         _ => ctx.not(line, shown, "unsupported directive"),
     }
 }
 
-fn annotation<'a>(ing: &'a Value, key: &str) -> Option<&'a str> {
+pub(crate) fn annotation<'a>(ing: &'a Value, key: &str) -> Option<&'a str> {
     ing.pointer("/metadata/annotations")
         .and_then(|a| a.get(format!("{ANNOTATION_PREFIX}{key}")))
         .and_then(Value::as_str)
 }
 
-fn cm_value<'a>(cm: Option<&'a Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn cm_value<'a>(cm: Option<&'a Value>, key: &str) -> Option<&'a str> {
     cm?.pointer("/data")?.get(key)?.as_str()
 }
 
@@ -681,13 +686,38 @@ fn truthy(s: &str) -> bool {
     )
 }
 
-fn host_route_name(ingress: &str, host: &str) -> String {
+pub(crate) fn host_route_name(ingress: &str, host: &str) -> String {
     let h = if host.is_empty() {
         "all-hosts".to_owned()
     } else {
         host.replace('*', "wildcard").replace('.', "-")
     };
     fastwaf_glue::names::truncate_name(&format!("{ingress}-{h}"))
+}
+
+/// The hosts of an Ingress in order; one empty name when it has none.
+pub(crate) fn hosts(ing: &Value) -> Vec<String> {
+    let rules = ing.pointer("/spec/rules").and_then(Value::as_array);
+    let hosts: BTreeSet<&str> = rules
+        .into_iter()
+        .flatten()
+        .map(|r| r.get("host").and_then(Value::as_str).unwrap_or(""))
+        .collect();
+    if hosts.is_empty() {
+        return vec![String::new()];
+    }
+    hosts.into_iter().map(str::to_owned).collect()
+}
+
+/// The HTTPRoutes that stand for an Ingress.
+pub(crate) fn route_names(ing: &Value, name: &str, naming: RouteNaming) -> Vec<String> {
+    match naming {
+        RouteNaming::Ingress => vec![name.to_owned()],
+        RouteNaming::IngressHost => hosts(ing)
+            .iter()
+            .map(|h| host_route_name(name, h))
+            .collect(),
+    }
 }
 
 /// Translation options.
@@ -708,7 +738,7 @@ pub struct Translation {
     pub report: Vec<ReportItem>,
 }
 
-fn class_of(ing: &Value) -> Option<&str> {
+pub(crate) fn class_of(ing: &Value) -> Option<&str> {
     ing.pointer("/spec/ingressClassName")
         .and_then(Value::as_str)
         .or_else(|| {
@@ -827,27 +857,7 @@ pub fn translate(
                 reason: "ModSecurity runs without the CRS; the policy turns signatures off".into(),
             });
         }
-        let mut hosts: Vec<String> = ing
-            .pointer("/spec/rules")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .map(|r| {
-                r.get("host")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned()
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
-        if hosts.is_empty() {
-            hosts.push(String::new());
-        }
-        let routes: Vec<String> = match opts.route_naming {
-            RouteNaming::Ingress => vec![name.to_owned()],
-            RouteNaming::IngressHost => hosts.iter().map(|h| host_route_name(name, h)).collect(),
-        };
+        let routes = route_names(ing, name, opts.route_naming);
         let signatures = SignaturesSpec {
             enabled: (!crs).then_some(false),
             detection_paranoia: c.detection_paranoia.max(c.blocking_paranoia),
@@ -943,7 +953,7 @@ fn pick_config_map<'a>(
         [] => Ok(None),
         [one] => Ok(Some(one)),
         many => Err(format!(
-            "several ConfigMaps carry ModSecurity keys ({}); name the controller's with --configmap",
+            "several ConfigMaps carry controller keys ({}); name the controller's with --configmap",
             many.iter().map(|d| key(d)).collect::<Vec<_>>().join(", ")
         )),
     }
@@ -1060,6 +1070,15 @@ pub(crate) fn report_text(items: &[ReportItem]) -> String {
     out
 }
 
+fn yaml(documents: &[Value]) -> Result<String, String> {
+    let mut text = String::new();
+    for d in documents {
+        text.push_str("---\n");
+        text.push_str(&serde_saphyr::to_string(d).map_err(|e| e.to_string())?);
+    }
+    Ok(text)
+}
+
 /// Runs `fastwaf migrate ingress-nginx`: 0 when policies were written (or nothing had
 /// ModSecurity on), 1 when a generated policy fails the controller's checks, 2 for an input
 /// error.
@@ -1108,24 +1127,21 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
         route_naming: args.route_name,
         ingress_class: args.ingress_class.clone(),
     };
-    let t = translate(&ingresses, cm, &opts, &CrsIds::default());
-    let mut text = String::new();
-    for p in &t.policies {
-        match serde_saphyr::to_string(&policy_document(p)) {
-            Ok(y) => {
-                text.push_str("---\n");
-                text.push_str(&y);
-            }
-            Err(e) => {
-                eprintln!("migrate: {e}");
-                return ExitCode::FAILURE;
-            }
+    let mut t = translate(&ingresses, cm, &opts, &CrsIds::default());
+    let write = args.route_policies.is_some();
+    let routes =
+        crate::migrate_routes::translate_routes(&ingresses, cm, &opts, write, &mut t.report);
+    let documents: Vec<Value> = t.policies.iter().map(policy_document).collect();
+    let (text, route_text) = match (yaml(&documents), yaml(&routes)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("migrate: {e}");
+            return ExitCode::FAILURE;
         }
-    }
+    };
     let mut code = ExitCode::SUCCESS;
     if !args.no_check && !t.policies.is_empty() {
-        let docs: Vec<Value> = t.policies.iter().map(policy_document).collect();
-        let input = crate::tooling::new_input(docs);
+        let input = crate::tooling::new_input(documents);
         match crate::tooling::run_offline(input) {
             Ok(r) => {
                 for (k, list) in r.failures() {
@@ -1155,6 +1171,13 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
         }
         None => print!("{text}"),
     }
+    if let Some(p) = &args.route_policies {
+        if let Err(e) = std::fs::write(p, &route_text) {
+            eprintln!("migrate: {}: {e}", p.display());
+            return ExitCode::from(2);
+        }
+        eprintln!("{} route policy(ies) generated", routes.len());
+    }
     eprint!("{}", report_text(&t.report));
     eprintln!(
         "{} Ingress(es) read, {} policy(ies) generated targeting HTTPRoutes named {}; {} item(s) not translated",
@@ -1170,7 +1193,7 @@ pub fn run_ingress_nginx(args: &IngressNginxArgs) -> ExitCode {
             .count()
     );
     if let Some(p) = &args.report {
-        let body = serde_json::json!({"policies": t.policies.len(), "items": t.report});
+        let body = serde_json::json!({"policies": t.policies.len(), "routePolicies": routes.len(), "items": t.report});
         if let Err(e) = std::fs::write(p, body.to_string()) {
             eprintln!("migrate: {}: {e}", p.display());
             return ExitCode::from(2);

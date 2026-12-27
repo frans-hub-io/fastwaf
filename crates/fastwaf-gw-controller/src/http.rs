@@ -12,25 +12,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 
+use fastwaf_core::Digest;
 use fastwaf_gw_model::http::{
     AppProtocolIr, AuthenticationIr, BackendTlsIr, CorsIr, HeaderChangesIr, HeaderIr, HttpActionIr,
     HttpBackendIr, HttpMatchIr, HttpPathIr, HttpRuleIr, HttpTargetIr, MAX_CONNECT_RETRIES,
     MAX_HTTP_TIMEOUT_MS, MirrorIr, PathChangeIr, RedirectIr, RefuseReason, RuleFeaturesIr,
-    RuleTimeoutsIr, SanIr, SchemeIr, UrlRewriteIr, ValueMatchIr, is_header_value,
-    is_reserved_header, is_route_path, is_token, uncovered_login_path,
+    RuleTimeoutsIr, SanIr, SchemeIr, SessionAffinityIr, UrlRewriteIr, ValueMatchIr,
+    is_header_value, is_reserved_header, is_route_path, is_token, uncovered_login_path,
 };
 use fastwaf_gw_model::ir::{ClientCaIr, EndpointsIr, MAX_WEIGHT, NsNameIr, RouteKindIr};
 use fastwaf_snapshot::ObjectKind;
 use rustls::pki_types::CertificateDer;
 use serde_json::Value;
 
+use crate::certs::LoginSecret;
 use crate::model::{BackendRef, BackendTlsPolicyView, GatewayView, RouteView, ServiceView};
 use crate::plan::{
     GwWorld, MAX_GATEWAY_CA_BYTES, NsName, Objects, Problem, namespace_allowed, resolve_backend,
 };
 use crate::provision::EgressTarget;
 use crate::refs::{MAX_GATEWAY_REFS, SharedDigests, is_object_name};
-use crate::route_policy::{RoutePolicies, Settings};
+use crate::route_policy::{AFFINITY_COOKIE, RoutePolicies, Settings};
 use crate::status::{Condition, reasons, types};
 
 fn text<'a>(v: &'a Value, field: &str) -> Option<&'a str> {
@@ -611,6 +613,8 @@ pub(crate) struct Target<'a> {
     addresses: Vec<SocketAddr>,
     protocol: AppProtocolIr,
     tls: Option<Arc<BackendTls>>,
+    /// `addresses` are the endpoints also when the Service has its own address.
+    direct: bool,
 }
 
 /// One rule before its objects are added to a snapshot.
@@ -621,6 +625,8 @@ struct RulePlan<'a> {
     backends: Vec<(u32, Option<Target<'a>>)>,
     /// Target, numerator and denominator of each mirror that can be used.
     mirrors: Vec<(Target<'a>, u32, u32)>,
+    /// The service that authenticates the requests.
+    external: Option<Target<'a>>,
     /// What the policies of the rule need besides what `ir` has.
     policy: Settings,
 }
@@ -638,6 +644,7 @@ impl RulePlan<'_> {
         ir.features = None;
         self.backends.clear();
         self.mirrors.clear();
+        self.external = None;
         self.policy = Settings::default();
     }
 }
@@ -771,6 +778,7 @@ pub(crate) fn plan_route<'a>(
             ir,
             backends,
             mirrors,
+            external: None,
             policy: Settings::default(),
         };
         if !faults.messages.is_empty() {
@@ -780,7 +788,7 @@ pub(crate) fn plan_route<'a>(
         }
         out.rules.push(rule);
     }
-    out.policy = apply_policies(world, route, &mut out.rules, policies);
+    out.policy = apply_policies(world, route, &mut out.rules, policies, tls);
     if let Some((reason, _)) = problems.first() {
         let mut messages: Vec<&str> = Vec::new();
         for (_, m) in &problems {
@@ -801,11 +809,12 @@ pub(crate) fn plan_route<'a>(
 
 /// Adds what the `FastWafRoutePolicy` objects of the route say to its rules. A rule whose
 /// policies cannot be applied answers 500.
-fn apply_policies(
-    world: &GwWorld,
+fn apply_policies<'a>(
+    world: &'a GwWorld,
     route: &RouteView,
-    rules: &mut [RulePlan<'_>],
+    rules: &mut [RulePlan<'a>],
     policies: &mut RoutePolicies<'_>,
+    tls: &mut BackendTlsPlans<'a>,
 ) -> Option<Condition> {
     let mut refused: Vec<(u32, String)> = Vec::new();
     let mut attached = false;
@@ -824,7 +833,23 @@ fn apply_policies(
         );
         match settings {
             _ if unsupported => {}
-            Ok(settings) => {
+            Ok(mut settings) => {
+                if let Some(service) = &settings.external {
+                    let ns = &route.meta.key.namespace;
+                    match target(world, route.kind, ns, service, tls) {
+                        Ok(t) => rule.external = Some(t),
+                        Err((_, why)) => {
+                            let why = format!("authentication.external.backendRef {why}");
+                            policies.withdraw(route, i, name.as_deref(), &why);
+                            rule.refuse(RefuseReason::Policy);
+                            refused.push((rule.ir.index, why));
+                            continue;
+                        }
+                    }
+                }
+                if let Some(affinity) = &mut settings.features.session_affinity {
+                    stay(world, route, rule, affinity, settings.unnamed_cookie);
+                }
                 let own = rule.ir.features.take().map(|f| *f).unwrap_or_default();
                 let features = RuleFeaturesIr {
                     cors: own.cors,
@@ -887,6 +912,31 @@ fn apply_policies(
     })
 }
 
+/// Prepares a rule for session affinity: its backends are reached at their endpoints, and the
+/// key comes from the uid of the route, which only the cluster knows.
+fn stay(
+    world: &GwWorld,
+    route: &RouteView,
+    rule: &mut RulePlan<'_>,
+    affinity: &mut SessionAffinityIr,
+    unnamed: bool,
+) {
+    affinity.key = Digest::sha256(format!("affinity\0{}", route.meta.uid).as_bytes());
+    let mut services = Vec::new();
+    for t in rule.backends.iter_mut().filter_map(|(_, t)| t.as_mut()) {
+        t.addresses = world.endpoint_addresses(t.service, t.port);
+        t.direct = true;
+        services.push(format!("{}:{}", t.service.key, t.port));
+    }
+    if unnamed {
+        // Rules that share their backends share the cookie; others do not disturb each other.
+        services.sort();
+        let of = format!("cookie\0{}\0{}", route.meta.uid, services.join("\0"));
+        let of = &Digest::sha256(of.as_bytes()).to_hex()[..8];
+        affinity.cookie_name = format!("{AFFINITY_COOKIE}-{of}");
+    }
+}
+
 fn target<'a>(
     world: &'a GwWorld,
     kind: RouteKindIr,
@@ -924,6 +974,7 @@ fn target<'a>(
         addresses: world.addresses(service, port),
         protocol,
         tls: policy,
+        direct: false,
     })
 }
 
@@ -965,8 +1016,10 @@ impl<'a> HttpRoutePlan<'a> {
     }
 
     pub(crate) fn objects(&self) -> usize {
-        let targets: BTreeSet<(&NsName, i64)> =
-            self.targets().map(|t| (&t.service.key, t.port)).collect();
+        let targets: BTreeSet<(&NsName, i64, bool)> = self
+            .targets()
+            .map(|t| (&t.service.key, t.port, t.direct))
+            .collect();
         let cas: BTreeSet<&NsName> = self
             .targets()
             .filter_map(|t| t.tls.as_ref().map(|t| &t.policy))
@@ -990,7 +1043,8 @@ impl<'a> HttpRoutePlan<'a> {
     fn targets(&self) -> impl Iterator<Item = &Target<'a>> {
         self.rules.iter().flat_map(|r| {
             let backends = r.backends.iter().filter_map(|(_, t)| t.as_ref());
-            backends.chain(r.mirrors.iter().map(|(t, _, _)| t))
+            let mirrors = r.mirrors.iter().map(|(t, _, _)| t);
+            backends.chain(mirrors).chain(&r.external)
         })
     }
 
@@ -1059,13 +1113,28 @@ impl<'a> HttpRoutePlan<'a> {
             }
             fetch_ports.extend(&r.policy.fetch_ports);
             if let Some(login) = &r.policy.login {
-                let added = shared.get(login, |l| objects.add(ObjectKind::GwOidcCredentials, &**l));
+                let added = shared.get(login, |l| match l {
+                    LoginSecret::Oidc(o) => objects.add(ObjectKind::GwOidcCredentials, o),
+                    LoginSecret::Basic(b) => objects.add(ObjectKind::GwBasicUsers, b),
+                });
                 match (added, ir.features.as_mut().map(|f| &mut f.authentication)) {
                     (Ok(digest), Some(Some(AuthenticationIr::Oidc(oidc)))) => {
                         oidc.credentials = digest;
                     }
+                    (Ok(digest), Some(Some(AuthenticationIr::Basic(basic)))) => {
+                        basic.users = digest;
+                    }
                     (Err(e), _) => problems.push(e.to_string()),
                     _ => problems.push("a login without its settings".into()),
+                }
+            }
+            if let Some(service) = &r.external
+                && let Some(AuthenticationIr::External(e)) =
+                    ir.features.as_mut().and_then(|f| f.authentication.as_mut())
+            {
+                match service.build(objects, shared, egress) {
+                    Ok(target) => e.target = target,
+                    Err(e) => problems.push(e),
                 }
             }
             for (target, numerator, denominator) in &r.mirrors {

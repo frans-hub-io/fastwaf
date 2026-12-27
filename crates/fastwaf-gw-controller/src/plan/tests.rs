@@ -862,10 +862,10 @@ fn headless_services_are_reached_at_their_endpoints() {
         "2026-01-01T00:00:00Z",
         json!({"parentRefs": [{"name": "gw"}], "rules": [{"backendRefs": [{"name": "headless", "port": 1883}]}]}),
     )];
-    assert_eq!(w.headless_backends(), BTreeSet::from([key.clone()]));
+    assert_eq!(w.direct_backends(), BTreeSet::from([key.clone()]));
     let none = plan_gateway(&w, &k, now());
     let to: SocketAddr = "203.0.113.7:11883".parse().unwrap();
-    w.headless = BTreeMap::from([(key, BTreeMap::from([(port, BTreeSet::from([to]))]))]);
+    w.endpoints = BTreeMap::from([(key, BTreeMap::from([(port, BTreeSet::from([to]))]))]);
     let p = plan_gateway(&w, &k, now());
     assert!(cond(&parents(&p, "r")[0].conditions, types::RESOLVED_REFS).status);
     let addresses = |p: &GatewayPlan| {

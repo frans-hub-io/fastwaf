@@ -18,6 +18,8 @@
 //! public API, and no other crate of the workspace may use that library directly
 //! (`scripts/ci/check-http-imports.py`).
 
+mod affinity;
+mod basic;
 mod body;
 mod cache;
 mod cache_control;
@@ -25,6 +27,7 @@ mod canonical;
 mod client_addr;
 mod compress;
 mod cors;
+mod external;
 mod fetch;
 pub mod framing;
 mod h1;
@@ -46,6 +49,8 @@ mod tunnel;
 mod upstream;
 mod websocket;
 
+pub use affinity::{SameSite, SessionAffinity};
+pub use basic::{BasicAuth, BasicUsers, MAX_BASIC_USERS};
 pub use cache::{CacheOptions, CacheRule, CacheStats, ListenerCache, ResponseCache};
 pub use canonical::{
     ConnectionInfo, MatchedRoute, RequestHead, RouteContext, SourceFilter, TlsScope,
@@ -55,6 +60,7 @@ pub use client_addr::{
 };
 pub use compress::{Compression, ContentCoding};
 pub use cors::Cors;
+pub use external::ExternalAuth;
 pub use fetch::{Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse, HttpsFetcher};
 pub use framing::{FramingOptions, HeadLimits, Reject};
 pub use h2::Http2Options;

@@ -175,6 +175,19 @@ impl World {
             .unwrap()
     }
 
+    /// The users of basic authentication, as `htpasswd` writes them.
+    pub fn basic_users(&mut self, file: &str) -> Digest {
+        self.builder
+            .add(
+                ObjectKind::GwBasicUsers,
+                &fastwaf_gw_model::http::BasicUsersIr {
+                    salt: "0".repeat(32),
+                    file: file.into(),
+                },
+            )
+            .unwrap()
+    }
+
     pub fn client_ca(&mut self, name: &str) -> Digest {
         self.builder
             .add(

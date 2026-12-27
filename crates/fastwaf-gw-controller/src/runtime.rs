@@ -72,7 +72,7 @@ const TICK: Duration = Duration::from_secs(2);
 const REAPPLY: Duration = Duration::from_secs(300);
 /// A data-plane name held by another Gateway's object is checked again after this long.
 const CONFLICT_RECHECK: Duration = Duration::from_secs(30);
-/// EndpointSlices listed at once; each is reduced to a verdict before the next page is read.
+/// EndpointSlices listed at once; each is reduced to what is needed before the next page is read.
 const SLICE_PAGE: u32 = 20;
 /// The issuing CA files are read again after this long.
 const ISSUER_RELOAD: Duration = Duration::from_secs(60);
@@ -624,10 +624,10 @@ impl Ctl {
                 .endpoints
                 .check(slices.iter().map(Arc::as_ref), Instant::now());
         }
-        let headless = world.headless_backends();
-        if !headless.is_empty() {
+        let direct = world.direct_backends();
+        if !direct.is_empty() {
             let slices = self.watches.endpoint_slices.state();
-            world.headless = endpoints::headless(slices.iter().map(Arc::as_ref), &headless);
+            world.endpoints = endpoints::ready(slices.iter().map(Arc::as_ref), &direct);
         }
         let refs::Wanted {
             certificates,

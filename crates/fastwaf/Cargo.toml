@@ -28,6 +28,7 @@ fastwaf-glue.workspace = true
 fastwaf-crs.workspace = true
 fastwaf-observe.workspace = true
 fastwaf-gw-controller.workspace = true
+fastwaf-gw-model.workspace = true
 fastwaf-gw-proxy.workspace = true
 fastwaf-inspect.workspace = true
 fastwaf-heapstats = { workspace = true, optional = true }

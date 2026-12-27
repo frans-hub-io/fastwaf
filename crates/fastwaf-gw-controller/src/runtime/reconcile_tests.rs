@@ -995,7 +995,7 @@ async fn no_namespace_influences_the_backends_of_another() {
 }
 
 #[test]
-fn a_cached_slice_does_not_grow_with_its_endpoints_and_ports() {
+fn what_is_cached_of_a_slice_is_bounded() {
     let slice = |endpoints: usize, addresses: usize, ports: i32| -> EndpointSlice {
         let target = json!({"kind": "Pod", "namespace": "app", "name": "p", "uid": "u"});
         let endpoints: Vec<Value> = (0..endpoints)
@@ -1022,12 +1022,14 @@ fn a_cached_slice_does_not_grow_with_its_endpoints_and_ports() {
     };
     let size = |mut s: EndpointSlice| {
         endpoints::judge(&mut s);
-        assert!(s.endpoints.capacity() == 0 && s.ports.is_none());
+        assert!(s.endpoints.len() == 1);
         serde_json::to_vec(&s).unwrap().len()
     };
     let small = size(slice(1, 1, 1));
-    assert_eq!(size(slice(1000, 100, 20_000)), small);
-    assert!(small < 500, "{small}");
+    assert!(small < 600, "{small}");
+    let full = size(slice(1000, 1, 100));
+    assert_eq!(size(slice(3000, 100, 20_000)), full);
+    assert!(full < 40_000, "{full}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

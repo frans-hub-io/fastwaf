@@ -9,7 +9,7 @@ platform team configures. For the HTTP WAF see [Gateway hardening](../operations
 |---|---|---|
 | Platform team | installs the chart, owns the release namespace | the GatewayClass, `gateway.*` chart values, the gateway CA, who may hold the override role |
 | Gateway owner | `Gateway` and `FastWafListenerPolicy` in an admitted namespace | listeners, certificates, `allowedRoutes`, limits and HTTP settings up to the platform maxima; with `FastWafProxyConfig`, replicas, resources and Service type of the proxies up to theirs |
-| Route owner | routes, Services, `FastWafBrokerPolicy` and `FastWafRoutePolicy` in their namespace | backends of their routes, the MQTT rules for them, and the authentication, caching and compression of their HTTP routes |
+| Route owner | routes, Services, `FastWafBrokerPolicy` and `FastWafRoutePolicy` in their namespace | backends of their routes, the MQTT rules for them, and the authentication, session affinity, caching and compression of their HTTP routes |
 | Override holder | the unbound ClusterRole `fastwaf-gateway-override-editor`, bound by the platform team | temporary `Observe` or `Passthrough` modes, at most 7 days |
 
 ## A Gateway is the trust boundary
@@ -121,8 +121,9 @@ only while a route needs them. The DNS peer is `networkPolicy.dnsSelector`.
   and only in `gateway.namespaces`. It reads the ConfigMaps that `spec.tls.frontend` names as client CAs the same way.
   It has `get` on Secrets and ConfigMaps there, not `list` or `watch`, and reads a referenced object again every 30
   seconds.
-- It reads the Secret of a login the same way, in the namespace of the `FastWafRoutePolicy`, which must be in
-  `gateway.namespaces`, and only when its type is `fastwaf.franshub.io/oidc`.
+- It reads the Secret of a login or of basic authentication the same way, in the namespace of the `FastWafRoutePolicy`, which must be in
+  `gateway.namespaces`, and uses it only when its type is `fastwaf.franshub.io/oidc` or
+  `fastwaf.franshub.io/basic-auth`.
 - References are read only for Gateways that are accepted, at most 128 distinct objects per Gateway, and in turn from
   every namespace that has reads due.
 - A Secret larger than 64 KiB is refused. Each namespace has its own budget for the certificate data the controller
