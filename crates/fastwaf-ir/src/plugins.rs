@@ -53,6 +53,8 @@ pub mod ids {
     pub const SECURITY_HEADERS: &str = "security-headers";
     /// [`super::FileScanIr`].
     pub const FILE_SCAN: &str = "file-scan";
+    /// [`super::WebhooksIr`].
+    pub const WEBHOOKS: &str = "webhooks";
     /// [`super::BotProtectionIr`].
     pub const BOT_PROTECTION: &str = "bot-protection";
     /// [`super::AdaptiveIr`].
@@ -655,6 +657,81 @@ pub struct SecurityHeadersIr {
 pub struct FileScanIr {
     /// Refuse the request when something is found; otherwise only record it.
     pub block: bool,
+}
+
+/// `webhooks`: endpoints that take only signed requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebhooksIr {
+    /// Endpoints; a request must satisfy each one that has its path.
+    pub endpoints: Vec<WebhookIr>,
+}
+
+/// One endpoint of a sender.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct WebhookIr {
+    /// Name.
+    pub name: String,
+    /// Normalized paths; one that ends with `*` is a prefix.
+    pub paths: Vec<String>,
+    /// How the sender signs.
+    pub signature: WebhookSignatureIr,
+    /// Secret with the shared secrets, mounted in the data plane.
+    pub secret: String,
+    /// Its keys; each may have signed.
+    pub keys: Vec<String>,
+    /// How far the signed time may be off, and how long a delivery is remembered.
+    pub tolerance_ms: u64,
+    /// Refuse the request; otherwise only record it.
+    pub block: bool,
+}
+
+/// How a sender signs.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum WebhookSignatureIr {
+    /// `Stripe-Signature`.
+    Stripe,
+    /// Standard Webhooks, also with the header names of Svix.
+    Standard,
+    /// One signature in a header of its own.
+    #[serde(rename_all = "camelCase")]
+    Header {
+        /// The header.
+        header: String,
+        /// Text before the signature.
+        prefix: String,
+        /// How the signature is written.
+        encoding: SignatureEncodingIr,
+        /// Hash function of the HMAC.
+        hash: SignatureHashIr,
+        /// Header with the time in seconds since 1970.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timestamp_header: Option<String>,
+        /// What is signed before the body; `{timestamp}` stands for the time.
+        before: String,
+    },
+}
+
+/// How a signature is written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignatureEncodingIr {
+    /// Hexadecimal.
+    Hex,
+    /// Base64.
+    Base64,
+}
+
+/// Hash function of a signature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignatureHashIr {
+    /// SHA-256.
+    Sha256,
+    /// SHA-512.
+    Sha512,
 }
 
 /// `api-discovery`: records the endpoints of an API.

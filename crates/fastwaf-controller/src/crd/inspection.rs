@@ -920,6 +920,151 @@ pub struct LoginLimitSpec {
     pub score: Option<i64>,
 }
 
+/// `webhooks`: endpoints that take only requests signed by their sender, in time and once.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhooksSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Endpoints. A request must satisfy each one that has its path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "webhook endpoints must be unique by name"}]))]
+    pub endpoints: Option<Vec<WebhookSpec>>,
+}
+
+/// `webhooks.endpoints[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.sender == 'custom') == has(self.custom)", "message": "sender custom requires custom, and custom requires sender custom"}
+]))]
+pub struct WebhookSpec {
+    /// Name, unique in the policy.
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
+    pub name: String,
+    /// Paths; one that ends with `*` is a prefix. Requests of every method need a signature.
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*\*?$")))]
+    pub paths: Vec<String>,
+    /// Who sends, which tells how the signature looks.
+    pub sender: WebhookSenderSpec,
+    /// `custom`: how the signature looks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<WebhookSignatureSpec>,
+    /// The shared secret.
+    pub secret: WebhookSecretSpec,
+    /// How far the signed time may be off, and how long a delivery is remembered so that it
+    /// passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "tolerance must be between 1s and 24h"}]))]
+    pub tolerance: Option<String>,
+    /// What happens to other requests: `block` (default) or `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<BlockOrLog>,
+}
+
+/// `webhooks.endpoints[].sender`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum WebhookSenderSpec {
+    /// GitHub (`X-Hub-Signature-256`).
+    Github,
+    /// Shopify (`X-Shopify-Hmac-Sha256`).
+    Shopify,
+    /// Slack (`X-Slack-Signature`).
+    Slack,
+    /// Standard Webhooks, as many services and Svix send them (`webhook-signature`).
+    #[default]
+    Standard,
+    /// Stripe (`Stripe-Signature`).
+    Stripe,
+    /// Another sender that signs with HMAC.
+    Custom,
+}
+
+/// `webhooks.endpoints[].secret`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct WebhookSecretSpec {
+    /// A Secret that the chart value `webhooks.secrets` mounts.
+    #[schemars(
+        length(min = 1, max = 253),
+        regex(pattern = r"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$")
+    )]
+    pub name: String,
+    /// Keys of the Secret; each may have signed. Name the new and the old one to change a
+    /// secret.
+    #[schemars(length(min = 1, max = 4))]
+    #[schemars(inner(
+        length(min = 1, max = 253),
+        regex(pattern = r"^[A-Za-z0-9_-][A-Za-z0-9._-]*$")
+    ))]
+    pub keys: Vec<String>,
+}
+
+/// `webhooks.endpoints[].custom`: an HMAC of the body, or of a text and the body, in a header.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.timestampHeader) == (has(self.signed) && self.signed.contains('{timestamp}'))", "message": "timestampHeader and {timestamp} in signed need each other"}
+]))]
+pub struct WebhookSignatureSpec {
+    /// Header with the signature.
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub header: String,
+    /// Text before the signature in the header, such as `sha256=`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    pub prefix: Option<String>,
+    /// How the signature is written (default `hex`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<SignatureEncodingSpec>,
+    /// Hash function (default `SHA256`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hash: Option<SignatureHashSpec>,
+    /// Header with the time in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub timestamp_header: Option<String>,
+    /// What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 6, max = 256))]
+    #[schemars(regex(pattern = r"^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$"))]
+    pub signed: Option<String>,
+}
+
+/// `webhooks.endpoints[].custom.encoding`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum SignatureEncodingSpec {
+    /// Hexadecimal.
+    #[default]
+    Hex,
+    /// Base64.
+    Base64,
+}
+
+/// `webhooks.endpoints[].custom.hash`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(inline)]
+pub enum SignatureHashSpec {
+    /// SHA-256.
+    #[default]
+    SHA256,
+    /// SHA-512.
+    SHA512,
+}
+
 /// `apiDiscovery`: every pod keeps the endpoints it sees in memory, with the names and types of
 /// parameters and body members but without values; `fastwaf apis` reads them.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

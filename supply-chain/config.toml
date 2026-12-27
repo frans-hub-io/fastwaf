@@ -138,6 +138,10 @@ criteria = "safe-to-deploy"
 version = "1.6.0"
 criteria = "safe-to-deploy"
 
+[[exemptions.bcrypt]]
+version = "0.19.3"
+criteria = "safe-to-deploy"
+
 [[exemptions.bit-vec]]
 version = "0.9.1"
 criteria = "safe-to-deploy"
@@ -152,6 +156,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.block-buffer]]
 version = "0.12.1"
+criteria = "safe-to-deploy"
+
+[[exemptions.blowfish]]
+version = "0.10.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.borrow-or-share]]
@@ -178,6 +186,10 @@ criteria = "safe-to-deploy"
 version = "0.6.9"
 criteria = "safe-to-run"
 
+[[exemptions.byteorder]]
+version = "1.5.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.bytes]]
 version = "1.12.2"
 criteria = "safe-to-deploy"
@@ -192,6 +204,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.chrono]]
 version = "0.4.45"
+criteria = "safe-to-deploy"
+
+[[exemptions.cipher]]
+version = "0.5.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.clap]]
@@ -498,6 +514,10 @@ criteria = "safe-to-deploy"
 version = "2.14.2"
 criteria = "safe-to-deploy"
 
+[[exemptions.inout]]
+version = "0.2.6"
+criteria = "safe-to-deploy"
+
 [[exemptions.ipnet]]
 version = "2.12.2"
 criteria = "safe-to-deploy"
@@ -644,6 +664,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.maxminddb]]
 version = "0.33.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.md-5]]
+version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.memchr]]

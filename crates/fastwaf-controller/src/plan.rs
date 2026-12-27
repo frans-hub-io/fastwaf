@@ -707,12 +707,17 @@ impl Planner<'_, '_> {
                 inspection_fields(s).contains(&field)
             });
             if own {
+                let effect = if field == "webhooks" {
+                    "works only in part"
+                } else {
+                    "has no effect"
+                };
                 self.issue(
                     p,
                     anc.clone(),
                     "FieldUnsupported",
                     format!(
-                        "{field} has no effect on Gateways of {}: {why}; the other settings apply",
+                        "{field} {effect} on Gateways of {}: {why}; the other settings apply",
                         kind.as_str()
                     ),
                 );

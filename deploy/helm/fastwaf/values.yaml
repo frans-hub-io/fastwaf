@@ -282,6 +282,9 @@ geo:
   reloadSeconds: 60
   volume: {}
 
+webhooks:
+  secrets: []
+
 crds:
   install: true
   keep: true

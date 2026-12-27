@@ -675,6 +675,7 @@ fn compile_extensions(
             objects: &present,
             scope: &scope,
             usage: registry.usage.as_ref(),
+            secrets: registry.secrets.as_ref(),
         };
         if let Some(d) = registry.detector(id) {
             keep(d.compile(object.config), id, &mut out.detectors, diags);

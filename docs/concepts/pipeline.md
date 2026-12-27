@@ -155,8 +155,8 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `rate_limited` | hard | 429 with `Retry-After` |
 | `ip_reputation`, `geo`, `tls_fingerprint`, `bot_protection`, `file_scan`, `csrf` | hard | 403 |
 | `login_protection`, `adaptive_protection` | hard | 429 with `Retry-After` |
-| `unauthenticated` | hard, a rule of `accessControl` without a valid token | 401 |
-| `access_denied` | hard | 403; 429 with `Retry-After` for `accessControl.enumeration` |
+| `unauthenticated` | hard, a rule of `accessControl` without a valid token, or a request to an endpoint of `webhooks` without a valid signature | 401 |
+| `access_denied` | hard | 403, also for a webhook delivered twice; 429 with `Retry-After` for `accessControl.enumeration` |
 | `content_policy`, `response_violation` | hard | 403 |
 | `unmapped` | baseline policy decides; set only for the `failClosed` unmapped action | 503 |
 | `budget_exceeded`, `overloaded`, `internal_error` | failure mode | 503 (closed) or allow (open) |

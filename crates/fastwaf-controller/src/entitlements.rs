@@ -374,6 +374,9 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     if s.login_protection.is_some() {
         out.push("loginProtection");
     }
+    if s.webhooks.is_some() {
+        out.push("webhooks");
+    }
     if s.api_discovery.is_some() {
         out.push("apiDiscovery");
     }

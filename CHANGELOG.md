@@ -20,6 +20,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - FastWAF's own gateway: `FastWafRoutePolicy` has authentication by your own service (`external`), by user name and
   password (`basic`), and `sessionAffinity` with a cookie. `fastwaf migrate ingress-nginx --route-policies` writes them
   from the annotations of ingress-nginx. See [FastWafRoutePolicy](docs/gateway/reference/routepolicy.md).
+- `webhooks` in a policy: endpoints that take only requests signed by their sender (GitHub, Shopify, Slack, Stripe, Standard
+  Webhooks or any HMAC), in time and once. See [Signed webhooks](docs/guides/webhooks.md).
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27

@@ -404,7 +404,7 @@ impl EmbeddedWaf {
 
     /// [`Self::with_services`] that offers its decisions to the watchers of `live`.
     pub fn with_live(
-        registry: PluginRegistry,
+        mut registry: PluginRegistry,
         services: Vec<Arc<dyn PeerService>>,
         cfg: DataPlaneConfig,
         live: crate::live::LiveTap,
@@ -425,6 +425,10 @@ impl EmbeddedWaf {
             .worker_threads(limiter.slots() + EXTRA_WORKERS)
             .enable_all()
             .build()?;
+        registry.secrets = Some({
+            let _in_runtime = runtime.enter();
+            crate::webhooks::WebhookSecrets::start(&cfg.webhooks)
+        });
         let audit = {
             let _in_runtime = runtime.enter();
             AuditSink::new(

@@ -146,6 +146,7 @@ impl Transaction {
             .then(fastwaf_core::shape::ShapeBuilder::default);
         self.keep_files = visits.iter().any(|v| v.wants_files());
         self.keep_field = visits.iter().any(|v| !v.wants_fields().is_empty());
+        self.feed_raw = visits.iter().any(|v| v.wants_raw());
         self.visits = visits;
         self.take_guard_decisions(policy, decisions)
     }
@@ -202,8 +203,18 @@ impl Transaction {
         self.take_guard_decisions(policy, decisions);
     }
 
-    /// Passes the wanted field of the request to the visits, once.
+    /// Tells the visits that no more of the body comes, once, and passes the wanted fields of
+    /// the request to them.
     pub(super) fn guard_field(&mut self, policy: &CompiledPolicy) {
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
+        if std::mem::take(&mut self.feed_raw) {
+            let whole = self.whole_body();
+            let raw = self.visits.iter_mut().filter(|v| v.wants_raw());
+            let decisions = raw.map(|v| v.on_raw_end(whole)).collect();
+            self.take_guard_decisions(policy, decisions);
+        }
         if !std::mem::take(&mut self.keep_field) || self.hard.is_some() || self.failure.is_some() {
             return;
         }
@@ -218,6 +229,11 @@ impl Transaction {
         }
         self.visits = visits;
         self.take_guard_decisions(policy, decisions);
+    }
+
+    /// All of the body came through here.
+    fn whole_body(&self) -> bool {
+        !self.uninspected_body && !self.oversize_allowed && !self.message_stream
     }
 
     /// The values of one field of the request, as any backend could read them, and whether all
@@ -240,9 +256,8 @@ impl Transaction {
             Some(raw) if !raw.is_empty() => names.values(raw, &mut out),
             _ => true,
         };
-        let whole = !self.uninspected_body && !self.oversize_allowed && !self.message_stream;
         FieldValues {
-            complete: read && whole && !out.more,
+            complete: read && self.whole_body() && !out.more,
             values: out.all,
         }
     }

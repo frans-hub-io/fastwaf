@@ -72,6 +72,12 @@ grep -q '"networkDatabase": "/etc/fastwaf/geo/networks/asn.mmdb"' "$out/enterpri
 grep -q 'claimName: address-databases' "$out/enterprise.yaml" || fail "geo.volume is not mounted"
 if "$helm" "${render[@]}" --set geo.countryDatabase=country.mmdb >/dev/null 2>&1; then fail "accepted: a geo database without a volume"; fi
 
+echo "== webhook secrets"
+"$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --set 'webhooks.secrets={shop-webhooks}' > "$out/webhooks.yaml"
+[ "$(grep -c 'mountPath: /etc/fastwaf/webhooks/shop-webhooks' "$out/webhooks.yaml")" -ge 1 ] || fail "webhooks.secrets is not mounted"
+grep -q '"directory": "/etc/fastwaf/webhooks"' "$out/webhooks.yaml" || fail "webhooks.secrets is not passed to the data plane"
+grep -q '"webhookSecrets": \[' "$out/webhooks.yaml" || fail "webhooks.secrets is not passed to the controller"
+
 echo "== shared rate limits (Enterprise)"
 grep -q '"passwordFile": "/etc/fastwaf/valkey/password"' "$out/enterprise.yaml" || fail "the Valkey password file is not passed to the data plane"
 grep -q '"sharedDataPlane": true' "$out/enterprise.yaml" || fail "the controller is not told about the shared store"

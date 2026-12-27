@@ -3266,6 +3266,160 @@ spec:
                     maxItems: 256
                     nullable: true
                     type: array
+                  webhooks:
+                    description: Endpoints that take only requests signed by their sender.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      endpoints:
+                        description: Endpoints. A request must satisfy each one that has its path.
+                        items:
+                          description: "`webhooks.endpoints[]`."
+                          properties:
+                            action:
+                              description: Action of a check that finds or does not.
+                              enum:
+                              - block
+                              - log
+                              nullable: true
+                              type: string
+                            custom:
+                              description: "`custom`: how the signature looks."
+                              nullable: true
+                              properties:
+                                encoding:
+                                  description: "`webhooks.endpoints[].custom.encoding`."
+                                  enum:
+                                  - hex
+                                  - base64
+                                  nullable: true
+                                  type: string
+                                hash:
+                                  description: "`webhooks.endpoints[].custom.hash`."
+                                  enum:
+                                  - SHA256
+                                  - SHA512
+                                  nullable: true
+                                  type: string
+                                header:
+                                  description: Header with the signature.
+                                  maxLength: 128
+                                  minLength: 1
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                prefix:
+                                  description: Text before the signature in the header, such as `sha256=`.
+                                  maxLength: 32
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                signed:
+                                  description: >-
+                                    What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes
+                                    last.
+                                  maxLength: 256
+                                  minLength: 6
+                                  nullable: true
+                                  pattern: ^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$
+                                  type: string
+                                timestampHeader:
+                                  description: Header with the time in seconds since 1970.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                              required:
+                              - header
+                              type: object
+                              x-kubernetes-validations:
+                              - message: timestampHeader and {timestamp} in signed need each other
+                                rule: >-
+                                  has(self.timestampHeader) == (has(self.signed) &&
+                                  self.signed.contains('{timestamp}'))
+                            name:
+                              description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            paths:
+                              description: >-
+                                Paths; one that ends with `*` is a prefix. Requests of every method need a
+                                signature.
+                              items:
+                                maxLength: 1024
+                                minLength: 1
+                                pattern: ^/[^?#*]*\*?$
+                                type: string
+                              maxItems: 16
+                              minItems: 1
+                              type: array
+                            secret:
+                              description: The shared secret.
+                              properties:
+                                keys:
+                                  description: |-
+                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
+                                    secret.
+                                  items:
+                                    maxLength: 253
+                                    minLength: 1
+                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
+                                    type: string
+                                  maxItems: 4
+                                  minItems: 1
+                                  type: array
+                                name:
+                                  description: A Secret that the chart value `webhooks.secrets` mounts.
+                                  maxLength: 253
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                                  type: string
+                              required:
+                              - keys
+                              - name
+                              type: object
+                            sender:
+                              description: Who sends, which tells how the signature looks.
+                              enum:
+                              - github
+                              - shopify
+                              - slack
+                              - standard
+                              - stripe
+                              - custom
+                              type: string
+                            tolerance:
+                              description: |-
+                                How far the signed time may be off, and how long a delivery is remembered so that it
+                                passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own.
+                              nullable: true
+                              pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: tolerance must be between 1s and 24h
+                                rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          required:
+                          - name
+                          - paths
+                          - secret
+                          - sender
+                          type: object
+                          x-kubernetes-validations:
+                          - message: sender custom requires custom, and custom requires sender custom
+                            rule: (self.sender == 'custom') == has(self.custom)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: webhook endpoints must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
                 type: object
                 x-kubernetes-validations:
                 - message: shadow requires mode monitor
@@ -6496,6 +6650,160 @@ spec:
                     maxItems: 256
                     nullable: true
                     type: array
+                  webhooks:
+                    description: Endpoints that take only requests signed by their sender.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      endpoints:
+                        description: Endpoints. A request must satisfy each one that has its path.
+                        items:
+                          description: "`webhooks.endpoints[]`."
+                          properties:
+                            action:
+                              description: Action of a check that finds or does not.
+                              enum:
+                              - block
+                              - log
+                              nullable: true
+                              type: string
+                            custom:
+                              description: "`custom`: how the signature looks."
+                              nullable: true
+                              properties:
+                                encoding:
+                                  description: "`webhooks.endpoints[].custom.encoding`."
+                                  enum:
+                                  - hex
+                                  - base64
+                                  nullable: true
+                                  type: string
+                                hash:
+                                  description: "`webhooks.endpoints[].custom.hash`."
+                                  enum:
+                                  - SHA256
+                                  - SHA512
+                                  nullable: true
+                                  type: string
+                                header:
+                                  description: Header with the signature.
+                                  maxLength: 128
+                                  minLength: 1
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                                prefix:
+                                  description: Text before the signature in the header, such as `sha256=`.
+                                  maxLength: 32
+                                  minLength: 1
+                                  nullable: true
+                                  type: string
+                                signed:
+                                  description: >-
+                                    What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes
+                                    last.
+                                  maxLength: 256
+                                  minLength: 6
+                                  nullable: true
+                                  pattern: ^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$
+                                  type: string
+                                timestampHeader:
+                                  description: Header with the time in seconds since 1970.
+                                  maxLength: 128
+                                  minLength: 1
+                                  nullable: true
+                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                  type: string
+                              required:
+                              - header
+                              type: object
+                              x-kubernetes-validations:
+                              - message: timestampHeader and {timestamp} in signed need each other
+                                rule: >-
+                                  has(self.timestampHeader) == (has(self.signed) &&
+                                  self.signed.contains('{timestamp}'))
+                            name:
+                              description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            paths:
+                              description: >-
+                                Paths; one that ends with `*` is a prefix. Requests of every method need a
+                                signature.
+                              items:
+                                maxLength: 1024
+                                minLength: 1
+                                pattern: ^/[^?#*]*\*?$
+                                type: string
+                              maxItems: 16
+                              minItems: 1
+                              type: array
+                            secret:
+                              description: The shared secret.
+                              properties:
+                                keys:
+                                  description: |-
+                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
+                                    secret.
+                                  items:
+                                    maxLength: 253
+                                    minLength: 1
+                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
+                                    type: string
+                                  maxItems: 4
+                                  minItems: 1
+                                  type: array
+                                name:
+                                  description: A Secret that the chart value `webhooks.secrets` mounts.
+                                  maxLength: 253
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                                  type: string
+                              required:
+                              - keys
+                              - name
+                              type: object
+                            sender:
+                              description: Who sends, which tells how the signature looks.
+                              enum:
+                              - github
+                              - shopify
+                              - slack
+                              - standard
+                              - stripe
+                              - custom
+                              type: string
+                            tolerance:
+                              description: |-
+                                How far the signed time may be off, and how long a delivery is remembered so that it
+                                passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own.
+                              nullable: true
+                              pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                              type: string
+                              x-kubernetes-validations:
+                              - message: tolerance must be between 1s and 24h
+                                rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          required:
+                          - name
+                          - paths
+                          - secret
+                          - sender
+                          type: object
+                          x-kubernetes-validations:
+                          - message: sender custom requires custom, and custom requires sender custom
+                            rule: (self.sender == 'custom') == has(self.custom)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: webhook endpoints must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
                 type: object
                 x-kubernetes-validations:
                 - message: shadow requires mode monitor

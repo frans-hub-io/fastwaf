@@ -549,6 +549,7 @@ pub struct Resolver {
     /// The pods that have a shared store for rate limits.
     distributed: DistributedRateLimits,
     geo: GeoDatabases,
+    webhook_secrets: Option<Vec<String>>,
     file_scan: Duration,
     /// Effective policies are for the proxies of FastWAF's own gateway.
     gateway_proxies: bool,
@@ -795,6 +796,7 @@ impl Resolver {
             payload_keys: crate::payload::PayloadKeys::default(),
             distributed: DistributedRateLimits::default(),
             geo: GeoDatabases::default(),
+            webhook_secrets: None,
             file_scan: Duration::ZERO,
             gateway_proxies: false,
         }
@@ -803,6 +805,11 @@ impl Resolver {
     /// How long the scanner of the data plane may take (`dataPlane.fileScanSeconds`).
     pub fn set_file_scan(&mut self, seconds: u64) {
         self.file_scan = Duration::from_secs(seconds);
+    }
+
+    /// Which Secrets the data plane mounts (`dataPlane.webhookSecrets`).
+    pub fn set_webhook_secrets(&mut self, names: Vec<String>) {
+        self.webhook_secrets = Some(names);
     }
 
     /// Which address databases the data plane has (`dataPlane.geo`).
@@ -2103,6 +2110,7 @@ impl Resolver {
             message: format!("{field}: {origin}: {m}"),
         };
         out.inspection.geo = self.geo;
+        out.inspection.webhook_secrets = self.webhook_secrets.clone();
         out.inspection.file_scan = self.file_scan;
         out.inspection.distributed = if self.gateway_proxies {
             self.distributed.gateway_proxies

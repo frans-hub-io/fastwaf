@@ -638,6 +638,8 @@ pub struct Transaction {
     keep_files: bool,
     /// A visit reads a field of the body.
     keep_field: bool,
+    /// A visit wants the body as it is on the wire.
+    feed_raw: bool,
     /// The operation declares the media type of the body.
     declared_media: bool,
     /// The operation declares the body as binary.
@@ -766,6 +768,7 @@ impl Transaction {
             caller: None,
             keep_files: false,
             keep_field: false,
+            feed_raw: false,
             declared_media: false,
             opaque: false,
             ndjson_invalid: false,
@@ -3788,6 +3791,11 @@ impl Transaction {
         self.body_limit = body.limit;
         if body.received > body.limit && !self.message_stream {
             return self.oversize("body.tooLarge");
+        }
+        if self.feed_raw {
+            for v in self.visits.iter_mut().filter(|v| v.wants_raw()) {
+                v.on_raw(chunk.data);
+            }
         }
         if !self.feed_body(chunk.data) {
             return self.done();

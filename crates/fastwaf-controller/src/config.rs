@@ -143,6 +143,9 @@ pub struct DataPlaneSettings {
     pub distributed_rate_limits: DistributedRateLimits,
     /// Address databases of the data plane.
     pub geo: GeoDatabases,
+    /// Secrets that the data plane mounts for `webhooks`. A policy that names another one gets
+    /// a warning in its status.
+    pub webhook_secrets: Vec<String>,
     /// Longest time of the data plane's file scanner (`fileScan.timeoutSeconds`); 0 without
     /// a scanner.
     pub file_scan_seconds: u64,
@@ -221,6 +224,7 @@ impl Default for DataPlaneSettings {
             tls: DataPlaneTlsSettings::default(),
             distributed_rate_limits: DistributedRateLimits::default(),
             geo: GeoDatabases::default(),
+            webhook_secrets: Vec::new(),
             file_scan_seconds: 0,
         }
     }

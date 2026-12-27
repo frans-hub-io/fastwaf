@@ -16,8 +16,9 @@ use fastwaf_ir::plugins::{
     GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
     LeakActionIr, LeaksIr, LlmBudgetIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr,
     McpIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
-    ResponseValidationIr, SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr,
-    ToolRuleIr, WebSocketIr, ids,
+    ResponseValidationIr, SecurityHeadersIr, SignatureEncodingIr, SignatureHashIr,
+    TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, ToolRuleIr, WebSocketIr, WebhookIr,
+    WebhookSignatureIr, WebhooksIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
@@ -30,7 +31,8 @@ use crate::crd::{
     FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
     LlmSpec, LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
     PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, SecurityHeadersSpec, TlsFingerprintSpec, WebSocketSpec,
+    ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec, SignatureHashSpec,
+    TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec, WebhooksSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -69,6 +71,8 @@ pub struct Documents {
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
+    /// Secrets the data plane mounts for `webhooks`; `None` when that is not known.
+    pub webhook_secrets: Option<Vec<String>>,
     /// How long the scanner of the data plane may take; zero without one.
     pub file_scan: std::time::Duration,
     /// The data plane has counters that all pods share.
@@ -104,6 +108,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::TLS_FINGERPRINT => "tlsFingerprint",
         ids::LOGIN_PROTECTION => "loginProtection",
         ids::BOT_PROTECTION => "botProtection",
+        ids::WEBHOOKS => "webhooks",
         ids::API_DISCOVERY => "apiDiscovery",
         ids::FILE_SCAN => "fileScan",
         ids::CALLER => "callerIdentity",
@@ -135,7 +140,7 @@ fn needs_of(plugin: &str) -> Needs {
             n.response_body = true;
         }
         ids::ADAPTIVE | ids::SECURITY_HEADERS => n.response_headers = true,
-        ids::LOGIN_PROTECTION | ids::API_DISCOVERY => {
+        ids::LOGIN_PROTECTION | ids::API_DISCOVERY | ids::WEBHOOKS => {
             n.request_body = true;
             n.response_headers = true;
         }
@@ -175,7 +180,12 @@ pub fn unsupported(
         .iter()
         .filter_map(|plugin| {
             let field = field_of(plugin)?;
-            if needs_of(plugin).response_headers && !responses {
+            if plugin == ids::WEBHOOKS && !responses {
+                Some((
+                    field,
+                    "it does not pass responses to FastWAF, so a delivery can pass more than once",
+                ))
+            } else if needs_of(plugin).response_headers && !responses {
                 Some((field, "it does not pass responses to FastWAF"))
             } else if plugin == ids::WEBSOCKET && gateway != G::Fastwaf {
                 Some((
@@ -1118,6 +1128,55 @@ impl Builder {
         }
     }
 
+    fn webhooks(&mut self, w: &WebhooksSpec, docs: &Documents) {
+        let mut ir = WebhooksIr::default();
+        for (i, e) in w.endpoints.iter().flatten().enumerate() {
+            let at = format!("/webhooks/endpoints/{i}");
+            let Some(signature) = signature(e) else {
+                let why = "sender custom needs custom, and its timestampHeader and {timestamp} in signed need each other";
+                self.cx.errors.push(bad(&at, why));
+                continue;
+            };
+            let tolerance_ms = self
+                .cx
+                .duration(&e.tolerance, &format!("{at}/tolerance"), 300_000);
+            if !(1000..=86_400_000).contains(&tolerance_ms) {
+                self.cx.errors.push(bad(
+                    &format!("{at}/tolerance"),
+                    "must be between 1s and 24h",
+                ));
+            }
+            let mounted = docs.webhook_secrets.as_ref();
+            if mounted.is_some_and(|all| !all.contains(&e.secret.name)) {
+                self.out.warnings.push(
+                    Diagnostic::warning(
+                        codes::POLICY_FEATURE_INACTIVE,
+                        format!(
+                            "webhooks: the data plane does not mount Secret {}, so endpoint {} accepts nothing; add it to webhooks.secrets in the Helm values",
+                            e.secret.name, e.name
+                        ),
+                    )
+                    .with_source("policy")
+                    .with_pointer(&at),
+                );
+            }
+            ir.endpoints.push(WebhookIr {
+                name: e.name.clone(),
+                paths: e.paths.clone(),
+                signature,
+                secret: e.secret.name.clone(),
+                keys: e.secret.keys.clone(),
+                tolerance_ms,
+                block: e.action.unwrap_or_default() == BlockOrLog::Block,
+            });
+        }
+        if ir.endpoints.is_empty() {
+            self.inactive("webhooks", "it has no endpoints");
+        } else {
+            self.push(ids::WEBHOOKS, &ir);
+        }
+    }
+
     fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
         let Some(set) = &docs.addresses else {
             self.inactive("ipReputation", "it names no ruleSetRefs");
@@ -1156,6 +1215,60 @@ impl Builder {
         self.push(ids::IP_REPUTATION, &ir);
         self.push(ids::IP_REPUTATION_SET, set);
     }
+}
+
+/// How the sender of an endpoint signs; `None` when `custom` does not say it.
+fn signature(e: &WebhookSpec) -> Option<WebhookSignatureIr> {
+    let header = |header: &str, prefix: &str, encoding| WebhookSignatureIr::Header {
+        header: header.into(),
+        prefix: prefix.into(),
+        encoding,
+        hash: SignatureHashIr::Sha256,
+        timestamp_header: None,
+        before: String::new(),
+    };
+    Some(match (e.sender, &e.custom) {
+        (WebhookSenderSpec::Stripe, None) => WebhookSignatureIr::Stripe,
+        (WebhookSenderSpec::Standard, None) => WebhookSignatureIr::Standard,
+        (WebhookSenderSpec::Github, None) => {
+            header("x-hub-signature-256", "sha256=", SignatureEncodingIr::Hex)
+        }
+        (WebhookSenderSpec::Shopify, None) => {
+            header("x-shopify-hmac-sha256", "", SignatureEncodingIr::Base64)
+        }
+        (WebhookSenderSpec::Slack, None) => WebhookSignatureIr::Header {
+            header: "x-slack-signature".into(),
+            prefix: "v0=".into(),
+            encoding: SignatureEncodingIr::Hex,
+            hash: SignatureHashIr::Sha256,
+            timestamp_header: Some("x-slack-request-timestamp".into()),
+            before: "v0:{timestamp}:".into(),
+        },
+        (WebhookSenderSpec::Custom, Some(c)) => {
+            let before = match &c.signed {
+                Some(s) => s.strip_suffix("{body}")?.to_owned(),
+                None => String::new(),
+            };
+            if c.timestamp_header.is_some() != before.contains("{timestamp}") {
+                return None;
+            }
+            WebhookSignatureIr::Header {
+                header: c.header.to_ascii_lowercase(),
+                prefix: c.prefix.clone().unwrap_or_default(),
+                encoding: match c.encoding.unwrap_or_default() {
+                    SignatureEncodingSpec::Hex => SignatureEncodingIr::Hex,
+                    SignatureEncodingSpec::Base64 => SignatureEncodingIr::Base64,
+                },
+                hash: match c.hash.unwrap_or_default() {
+                    SignatureHashSpec::SHA256 => SignatureHashIr::Sha256,
+                    SignatureHashSpec::SHA512 => SignatureHashIr::Sha512,
+                },
+                timestamp_header: c.timestamp_header.as_ref().map(|h| h.to_ascii_lowercase()),
+                before,
+            }
+        }
+        _ => return None,
+    })
 }
 
 fn check(a: Option<CheckActionSpec>) -> CheckAction {
@@ -1200,6 +1313,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     }
     if let Some(l) = s.login_protection.as_ref().filter(|l| on(l.enabled)) {
         b.login(l);
+    }
+    if let Some(w) = s.webhooks.as_ref().filter(|w| on(w.enabled)) {
+        b.webhooks(w, docs);
     }
     if s.api_discovery.as_ref().is_some_and(|p| on(p.enabled)) {
         b.push(ids::API_DISCOVERY, &ApiDiscoveryIr {});
@@ -1303,6 +1419,13 @@ mod tests {
             ]},
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
             "apiDiscovery": {},
+            "webhooks": {"endpoints": [
+                {"name": "code", "paths": ["/github"], "sender": "github", "secret": {"name": "hooks", "keys": ["a", "b"]}},
+                {"name": "own", "paths": ["/own/*"], "sender": "custom", "action": "log", "tolerance": "1h",
+                 "custom": {"header": "X-Sign", "hash": "SHA512", "encoding": "base64", "timestampHeader": "X-Time",
+                            "signed": "{timestamp}.{body}"},
+                 "secret": {"name": "gone", "keys": ["a"]}}
+            ]},
             "fileScan": {"action": "log"},
             "callerIdentity": {"jwt": {"audiences": ["shop"], "jwks": {"inline": "{}"}}},
             "accessControl": {
@@ -1335,6 +1458,7 @@ mod tests {
             }),
             keys: BTreeMap::from([("per-user".into(), vec![json!({"kty": "RSA"})])]),
             file_scan: std::time::Duration::from_secs(10),
+            webhook_secrets: Some(vec!["hooks".into()]),
             geo: GeoDatabases {
                 country: true,
                 network: false,
@@ -1358,6 +1482,7 @@ mod tests {
                 ids::GEO,
                 ids::TLS_FINGERPRINT,
                 ids::LOGIN_PROTECTION,
+                ids::WEBHOOKS,
                 ids::API_DISCOVERY,
                 ids::FILE_SCAN,
                 ids::CALLER,
@@ -1396,6 +1521,19 @@ mod tests {
             config(ids::AI_TRAFFIC)["mcp"]["toolRules"],
             json!([{"name": "refunds", "tools": ["refund*"],
                     "require": [{"claim": "scope", "is": {"anyOf": ["refund"]}}]}])
+        );
+        assert_eq!(
+            config(ids::WEBHOOKS)["endpoints"],
+            json!([
+                {"name": "code", "paths": ["/github"], "secret": "hooks", "keys": ["a", "b"],
+                 "toleranceMs": 300_000, "block": true,
+                 "signature": {"type": "header", "header": "x-hub-signature-256", "prefix": "sha256=",
+                               "encoding": "hex", "hash": "sha256", "before": ""}},
+                {"name": "own", "paths": ["/own/*"], "secret": "gone", "keys": ["a"],
+                 "toleranceMs": 3_600_000, "block": false,
+                 "signature": {"type": "header", "header": "x-sign", "prefix": "", "encoding": "base64",
+                               "hash": "sha512", "timestampHeader": "x-time", "before": "{timestamp}."}}
+            ])
         );
         assert_eq!(config(ids::LLM_BUDGET), config(ids::LLM_USAGE));
         assert_eq!(
@@ -1455,12 +1593,13 @@ mod tests {
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 5
+            warnings.len() == 6
                 && warnings[0].contains("tokenBudgets[user].distributed")
                 && warnings[1].contains("category gone")
                 && warnings[2].contains("no network database")
                 && warnings[3].contains("no accountField")
-                && warnings[4].contains("botProtection"),
+                && warnings[4].contains("does not mount Secret gone")
+                && warnings[5].contains("botProtection"),
             "{warnings:?}"
         );
     }
@@ -1572,7 +1711,13 @@ mod tests {
     #[test]
     fn gateways_that_miss_a_phase_are_named_with_the_field() {
         let mut ir = PolicyIr::with_defaults(fastwaf_core::Digest::sha256(b"x"));
-        for p in [ids::RESPONSE_DLP, ids::ADAPTIVE, ids::WEBSOCKET, ids::GRPC] {
+        for p in [
+            ids::RESPONSE_DLP,
+            ids::ADAPTIVE,
+            ids::WEBSOCKET,
+            ids::GRPC,
+            ids::WEBHOOKS,
+        ] {
             ir.extensions.push(fastwaf_ir::ExtensionRef {
                 plugin: p.into(),
                 digest: fastwaf_core::Digest::sha256(p.as_bytes()),
@@ -1589,7 +1734,8 @@ mod tests {
                 [
                     "responseInspection.dlp",
                     "ddosProtection",
-                    "protocols.websocket"
+                    "protocols.websocket",
+                    "webhooks"
                 ]
             );
         }

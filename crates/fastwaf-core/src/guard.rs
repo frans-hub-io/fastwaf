@@ -148,6 +148,20 @@ pub trait GuardVisit: Send + Sync {
         let _ = fields;
         GuardDecision::Pass
     }
+    /// True when the visit wants the body as it is on the wire.
+    fn wants_raw(&self) -> bool {
+        false
+    }
+    /// A part of the body, before any content coding is undone.
+    fn on_raw(&mut self, chunk: &[u8]) {
+        let _ = chunk;
+    }
+    /// The end of the body, also of a request without one, unless something refused the request
+    /// before. `complete` is false when the visit did not get all of it.
+    fn on_raw_end(&mut self, complete: bool) -> GuardDecision {
+        let _ = complete;
+        GuardDecision::Pass
+    }
     /// True when the visit wants the uploaded files.
     fn wants_files(&self) -> bool {
         false

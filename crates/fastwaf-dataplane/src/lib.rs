@@ -44,6 +44,7 @@ pub mod scan;
 pub mod sink;
 pub mod source;
 pub mod state;
+pub mod webhooks;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -138,7 +139,7 @@ impl DataPlane {
     /// also runs under `snapshot.source: dir` (serving only them), and the pod identity is
     /// required.
     pub async fn bind_with(
-        registry: PluginRegistry,
+        mut registry: PluginRegistry,
         extras: Vec<Arc<dyn PeerService>>,
         cfg: DataPlaneConfig,
         pod: Option<PodIdentity>,
@@ -242,6 +243,7 @@ impl DataPlane {
                 sources.push(Box::new(sink));
             }
         }
+        registry.secrets = Some(webhooks::WebhookSecrets::start(&cfg.webhooks));
         let applier = SnapshotApplier::new(Arc::clone(&store), Arc::clone(&metrics), registry);
         let client_ip = ClientIpResolver::from_config(&cfg.client_ip);
         let payload = crate::payload::PayloadCapturer::new(&cfg.payload_capture)

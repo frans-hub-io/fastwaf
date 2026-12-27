@@ -222,6 +222,7 @@ true
 -}}
 {{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" (and .Values.dataplane.enabled .Values.dataplane.distributedRateLimits.enabled) "gatewayProxies" (and .Values.gateway.enabled .Values.dataplane.distributedRateLimits.enabled)) -}}
 {{- $_ := set $forced.dataPlane "geo" (dict "country" (not (empty .Values.geo.countryDatabase)) "network" (not (empty .Values.geo.networkDatabase))) -}}
+{{- $_ := set $forced.dataPlane "webhookSecrets" .Values.webhooks.secrets -}}
 {{- if .Values.fileScan.address -}}
 {{- $_ := set $forced.dataPlane "fileScanSeconds" (int .Values.fileScan.timeoutSeconds) -}}
 {{- end -}}
@@ -298,6 +299,11 @@ true
   mountPath: /etc/fastwaf/geo
   readOnly: true
 {{- end }}
+{{- range $i, $name := .Values.webhooks.secrets }}
+- name: webhooks-{{ $i }}
+  mountPath: /etc/fastwaf/webhooks/{{ $name }}
+  readOnly: true
+{{- end }}
 {{- with .Values.siem.destinations }}
 - name: entitlements
   mountPath: /etc/fastwaf/entitlements
@@ -334,6 +340,13 @@ true
     defaultMode: 0440
 {{- if include "fastwaf.geoEnabled" . }}
 - {{ merge (dict "name" "geo") .Values.geo.volume | toYaml | nindent 2 | trim }}
+{{- end }}
+{{- range $i, $name := .Values.webhooks.secrets }}
+- name: webhooks-{{ $i }}
+  secret:
+    secretName: {{ $name }}
+    optional: true
+    defaultMode: 0440
 {{- end }}
 {{- if include "fastwaf.otelTls" . }}
 - name: otel-tls
@@ -443,6 +456,9 @@ true
 {{- with .Values.geo.countryDatabase -}}{{- $_ := set $geo "countryDatabase" (printf "/etc/fastwaf/geo/%s" .) -}}{{- end -}}
 {{- with .Values.geo.networkDatabase -}}{{- $_ := set $geo "networkDatabase" (printf "/etc/fastwaf/geo/%s" .) -}}{{- end -}}
 {{- $_ := set $forced "geo" $geo -}}
+{{- end -}}
+{{- if .Values.webhooks.secrets -}}
+{{- $_ := set $forced "webhooks" (dict "directory" "/etc/fastwaf/webhooks") -}}
 {{- end -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}
 {{- toPrettyJson $cfg -}}

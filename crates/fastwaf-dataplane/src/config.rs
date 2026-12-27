@@ -38,6 +38,8 @@ pub struct DataPlaneConfig {
     pub geo: crate::geo::GeoConfig,
     /// Scanner of uploaded files.
     pub file_scan: crate::scan::FileScanConfig,
+    /// Secrets of webhook senders.
+    pub webhooks: crate::webhooks::WebhooksConfig,
     /// Keys of browser challenges.
     pub challenge: ChallengeConfig,
     /// Shutdown.
@@ -67,6 +69,7 @@ impl Default for DataPlaneConfig {
             client_ip: ClientIpConfig::default(),
             geo: crate::geo::GeoConfig::default(),
             file_scan: crate::scan::FileScanConfig::default(),
+            webhooks: crate::webhooks::WebhooksConfig::default(),
             challenge: ChallengeConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
@@ -566,6 +569,9 @@ impl DataPlaneConfig {
         }
         if !(1..=86_400).contains(&self.geo.reload_seconds) {
             return Err(err("geo.reloadSeconds", "must be 1 to 86400"));
+        }
+        if !(1..=3600).contains(&self.webhooks.reload_seconds) {
+            return Err(err("webhooks.reloadSeconds", "must be 1 to 3600"));
         }
         check_rule(&self.client_ip.default, "clientIp")?;
         for (kind, rule) in &self.client_ip.gateways {

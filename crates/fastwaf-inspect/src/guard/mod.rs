@@ -7,6 +7,7 @@
 //! - [`csrf`]: requests that another site makes a browser send;
 //! - [`discovery`]: the endpoints of an API as its traffic shows them (`api-discovery`);
 //! - [`files`]: uploaded files through an external scanner (`file-scan`);
+//! - [`webhooks`]: signed requests of other services (`webhooks`);
 //! - [`login`]: limits on failed logins (`login-protection`);
 //! - [`access`]: what a caller may reach (`access-control`);
 //! - [`adaptive`]: layer-7 protection against a learned baseline (`adaptive-protection`).
@@ -21,6 +22,7 @@ pub mod fingerprint;
 pub mod geo;
 pub mod login;
 pub mod reputation;
+pub mod webhooks;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
@@ -38,6 +40,7 @@ pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(fingerprint::TlsFingerprint));
     registry.guards.push(Arc::new(discovery::ApiDiscovery));
     registry.guards.push(Arc::new(csrf::Csrf));
+    registry.guards.push(Arc::new(webhooks::Webhooks));
     registry.guards.push(Arc::new(files::FileScan));
     registry.guards.push(Arc::new(bots::BotProtection));
     registry.guards.push(Arc::new(access::AccessControl));

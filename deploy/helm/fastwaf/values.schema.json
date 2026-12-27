@@ -910,6 +910,13 @@
         "volume": {"type": "object", "maxProperties": 1, "description": "Volume source with the files, as in a pod: image, persistentVolumeClaim, csi and so on."}
       }
     },
+    "webhooks": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secrets": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"}, "description": "Secrets of the release namespace with the signing secrets of webhook senders; policies name them in webhooks.endpoints[].secret."}
+      }
+    },
     "crds": {
       "type": "object",
       "additionalProperties": false,

@@ -2793,6 +2793,7 @@ pub async fn run_controller_with(
             r.set_wake(Arc::clone(&notify));
             r.set_distributed_rate_limits(cfg.data_plane.distributed_rate_limits);
             r.set_geo_databases(cfg.data_plane.geo);
+            r.set_webhook_secrets(cfg.data_plane.webhook_secrets.clone());
             r.set_file_scan(cfg.data_plane.file_scan_seconds);
             r.set_payload_keys(cfg.payload_capture.validate().unwrap_or_default());
             r

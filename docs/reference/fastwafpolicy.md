@@ -895,6 +895,40 @@ Validation rules (CEL, evaluated by the API server):
 |---|---|---|
 | `virtualPatches[].rule.match` | `[has(self.rx), has(self.pm), has(self.contains), has(self.beginsWith), has(self.endsWith), has(self.eq), has(self.detect), has(self.ipMatch), has(self.lengthGt)].filter(x, x).size() == 1` | exactly one operator is required |
 
+### webhooks
+
+Endpoints that take only requests signed by their sender.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `webhooks` | object |  |  |  |  |
+| `webhooks.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `webhooks.endpoints` | []object |  |  | minItems 1; maxItems 32 | Endpoints. A request must satisfy each one that has its path. |
+| `webhooks.endpoints[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `webhooks.endpoints[].custom` | object |  |  |  | `custom`: how the signature looks. |
+| `webhooks.endpoints[].custom.encoding` | string |  |  | one of: `hex`, `base64` | `webhooks.endpoints[].custom.encoding`. |
+| `webhooks.endpoints[].custom.hash` | string |  |  | one of: `SHA256`, `SHA512` | `webhooks.endpoints[].custom.hash`. |
+| `webhooks.endpoints[].custom.header` | string | yes |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the signature. |
+| `webhooks.endpoints[].custom.prefix` | string |  |  | minLength 1; maxLength 32 | Text before the signature in the header, such as `sha256=`. |
+| `webhooks.endpoints[].custom.signed` | string |  |  | minLength 6; maxLength 256; pattern `^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$` | What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes last. |
+| `webhooks.endpoints[].custom.timestampHeader` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the time in seconds since 1970. |
+| `webhooks.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
+| `webhooks.endpoints[].paths` | []string | yes |  | minItems 1; maxItems 16 | Paths; one that ends with `*` is a prefix. Requests of every method need a signature. |
+| `webhooks.endpoints[].secret` | object | yes |  |  | The shared secret. |
+| `webhooks.endpoints[].secret.keys` | []string | yes |  | minItems 1; maxItems 4 | Keys of the Secret; each may have signed. Name the new and the old one to change a secret. |
+| `webhooks.endpoints[].secret.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` | A Secret that the chart value `webhooks.secrets` mounts. |
+| `webhooks.endpoints[].sender` | string | yes |  | one of: `github`, `shopify`, `slack`, `standard`, `stripe`, `custom` | Who sends, which tells how the signature looks. |
+| `webhooks.endpoints[].tolerance` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How far the signed time may be off, and how long a delivery is remembered so that it passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `webhooks.endpoints` | `self.all(a, self.exists_one(b, a.name == b.name))` | webhook endpoints must be unique by name |
+| `webhooks.endpoints[]` | `(self.sender == 'custom') == has(self.custom)` | sender custom requires custom, and custom requires sender custom |
+| `webhooks.endpoints[].custom` | `has(self.timestampHeader) == (has(self.signed) && self.signed.contains('{timestamp}'))` | timestampHeader and {timestamp} in signed need each other |
+| `webhooks.endpoints[].tolerance` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | tolerance must be between 1s and 24h |
+
 ## status
 
 | Field | Type | Required | Default | Constraints | Description |
