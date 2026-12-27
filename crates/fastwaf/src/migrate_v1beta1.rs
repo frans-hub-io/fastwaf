@@ -274,7 +274,7 @@ impl Migration {
             for name in names.unwrap_or_else(|| vec![json!("")]) {
                 let mut issuer = json!({"issuer": name, "audiences": audiences.clone().unwrap_or_else(|| json!([]))});
                 if let Some(jwks) = jwt.get("jwks") {
-                    issuer["jwks"] = jwks.clone();
+                    issuer["jwks"] = key_set(jwks);
                 }
                 match issuers.iter().find(|i| i["issuer"] == name) {
                     None => issuers.push(issuer),
@@ -367,9 +367,46 @@ impl Migration {
         self.follow(schema, d);
         d["apiVersion"] = json!(API_VERSION);
         for e in check_object(schema, d).errors {
-            self.todo(e.path, e.message);
+            let value = d
+                .pointer(&pointer(&e.path))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // `/page*` also matched `/pages`; only a person knows whether that was meant.
+            if let Some(start) = value.strip_suffix('*').filter(|v| v.starts_with('/')) {
+                let start = start.trim_end_matches('/');
+                self.todo(
+                    e.path,
+                    format!(
+                        "{value} is no longer possible: a star stands only at the end, after a slash. Write {start} and {start}/*, and list other paths that begin with {start}"
+                    ),
+                );
+            } else {
+                self.todo(e.path, e.message);
+            }
         }
     }
+}
+
+/// `spec.rules[0].paths[1]` as a JSON pointer.
+fn pointer(path: &str) -> String {
+    let mut out = String::new();
+    for part in path.split(['.', '[']) {
+        out.push('/');
+        out.push_str(part.trim_end_matches(']'));
+    }
+    out
+}
+
+/// The keys of an issuer: what stood in `url` stands beside the address.
+fn key_set(old: &Value) -> Value {
+    let mut new = old.clone();
+    if let Some(Value::Object(source)) = old.get("url")
+        && let Some(o) = new.as_object_mut()
+    {
+        o.remove("url");
+        o.extend(source.clone());
+    }
+    new
 }
 
 /// The current name and value of a field the schema does not have.
@@ -661,6 +698,30 @@ metadata: {name: untouched, uid: kept}
     }
 
     #[test]
+    fn the_address_of_a_key_set_moves_with_its_certificates() {
+        let (docs, report) = migrated(
+            r#"
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {name: orders, namespace: shop}
+spec:
+  targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
+  defaults:
+    callerIdentity:
+      jwt:
+        issuers: ["https://idp.example.com"]
+        audiences: [shop]
+        jwks: {refreshInterval: 30s, url: {url: "https://idp.example.com/keys", secretRef: {name: idp}}}
+"#,
+        );
+        assert!(report.is_empty(), "{report:?}");
+        assert_eq!(
+            docs[0]["spec"]["defaults"]["callerIdentity"]["jwt"]["issuers"][0]["jwks"],
+            json!({"url": "https://idp.example.com/keys", "secretRef": {"name": "idp"}, "refreshInterval": "30s"})
+        );
+    }
+
+    #[test]
     fn what_needs_a_decision_is_reported() {
         let (_, report) = migrated(
             r#"
@@ -684,5 +745,10 @@ spec:
             assert!(items.contains(&want), "{want} in {report:?}");
         }
         assert!(report.iter().all(|r| r.kind == ReportKind::NotTranslated));
+        assert!(
+            report
+                .iter()
+                .any(|r| r.reason.contains("Write /pay and /pay/*"))
+        );
     }
 }
