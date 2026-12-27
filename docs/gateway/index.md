@@ -8,7 +8,7 @@ WAF you attach to another gateway, it is the proxy: clients connect to it and it
 It ships in the same image and chart as the WAF for other gateways and is off by default (`gateway.enabled: false`).
 
 !!! note "Preview"
-    The gateway is a preview. The API group is `fastwaf.franshub.io/v1alpha1`, and field names may change before it
+    The gateway is a preview. The API group is `fastwaf.franshub.io/v1beta1`, and field names may change before it
     leaves preview.
 
 ## What it does

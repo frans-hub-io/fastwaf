@@ -5,7 +5,7 @@ statuses and the kind of credentials. `fastwaf apis` lists them and writes a dra
 review and then [enforce](../concepts/positive-model.md). Nothing is refused by it.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: shop, namespace: shop}
 spec:

@@ -44,7 +44,7 @@ spec:
     - name: main
       backendRefs: [{name: orders, port: 8080}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: gw, namespace: infra}
 spec:
@@ -53,7 +53,7 @@ spec:
     mode: Strict
     rateLimits: [{name: owner, key: ClientIP, requests: 5, period: 1m}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:

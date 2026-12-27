@@ -35,7 +35,7 @@ One client address uses at most half of the simultaneous scans, so that its uplo
 ## Turn it on
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: uploads, namespace: shop}
 spec:

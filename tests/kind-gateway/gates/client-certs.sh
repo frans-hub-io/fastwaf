@@ -69,7 +69,7 @@ spec:
         - name: broker
           port: 1883
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafBrokerPolicy
 metadata:
   name: client-certs

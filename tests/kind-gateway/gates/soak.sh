@@ -20,7 +20,7 @@ if [ "$load" = fleet ]; then
   fleet_s=$(( SOAK_S + 900 ))
   subs=$(( pairs * per ))
   if [ -n "${SOAK_PER_SOURCE:-}" ]; then
-    printf '%s\n' "apiVersion: fastwaf.franshub.io/v1alpha1" "kind: FastWafListenerPolicy" "metadata:" "  name: soak-per-source" "  namespace: $GNS" "spec:" "  targetRefs:" "    - kind: Gateway" "      name: gates" "  limits:" "    maxConnectionsPerSource: $SOAK_PER_SOURCE" | k apply -f - > /dev/null
+    printf '%s\n' "apiVersion: fastwaf.franshub.io/v1beta1" "kind: FastWafListenerPolicy" "metadata:" "  name: soak-per-source" "  namespace: $GNS" "spec:" "  targetRefs:" "    - kind: Gateway" "      name: gates" "  limits:" "    maxConnectionsPerSource: $SOAK_PER_SOURCE" | k apply -f - > /dev/null
     for _ in $(seq 1 60); do
       [ "$(k -n "$GNS" get fastwaflistenerpolicy soak-per-source -o jsonpath='{.status.conditions[?(@.type=="Accepted")].status}')" = True ] && break
       sleep 2

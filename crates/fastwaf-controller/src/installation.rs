@@ -1,4 +1,4 @@
-//! `FastWafInstallation` (`fastwaf.franshub.io/v1alpha1`): installation-wide settings in one
+//! `FastWafInstallation` (`fastwaf.franshub.io/v1beta1`): installation-wide settings in one
 //! cluster-scoped object named `default`.
 //!
 //! The Helm values are the defaults; every field set here replaces one of them, and without
@@ -36,7 +36,7 @@ pub const NAME: &str = "default";
 )]
 #[kube(
     group = "fastwaf.franshub.io",
-    version = "v1alpha1",
+    version = "v1beta1",
     kind = "FastWafInstallation",
     plural = "fastwafinstallations",
     shortname = "fwi",

@@ -4,7 +4,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafPolicy` (plural `fastwafpolicies`, short name `fwp`) |
 | Scope | Namespaced |
 | Categories | `gateway-api`, `fastwaf` |
@@ -683,7 +683,7 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `responseInspection` | `has(self.bodyMode)` | bodyMode is required: buffered or streamed |
+| `responseInspection` | `has(self.bodyMode)` | bodyMode is required: Buffered or Streamed |
 | `responseInspection` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
 | `responseInspection` | `!has(self.contentTypes) \|\| self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | contentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |

@@ -14,7 +14,7 @@ spec:
         - name: echo
           port: 8080
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: fp

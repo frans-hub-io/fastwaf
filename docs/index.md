@@ -163,7 +163,7 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 ## Conventions in these pages
 
-- FastWAF 0.1 is the first release line. The API is `fastwaf.franshub.io/v1alpha1`. Items that are not part of 0.1 are
+- FastWAF 0.1 is the first release line. The API is `fastwaf.franshub.io/v1beta1`. Items that are not part of 0.1 are
   marked in the pages that mention them. See the [release notes](release-notes.md).
 - Example host names use `example.com`, example addresses `198.51.100.0/24` and `203.0.113.0/24`.
 - The signature rules are translated from the OWASP Core Rule Set, which is also Apache-2.0; see the `NOTICE` file in

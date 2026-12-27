@@ -1,7 +1,7 @@
 # Specs, rule sets and installation
 
 Besides [`FastWafPolicy`](fastwafpolicy.md), FastWAF is configured with three kinds of the API group
-`fastwaf.franshub.io/v1alpha1`:
+`fastwaf.franshub.io/v1beta1`:
 
 | Kind | Scope | Holds | Used by |
 |---|---|---|---|
@@ -39,7 +39,7 @@ the last good documents, also after a restart of the controller.
 ## FastWafApiSpec
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata:
   name: orders
@@ -66,7 +66,7 @@ with `--server-side`. For a larger document use `gzip`:
 
 ```sh
 kubectl apply --server-side -f - <<YAML
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata: {name: orders, namespace: shop}
 spec:
@@ -90,7 +90,7 @@ The condition `Accepted` in the status says whether the document parsed. A polic
 ## FastWafRuleSet
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRuleSet
 metadata:
   name: shop-rules
@@ -128,7 +128,7 @@ A rule set of type `IPReputation` has `addresses` instead of `rules`: IPv4 and I
 See [IP reputation](../guides/ip-reputation.md).
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRuleSet
 metadata: {name: scanners, namespace: shop}
 spec:
@@ -143,7 +143,7 @@ The object is cluster-scoped and must be named `default`. The Helm values are th
 replaces its Helm value without a restart. Without the object the Helm values apply.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafInstallation
 metadata:
   name: default

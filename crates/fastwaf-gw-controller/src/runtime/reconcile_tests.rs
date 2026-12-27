@@ -57,7 +57,7 @@ const COLLECTIONS: [&str; 22] = [
     "/events",
 ];
 
-const FASTWAF_API: &str = "/apis/fastwaf.franshub.io/v1alpha1";
+const FASTWAF_API: &str = "/apis/fastwaf.franshub.io/v1beta1";
 
 /// What the API server says it serves under `path`.
 fn serve(api: &Shared, path: &str, plurals: &[&str]) {
@@ -738,7 +738,7 @@ async fn a_policy_kind_that_is_not_served_is_waited_for() {
 }
 
 fn policy_path(name: &str) -> String {
-    format!("/apis/fastwaf.franshub.io/v1alpha1/namespaces/app/fastwafbrokerpolicies/{name}")
+    format!("/apis/fastwaf.franshub.io/v1beta1/namespaces/app/fastwafbrokerpolicies/{name}")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -762,7 +762,7 @@ async fn policies_that_disappear_with_their_kind_stay_in_force() {
         }),
     );
     let policy = json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafBrokerPolicy",
+        "apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafBrokerPolicy",
         "metadata": {"namespace": "app", "name": "p", "uid": "uid-p", "generation": 1},
         "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "TLSRoute", "name": "r"}], "mqtt": {"default": "DENY"}}
     });
@@ -1065,7 +1065,7 @@ async fn an_unread_reference_does_not_hold_up_other_listeners_and_policies() {
     h.put(
         &policy_path("p"),
         json!({
-            "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafBrokerPolicy",
+            "apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafBrokerPolicy",
             "metadata": {"namespace": "app", "name": "p", "uid": "uid-p", "generation": 1},
             "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "TLSRoute", "name": "good"}], "mqtt": {"default": "DENY"}}
         }),

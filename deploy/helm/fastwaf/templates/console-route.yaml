@@ -22,7 +22,7 @@ spec:
           port: 8080
 {{- if $r.policy.enabled }}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: {{ include "fastwaf.consoleName" . }}

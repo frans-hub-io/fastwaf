@@ -43,18 +43,32 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 -
 ### From 0.4 to 0.5
 
 The objects of FastWAF have a new format, `v1beta1`: one spelling for all values, durations as `10m` instead of numbers, and a
-few fields in another place. The old format is not read any more. Convert your manifests before the upgrade:
+few fields in another place. Objects in `v1alpha1` can still be read, but no longer written. Convert them before the upgrade,
+and replace them while the controller is stopped: the data plane and the gateway keep the last configuration meanwhile.
 
-```sh
-kubectl get fastwafpolicies,fastwafapispecs,fastwafrulesets,fastwafinstallations -A -o yaml > old.yaml
-fastwaf migrate v1beta1 --file old.yaml --out new.yaml
-```
+1. Export the objects and convert them. Add the `fastwaf*` objects of FastWAF's own gateway and of the console if you use
+   them. If your manifests are in Git, convert those.
 
-1. Read the report and correct what it names; see [fastwaf migrate v1beta1](../reference/cli.md#fastwaf-migrate-v1beta1). Add
-   the objects of FastWAF's own gateway and of the console if you use them.
-2. Try the result: `fastwaf compile` with the new version accepts the same files as the controller.
-3. Upgrade the chart and apply `new.yaml` directly after it. The data plane keeps its last snapshot until then.
-4. In your Helm values, `cvePacks.packs.<pack>.stage` and `feed.*.stage` are now `action` with `Block` or `Log`.
+    ```sh
+    kubectl get fastwafpolicies,fastwafapispecs,fastwafrulesets,fastwafinstallations -A -o yaml > old.yaml
+    fastwaf migrate v1beta1 --file old.yaml --out new.yaml
+    ```
+
+2. Read the report and correct what it names; see [fastwaf migrate v1beta1](../reference/cli.md#fastwaf-migrate-v1beta1). Try
+   the result with `fastwaf compile` of the new version: it accepts the same files as the controller.
+3. Adapt your Helm values: `cvePacks.packs.<pack>.stage` and `feed.*.stage` are now `action` with `Block` or `Log`.
+4. Stop the controller, install the new CustomResourceDefinitions from `deploy/crds/` of the release, and replace the objects.
+   Do not delete the definitions or the objects: that would also remove the filters of your gateway.
+
+    ```sh
+    kubectl -n fastwaf-system scale deployment/fastwaf-controller --replicas=0
+    kubectl apply --server-side --force-conflicts -f deploy/crds/
+    kubectl replace -f new.yaml
+    ```
+
+5. Upgrade the chart. It starts the new controller.
+6. Check that every policy has `Programmed=True`. With a GitOps tool, pause it from step 4 until the converted manifests are
+   merged.
 
 ### From 0.2 to 0.3
 
@@ -71,8 +85,8 @@ fastwaf migrate v1beta1 --file old.yaml --out new.yaml
 The CRD is rendered by the chart from `files/crds/` when `crds.install: true`, so `helm upgrade` updates it.
 `crds.keep: true` (default) keeps CRD and policies on uninstall. If you manage CRDs yourself (`crds.install: false`),
 apply `deploy/crds/fastwafpolicies.yaml` with `kubectl apply --server-side` before upgrading the chart; the definition is
-too large for a client-side apply. The API is `v1alpha1`; read the release notes for
-changes before upgrading across minors.
+too large for a client-side apply. The API is `v1beta1`: fields may be added in a minor version, and a change that needs
+new manifests comes with a new API version and a converter.
 
 ## Internal certificates
 

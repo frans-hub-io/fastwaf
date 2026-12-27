@@ -1,12 +1,13 @@
 # Changelog
 
 All notable changes to FastWAF are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
-and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The `FastWafPolicy` API is
-`v1alpha1` and may change between minor versions until it is promoted.
+and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). The API of the objects is
+`v1beta1`: a minor version may add fields; a change that needs new manifests comes with a new API version and a converter.
 
 ## [Unreleased]
 
-The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be converted with `fastwaf migrate v1beta1`, see
+The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be converted with `fastwaf migrate v1beta1`; objects in `v1alpha1` can
+be read but no longer written. See
 [Upgrades](docs/operations/upgrades.md#from-04-to-05).
 
 ### Added

@@ -8,7 +8,7 @@ metadata:
   name: fastwaf-orders-api
   namespace: shop
   ownerReferences:
-  - apiVersion: fastwaf.franshub.io/v1alpha1
+  - apiVersion: fastwaf.franshub.io/v1beta1
     controller: true
     kind: FastWafPolicy
     name: orders-api
@@ -44,7 +44,7 @@ metadata:
   name: fastwaf-orders-api
   namespace: shop
   ownerReferences:
-  - apiVersion: fastwaf.franshub.io/v1alpha1
+  - apiVersion: fastwaf.franshub.io/v1beta1
     controller: true
     kind: FastWafPolicy
     name: orders-api

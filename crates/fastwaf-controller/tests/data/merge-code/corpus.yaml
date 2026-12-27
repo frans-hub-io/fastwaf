@@ -37,7 +37,7 @@ spec:
   rules:
     - backendRefs: [{name: catalog, port: 8080}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: gateway-baseline, namespace: infra}
 spec:
@@ -84,7 +84,7 @@ spec:
         families: [protocol]
         paths: [/healthz, /readyz]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: admin-listener, namespace: infra}
 spec:
@@ -95,7 +95,7 @@ spec:
     normalization: {strict: true}
     timeouts: {messageTimeout: 250ms}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:
@@ -142,7 +142,7 @@ spec:
         fields: [/body/notes]
         paths: [/orders]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-upload, namespace: shop}
 spec:
@@ -155,7 +155,7 @@ spec:
   overrides:
     mode: Shadow
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: broken, namespace: shop}
 spec:
@@ -165,7 +165,7 @@ spec:
     bodyLimits:
       maxBodyBytes: 3Gi
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: http-listener, namespace: infra}
 spec:
@@ -180,7 +180,7 @@ spec:
           paths:
             - {type: PathPrefix, value: /debug}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: catalog, namespace: shop}
 spec:

@@ -377,7 +377,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         if r.action != StaticActionSpec::Block && r.r#match == StaticMatchSpec::default() {
             cx.errors.push(bad(
                 &format!("{p}/match"),
-                "actions allow and tag require at least one condition",
+                "actions Allow and Tag require at least one condition",
             ));
         }
         for (j, c) in r.r#match.source_cidrs.iter().enumerate() {

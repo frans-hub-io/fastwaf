@@ -872,7 +872,7 @@ impl ProxyConfigView {
     }
 }
 
-/// A `FastWafBrokerPolicy` (spike name, `fastwaf.franshub.io/v1alpha1`).
+/// A `FastWafBrokerPolicy` (spike name, `fastwaf.franshub.io/v1beta1`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BrokerPolicyView {
     /// Metadata.

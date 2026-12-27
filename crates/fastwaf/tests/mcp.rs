@@ -26,7 +26,7 @@ const GW: &str = "gateway.networking.k8s.io/v1";
 
 fn policy() -> Value {
     json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafPolicy",
+        "apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafPolicy",
         "metadata": {"name": "orders-api", "namespace": "shop", "uid": "u-1", "generation": 2,
                      "creationTimestamp": "2026-12-01T00:00:00Z"},
         "spec": {
@@ -79,13 +79,13 @@ async fn fake_api(State(seen): State<Seen>, req: Request) -> Response {
         m
     };
     let body = match path.as_str() {
-        "/apis/fastwaf.franshub.io/v1alpha1/fastwafpolicies"
-        | "/apis/fastwaf.franshub.io/v1alpha1/namespaces/shop/fastwafpolicies" => list(
-            "fastwaf.franshub.io/v1alpha1",
+        "/apis/fastwaf.franshub.io/v1beta1/fastwafpolicies"
+        | "/apis/fastwaf.franshub.io/v1beta1/namespaces/shop/fastwafpolicies" => list(
+            "fastwaf.franshub.io/v1beta1",
             "FastWafPolicy",
             vec![policy()],
         ),
-        "/apis/fastwaf.franshub.io/v1alpha1/namespaces/secret/fastwafpolicies" => {
+        "/apis/fastwaf.franshub.io/v1beta1/namespaces/secret/fastwafpolicies" => {
             return status(
                 403,
                 "Forbidden",
@@ -499,7 +499,7 @@ paths:
       responses: {"201": {description: Created}}
 "#;
 
-const ORDERS_API: &str = r#"apiVersion: fastwaf.franshub.io/v1alpha1
+const ORDERS_API: &str = r#"apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:
@@ -531,14 +531,14 @@ spec:
     - backendRefs: [{name: orders, port: 8080}]
     - backendRefs: [{name: search, port: 8080}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: shop-baseline, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: public}]
   defaults: {mode: Monitor}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:

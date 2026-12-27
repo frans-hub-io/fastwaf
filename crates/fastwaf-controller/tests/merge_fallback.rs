@@ -21,7 +21,7 @@ spec:
   rules:
     - backendRefs: [{name: login, port: 8080}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: gw, namespace: infra}
 spec:
@@ -41,7 +41,7 @@ fn limits_policy(n: usize) -> String {
     format!(
         r#"
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {{name: mine, namespace: tenant}}
 spec:
@@ -58,7 +58,7 @@ spec:
 
 const SHADOW_POLICY: &str = r#"
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: mine, namespace: tenant}
 spec:

@@ -650,7 +650,7 @@ mod tests {
 
     fn manifests() -> String {
         format!(
-            r#"apiVersion: fastwaf.franshub.io/v1alpha1
+            r#"apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {{name: orders-api, namespace: shop}}
 spec:
@@ -790,7 +790,7 @@ spec:
     #[test]
     fn objects_read_from_the_cluster_can_be_applied() {
         let docs = read_documents(
-            r#"apiVersion: fastwaf.franshub.io/v1alpha1
+            r#"apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: p
@@ -809,7 +809,7 @@ status: {ancestors: []}
         assert_eq!(
             convert(docs).documents[0],
             json!({
-                "apiVersion": "fastwaf.franshub.io/v1alpha1",
+                "apiVersion": "fastwaf.franshub.io/v1beta1",
                 "kind": "FastWafPolicy",
                 "metadata": {"name": "p", "namespace": "shop", "labels": {"team": "shop"}},
                 "spec": {"defaults": {"mode": "monitor"}},
@@ -820,7 +820,7 @@ status: {ancestors: []}
     #[test]
     fn missing_config_maps_and_pem_fields() {
         let docs = read_documents(
-            r#"apiVersion: fastwaf.franshub.io/v1alpha1
+            r#"apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: p, namespace: shop}
 spec:

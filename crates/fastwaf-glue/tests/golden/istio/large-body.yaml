@@ -8,7 +8,7 @@ metadata:
   name: fastwaf-edge-policy
   namespace: infra
   ownerReferences:
-  - apiVersion: fastwaf.franshub.io/v1alpha1
+  - apiVersion: fastwaf.franshub.io/v1beta1
     controller: true
     kind: FastWafPolicy
     name: edge-policy

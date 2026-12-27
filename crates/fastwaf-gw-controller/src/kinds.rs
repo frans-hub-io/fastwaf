@@ -96,13 +96,13 @@ impl Kind {
             ),
             Kind::RoutePolicy => (
                 FASTWAF_GROUP,
-                "v1alpha1",
+                "v1beta1",
                 "FastWafRoutePolicy",
                 "fastwafroutepolicies",
             ),
             Kind::ProxyConfig => (
                 FASTWAF_GROUP,
-                "v1alpha1",
+                "v1beta1",
                 crate::params::PROXY_CONFIG_KIND,
                 "fastwafproxyconfigs",
             ),
@@ -112,7 +112,7 @@ impl Kind {
                 "ReferenceGrant",
                 "referencegrants",
             ),
-            Kind::Policy(p) => (FASTWAF_GROUP, "v1alpha1", p.kind_name(), p.plural()),
+            Kind::Policy(p) => (FASTWAF_GROUP, "v1beta1", p.kind_name(), p.plural()),
         };
         ApiResource {
             group: group.into(),

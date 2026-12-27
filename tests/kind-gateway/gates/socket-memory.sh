@@ -49,7 +49,7 @@ spec:
   parentRefs: [{name: $gw}]
   rules: [{backendRefs: [{name: firehose, port: 9000}]}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafListenerPolicy
 metadata:
   name: socket-memory

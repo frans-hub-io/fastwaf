@@ -1,4 +1,4 @@
-//! `FastWafPolicy` (`fastwaf.franshub.io/v1alpha1`, contract §6).
+//! `FastWafPolicy` (`fastwaf.franshub.io/v1beta1`, contract §6).
 //!
 //! Every settings field is optional so that the GEP-713 merge (§6.4) can tell "not set" from
 //! "set to the default"; built-in defaults are applied after the merge ([`crate::lower`]).
@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 /// API group.
 pub const GROUP: &str = "fastwaf.franshub.io";
 /// API version.
-pub const VERSION: &str = "v1alpha1";
+pub const VERSION: &str = "v1beta1";
 /// `apiVersion`.
-pub const API_VERSION: &str = "fastwaf.franshub.io/v1alpha1";
+pub const API_VERSION: &str = "fastwaf.franshub.io/v1beta1";
 /// Kind.
 pub const KIND: &str = "FastWafPolicy";
 /// Default controller name (`status.ancestors[].controllerName`).
@@ -33,7 +33,7 @@ pub const CONTROLLER_NAME: &str = "fastwaf.franshub.io/controller";
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "fastwaf.franshub.io",
-    version = "v1alpha1",
+    version = "v1beta1",
     kind = "FastWafPolicy",
     plural = "fastwafpolicies",
     shortname = "fwp",
@@ -1492,11 +1492,43 @@ pub fn crds() -> Vec<(&'static str, CustomResourceDefinition)> {
     for (_, crd) in &mut crds {
         let mut value = serde_json::to_value(&*crd).unwrap_or_default();
         list_types(&mut value, "");
+        if let Some(versions) = value
+            .pointer_mut("/spec/versions")
+            .and_then(|v| v.as_array_mut())
+        {
+            versions.push(retired_version());
+        }
         if let Ok(marked) = serde_json::from_value(value) {
             *crd = marked;
         }
     }
     crds
+}
+
+/// The version of 0.4 and earlier. The API server keeps a version as long as objects may be stored
+/// in it, so it stays readable; writes are refused, because their old fields would be dropped.
+fn retired_version() -> serde_json::Value {
+    serde_json::json!({
+        "name": "v1alpha1",
+        "served": true,
+        "storage": false,
+        "deprecated": true,
+        "deprecationWarning": format!("{GROUP}/v1alpha1 can only be read; use {API_VERSION}"),
+        "schema": {"openAPIV3Schema": {
+            "type": "object",
+            "required": ["spec"],
+            "properties": {"spec": {
+                "type": "object",
+                "x-kubernetes-preserve-unknown-fields": true,
+                "x-kubernetes-validations": [{
+                    "rule": "false",
+                    "message": "v1alpha1 is no longer accepted; convert the manifest with: fastwaf migrate v1beta1",
+                }],
+            }},
+            "x-kubernetes-preserve-unknown-fields": true,
+        }},
+        "subresources": {"status": {}},
+    })
 }
 
 /// Says how server-side apply merges the lists that do not say it themselves: lists of names,

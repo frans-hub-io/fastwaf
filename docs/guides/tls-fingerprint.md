@@ -6,7 +6,7 @@ Programs differ in how they open a TLS connection: which cipher suites, extensio
 policy can recognise a tool by it.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

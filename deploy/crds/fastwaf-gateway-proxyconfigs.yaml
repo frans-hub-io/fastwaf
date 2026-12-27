@@ -26,13 +26,13 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1beta1
     served: true
     storage: true
     schema:
       openAPIV3Schema:
         type: object
-        description: Settings of the proxies of a Gateway, named by parametersRef of a GatewayClass or by spec.infrastructure.parametersRef of a Gateway. Alpha; fields may change. The object that names it reports whether it is valid.
+        description: Settings of the proxies of a Gateway, named by parametersRef of a GatewayClass or by spec.infrastructure.parametersRef of a Gateway. The object that names it reports whether it is valid.
         required:
         - spec
         properties:
@@ -135,3 +135,21 @@ spec:
                       enum:
                       - LoadBalancer
                       - ClusterIP
+  - name: v1alpha1
+    served: true
+    storage: false
+    deprecated: true
+    deprecationWarning: fastwaf.franshub.io/v1alpha1 can only be read; use fastwaf.franshub.io/v1beta1
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            x-kubernetes-validations:
+            - rule: "false"
+              message: "v1alpha1 is no longer accepted; convert the manifest with: fastwaf migrate v1beta1"
+        x-kubernetes-preserve-unknown-fields: true

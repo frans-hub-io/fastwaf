@@ -421,14 +421,14 @@ mod tests {
     use fastwaf_ir::RuleSet;
 
     const POLICIES: &str = r#"
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults: {mode: Monitor}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: billing-api, namespace: billing}
 spec:

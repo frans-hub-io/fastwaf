@@ -33,7 +33,7 @@ fn accepted(r: &OfflineResult) -> (String, String) {
 
 fn policy(defaults: &str) -> String {
     format!(
-        "apiVersion: fastwaf.franshub.io/v1alpha1
+        "apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {{name: orders, namespace: shop}}
 spec:

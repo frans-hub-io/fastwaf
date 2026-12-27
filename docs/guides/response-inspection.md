@@ -4,7 +4,7 @@ FastWAF can check what your application sends back: against its OpenAPI document
 for error details such as stack traces.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:
@@ -30,7 +30,7 @@ spec:
             action: Mask
         leaks: {action: Replace}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata: {name: orders, namespace: shop}
 spec:

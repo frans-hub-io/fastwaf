@@ -389,15 +389,18 @@ fn renamed(fields: &Map<String, Value>, old: &str, value: &Value) -> Option<(Str
     Some((new.to_owned(), value))
 }
 
+fn ours(d: &Value) -> bool {
+    d["apiVersion"]
+        .as_str()
+        .and_then(|v| v.split_once('/'))
+        .is_some_and(|(group, _)| group == GROUP)
+}
+
 /// Rewrites the FastWAF objects among the documents; the others stay as they are.
 pub fn convert(docs: &mut [Value]) -> Vec<ReportItem> {
     let mut report = Vec::new();
     for d in docs {
-        let ours = d["apiVersion"]
-            .as_str()
-            .and_then(|v| v.split_once('/'))
-            .is_some_and(|(group, _)| group == GROUP);
-        if !ours {
+        if !ours(d) {
             continue;
         }
         let text = |p: &str| d.pointer(p).and_then(Value::as_str).unwrap_or_default();
@@ -421,6 +424,9 @@ pub fn convert(docs: &mut [Value]) -> Vec<ReportItem> {
 /// need attention (the output is still written), 2 for an input error.
 pub fn run_v1beta1(args: &V1beta1Args) -> ExitCode {
     let done = read_document_files(&args.files).and_then(|mut docs| {
+        if !docs.iter().any(ours) {
+            return Err("the input has no FastWAF objects".to_owned());
+        }
         let report = convert(&mut docs);
         let text = yaml(&docs)?;
         match &args.out {

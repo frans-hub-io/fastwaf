@@ -412,7 +412,7 @@ fn at(offset: chrono::Duration) -> String {
 
 fn listener_override(name: &str, section: &str, mode: &str, expires: &str, reason: &str) -> Value {
     json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1",
+        "apiVersion": "fastwaf.franshub.io/v1beta1",
         "kind": "FastWafListenerOverride",
         "metadata": {"namespace": APP, "name": name},
         "spec": {
@@ -433,7 +433,7 @@ fn listener_policy(name: &str, targets: Value, limits: Option<Value>, udp: Optio
         spec["udp"] = u;
     }
     json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1",
+        "apiVersion": "fastwaf.franshub.io/v1beta1",
         "kind": "FastWafListenerPolicy",
         "metadata": {"namespace": APP, "name": name},
         "spec": spec
@@ -442,7 +442,7 @@ fn listener_policy(name: &str, targets: Value, limits: Option<Value>, udp: Optio
 
 fn broker_policy(name: &str, target: &str, mqtt: Value) -> Value {
     json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1",
+        "apiVersion": "fastwaf.franshub.io/v1beta1",
         "kind": "FastWafBrokerPolicy",
         "metadata": {"namespace": APP, "name": name},
         "spec": {
@@ -578,7 +578,7 @@ async fn http_checks(admin: &Client) {
 
     let config = |spec: Value| {
         json!({
-            "apiVersion": "fastwaf.franshub.io/v1alpha1",
+            "apiVersion": "fastwaf.franshub.io/v1beta1",
             "kind": "FastWafProxyConfig",
             "metadata": {"namespace": APP, "name": "proxies"},
             "spec": spec

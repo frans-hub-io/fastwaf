@@ -149,7 +149,7 @@ fn policy(defaults: &str) -> String {
     let body: String = defaults.lines().map(|l| format!("    {l}\n")).collect();
     format!(
         r#"
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {{name: orders, namespace: shop}}
 spec:
@@ -346,7 +346,7 @@ async fn references_must_have_the_right_type() {
         ),
     ] {
         let text = format!(
-            "{}---\napiVersion: fastwaf.franshub.io/v1alpha1\n{object}\n",
+            "{}---\napiVersion: fastwaf.franshub.io/v1beta1\n{object}\n",
             policy(defaults)
         );
         let r = offline::run(input(&text)).await.unwrap();

@@ -25,7 +25,7 @@ the authors of policies may set up.
 ## Name the endpoints
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: hooks, namespace: shop}
 spec:

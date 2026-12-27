@@ -4,7 +4,7 @@ FastWAF parses GraphQL requests, limits their depth and cost, and inspects the v
 any other input.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:
@@ -20,7 +20,7 @@ spec:
         fieldCosts: {Query.search: 50}
         unknownField: Block
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata: {name: orders-graphql, namespace: shop}
 spec:

@@ -4,7 +4,7 @@ A limit can count per user of a signed token (`key: JWTClaim`) or per API key (`
 address.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

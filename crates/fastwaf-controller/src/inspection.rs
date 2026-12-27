@@ -350,7 +350,7 @@ impl Builder {
         let Some(mode) = ri.body_mode else {
             self.cx.errors.push(bad(
                 "/responseInspection/bodyMode",
-                "bodyMode is required: buffered or streamed",
+                "bodyMode is required: Buffered or Streamed",
             ));
             return;
         };
@@ -609,7 +609,7 @@ impl Builder {
                 match score.and_then(|p| p.score) {
                     Some(n) => PromptInjectionIr::Score(self.cx.int(Some(n), at, 1)),
                     None => {
-                        self.cx.errors.push(bad(at, "action score requires score"));
+                        self.cx.errors.push(bad(at, "action Score requires score"));
                         return;
                     }
                 }
@@ -702,7 +702,7 @@ impl Builder {
             _ => {
                 self.cx.errors.push(bad(
                     at,
-                    "action tag requires only tag, action score only score, the others neither",
+                    "action Tag requires only tag, action Score only score, the others neither",
                 ));
                 return None;
             }
@@ -1012,7 +1012,7 @@ impl Builder {
                 _ => {
                     self.cx.errors.push(bad(
                         &at,
-                        "action tag requires only tag, action score only score, the others neither",
+                        "action Tag requires only tag, action Score only score, the others neither",
                     ));
                     continue;
                 }

@@ -2,7 +2,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafListenerOverride` (plural `fastwaflisteneroverrides`, short name `fwlo`) |
 | Scope | Namespaced |
 | Categories | `fastwaf` |
@@ -74,7 +74,7 @@ What a mode change does to open connections is in [Policy freshness](../policy-f
 ## Example
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafListenerOverride
 metadata:
   name: broker-migration

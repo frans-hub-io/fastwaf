@@ -3,7 +3,7 @@
 A policy can act on clients whose address is on a list, with an action per category.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:
@@ -18,7 +18,7 @@ spec:
         hosting: {action: Score, score: 2}
         partner: {action: Tag, tag: partner}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRuleSet
 metadata: {name: partners-and-scanners, namespace: shop}
 spec:

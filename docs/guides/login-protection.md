@@ -4,7 +4,7 @@ Login protection counts failed logins and acts when there are too many: against 
 against trying stolen passwords on many accounts.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: accounts, namespace: shop}
 spec:

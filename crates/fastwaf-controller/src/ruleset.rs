@@ -1,4 +1,4 @@
-//! `FastWafRuleSet` (`fastwaf.franshub.io/v1alpha1`): rules in the native format, either
+//! `FastWafRuleSet` (`fastwaf.franshub.io/v1beta1`): rules in the native format, either
 //! custom signatures (`signatures.ruleSetRefs`) or a CVE rule pack (`virtualPatchRefs`), or
 //! address lists by category (`ipReputation.ruleSetRefs`).
 //!
@@ -33,7 +33,7 @@ pub const LABEL_DEFAULT_PACK: &str = "fastwaf.franshub.io/default-pack";
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "fastwaf.franshub.io",
-    version = "v1alpha1",
+    version = "v1beta1",
     kind = "FastWafRuleSet",
     plural = "fastwafrulesets",
     shortname = "fwrs",

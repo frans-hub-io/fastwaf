@@ -353,7 +353,7 @@ async fn one_filter_takes_the_strictest_settings_of_its_routes() {
     assert!(
         plan.warnings[&PolicyKey::new("infra", "edge")]
             .iter()
-            .any(|m| m.contains("failOpen does not hold")),
+            .any(|m| m.contains("FailOpen does not hold")),
         "{:?}",
         plan.warnings
     );

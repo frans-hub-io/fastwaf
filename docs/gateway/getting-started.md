@@ -169,7 +169,7 @@ Allow each device to publish and subscribe only under its own client id, deny ev
 
 ```sh
 kubectl -n iot apply -f - <<'YAML'
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafBrokerPolicy
 metadata:
   name: telemetry

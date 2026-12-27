@@ -4,7 +4,7 @@ With the protobuf descriptors of your services FastWAF decodes gRPC, gRPC-Web an
 field.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: stock, namespace: shop}
 spec:
@@ -17,7 +17,7 @@ spec:
         maxMessageBytes: 1Mi
         unknownMethod: Block
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata: {name: stock-grpc, namespace: shop}
 spec:

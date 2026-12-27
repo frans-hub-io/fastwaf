@@ -203,7 +203,7 @@ Roles and their bindings are `FastWafConsoleAccess` objects in the console's nam
 the console. Nobody gets in without a binding, so apply the first one after the installation:
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafConsoleAccess
 metadata:
   name: platform
