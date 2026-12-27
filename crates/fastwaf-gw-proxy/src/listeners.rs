@@ -1072,6 +1072,8 @@ struct Accepted {
     peer_cert: Option<fastwaf_gw_model::policy::PeerCert>,
     /// `notAfter` of the client certificate, unix seconds.
     client_expires: Option<i64>,
+    /// JA4 of the client of a Terminate connection.
+    ja4: Option<fastwaf_core::Ja4>,
     /// The rustls share of a Terminate connection ([`crate::tls::TLS_CONN_RESERVE`]) and its
     /// client chain, held until the connection closes.
     _tls_budget: Option<Reservation>,
@@ -1104,6 +1106,7 @@ async fn serve_conn(
             peer: None,
             peer_cert: None,
             client_expires: None,
+            ja4: None,
             _tls_budget: None,
         }
     };
@@ -1263,6 +1266,7 @@ async fn serve_http(
         local_port: conn.key.port,
         tls: matches!(a.client, Client::Tls(_)),
         tls_scope,
+        tls_fingerprint: a.ja4.map(|j| j.as_str().into()),
     };
     let drain = conn.drain.clone();
     let summary = match a.client {
@@ -1429,6 +1433,7 @@ async fn accept_tls(
         peer,
         peer_cert,
         client_expires,
+        ja4: None,
         _tls_budget: tls_budget,
     };
     if listener.tls_mode == Some(TlsMode::Passthrough) {
@@ -1468,13 +1473,15 @@ async fn accept_tls(
         return Err("admission");
     };
     let timeout = Duration::from_millis(u64::from(tls_settings.handshake_ms));
-    let tls = match terminate(Prefixed::new(prefix, stream), config, timeout).await {
+    let stream = Prefixed::new(prefix, stream).recording();
+    let mut tls = match terminate(stream, config, timeout).await {
         Ok(t) => t,
         Err(r) => {
             handshake(r);
             return Err("tls");
         }
     };
+    let ja4 = crate::ja4::of_records(&tls.get_mut().0.take_seen());
     let session = tls.get_ref().1;
     let chain = session.peer_certificates().unwrap_or_default();
     let client_expires = match chain.first().map(|leaf| crate::certid::not_after(leaf)) {
@@ -1517,15 +1524,18 @@ async fn accept_tls(
             chain: chain.to_vec(),
             verified,
         });
-    Ok(accepted(
-        Client::Tls(Box::new(tls)),
-        sni,
-        sans,
-        peer,
-        peer_cert,
-        client_expires,
-        Some(tls_budget),
-    ))
+    Ok(Accepted {
+        ja4,
+        ..accepted(
+            Client::Tls(Box::new(tls)),
+            sni,
+            sans,
+            peer,
+            peer_cert,
+            client_expires,
+            Some(tls_budget),
+        )
+    })
 }
 
 /// Routes an accepted connection and forwards it: raw, or through the MQTT host when the

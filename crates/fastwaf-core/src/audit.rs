@@ -249,6 +249,9 @@ pub struct AuditRequest {
     /// Autonomous system number of the client IP, with a network database.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_asn: Option<u32>,
+    /// JA4 fingerprint of the TLS client, on FastWAF's own gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_ja4: Option<crate::Ja4>,
     /// Request content type.
     pub content_type: Option<String>,
     /// Body bytes seen.
@@ -644,6 +647,7 @@ mod tests {
                 client_ip_source: Some(ClientIpSource::XForwardedFor(1)),
                 client_country: None,
                 client_asn: None,
+                client_ja4: None,
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec![],

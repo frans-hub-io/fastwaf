@@ -77,6 +77,7 @@ fn stubs() -> PluginRegistry {
         (ids::IP_REPUTATION, read::<plugins::IpReputationIr>),
         (ids::IP_REPUTATION_SET, read::<plugins::IpSetIr>),
         (ids::GEO, read::<plugins::GeoIr>),
+        (ids::TLS_FINGERPRINT, read::<plugins::TlsFingerprintIr>),
         (ids::ADAPTIVE, read::<plugins::AdaptiveIr>),
     ] {
         r.detectors.push(Arc::new(Stub(id, f)));
@@ -157,6 +158,7 @@ async fn the_examples_of_the_guides_compile() {
         ("ddos-protection", vec![ids::ADAPTIVE]),
         ("geo", vec![ids::GEO]),
         ("graphql", vec![ids::GRAPHQL]),
+        ("tls-fingerprint", vec![ids::TLS_FINGERPRINT]),
         ("grpc", vec![ids::GRPC]),
         (
             "ip-reputation",
@@ -181,7 +183,10 @@ async fn the_examples_of_the_guides_compile() {
         let r = offline::run(input(example)).await.unwrap();
         assert!(r.failures().is_empty(), "{name}: {:?}", r.failures());
         assert_eq!(plugin_ids(&route_policy(&r)), want, "{name}");
-        if name != "shared-rate-limits" {
+        if name == "tls-fingerprint" {
+            // The offline tools plan for the gateways of others.
+            assert!(warnings(&r).contains("policy.featureInactive"), "{name}");
+        } else if name != "shared-rate-limits" {
             assert_eq!(warnings(&r), "null", "{name}");
         }
     }

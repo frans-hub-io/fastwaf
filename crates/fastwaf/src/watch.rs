@@ -463,6 +463,7 @@ mod tests {
             client_ip: Some("192.0.2.7".parse().expect("ip")),
             country: "UA".parse().ok(),
             asn: Some(64496),
+            ja4: None,
             method: "GET".into(),
             host: "a.example".into(),
             path: path.into(),

@@ -1,14 +1,13 @@
 //! Rules on the country and network of the client (`geo`). The data plane looks both up; an
 //! address without an entry has the country `ZZ` and the network 0, so that a rule can name it.
 
-use fastwaf_core::diag::codes;
 use fastwaf_core::{
-    CompileError, CompiledGuard, Country, Diagnostic, Feature, GuardDecision, GuardHit, HeadFacts,
-    PluginContext, Reason, RequestGuard,
+    CompileError, CompiledGuard, Country, Feature, GuardDecision, HeadFacts, PluginContext, Reason,
+    RequestGuard,
 };
 use fastwaf_ir::plugins::{GeoIr, ReputationActionIr, ids};
 
-use crate::guard::valid_tag;
+use crate::guard::{Acting, invalid_rule, order, react};
 
 /// The `geo` plugin.
 pub struct Geo;
@@ -22,14 +21,10 @@ struct Rule {
     action: ReputationActionIr,
 }
 
-/// Blocking rules first.
 struct Compiled(Vec<Rule>);
 
 fn invalid(m: impl std::fmt::Display) -> CompileError {
-    CompileError::from_diagnostic(Diagnostic::error(
-        codes::POLICY_INVALID,
-        format!("geo: {m}"),
-    ))
+    invalid_rule(ids::GEO, m)
 }
 
 fn countries(list: &[String]) -> Result<Vec<Country>, String> {
@@ -60,9 +55,6 @@ impl RequestGuard for Geo {
         let mut rules = Vec::with_capacity(ir.rules.len());
         for r in ir.rules {
             let bad = |m: String| invalid(format!("rule {}: {m}", r.name));
-            if matches!(&r.action, ReputationActionIr::Tag(t) if !valid_tag(t)) {
-                return Err(bad("not a valid tag".into()));
-            }
             let rule = Rule {
                 id: format!("geo.{}", r.name),
                 countries: countries(&r.countries).map_err(bad)?,
@@ -80,7 +72,7 @@ impl RequestGuard for Geo {
             }
             rules.push(rule);
         }
-        rules.sort_by_key(|r| r.action != ReputationActionIr::Block);
+        order(ids::GEO, &mut rules)?;
         Ok(Box::new(Compiled(rules)))
     }
 }
@@ -97,6 +89,16 @@ impl Rule {
     }
 }
 
+impl Acting for Rule {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn action(&self) -> &ReputationActionIr {
+        &self.action
+    }
+}
+
 impl CompiledGuard for Compiled {
     fn check(&self, head: &HeadFacts<'_>) -> GuardDecision {
         let geo = head.tx.client_geo;
@@ -104,33 +106,7 @@ impl CompiledGuard for Compiled {
             geo.country.unwrap_or(Country::UNKNOWN),
             geo.asn.unwrap_or(0),
         );
-        let mut hits = Vec::new();
-        for r in self.0.iter().filter(|r| r.matches(country, asn)) {
-            let mut hit = GuardHit {
-                rule: r.id.clone(),
-                family: "geo",
-                score: 0,
-                tag: None,
-            };
-            match &r.action {
-                ReputationActionIr::Block => {
-                    return GuardDecision::Deny {
-                        hit,
-                        reason: Reason::Geo,
-                        code: "geo.block",
-                        retry_after: None,
-                    };
-                }
-                ReputationActionIr::Log => {}
-                ReputationActionIr::Tag(t) => hit.tag = Some(t.clone()),
-                ReputationActionIr::Score(n) => hit.score = *n,
-            }
-            hits.push(hit);
-        }
-        if hits.is_empty() {
-            GuardDecision::Pass
-        } else {
-            GuardDecision::Note(hits)
-        }
+        let matching = self.0.iter().filter(|r| r.matches(country, asn));
+        react(matching, "geo", Reason::Geo, "geo.block")
     }
 }

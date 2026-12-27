@@ -90,3 +90,98 @@ pub fn parse_client_hello_sni(payload: &[u8]) -> Result<Option<String>, BadHello
     }
     Ok(None)
 }
+
+/// What a TLS fingerprint is made of. GREASE values are left out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HelloFacts {
+    /// The highest version offered.
+    pub version: u16,
+    /// Cipher suites in the order sent.
+    pub ciphers: Vec<u16>,
+    /// Extension types in the order sent.
+    pub extensions: Vec<u16>,
+    /// Signature algorithms in the order sent.
+    pub signatures: Vec<u16>,
+    /// The first application protocol offered.
+    pub alpn: Option<Vec<u8>>,
+}
+
+/// Values reserved by RFC 8701, which clients send at random.
+fn is_grease(v: u16) -> bool {
+    let [a, b] = v.to_be_bytes();
+    a == b && a & 0x0f == 0x0a
+}
+
+fn values(list: &[u8]) -> Result<Vec<u16>, BadHello> {
+    if !list.len().is_multiple_of(2) {
+        return Err(BadHello);
+    }
+    Ok(list
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_be_bytes(*c))
+        .filter(|v| !is_grease(*v))
+        .collect())
+}
+
+/// Joins the handshake messages of the TLS records at the start of `records`. It stops at the
+/// first byte that is not part of a complete handshake record.
+pub fn handshake_bytes(records: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(records.len());
+    let mut r = Reader { b: records };
+    while let Ok(22) = r.u8() {
+        let Ok(part) = r.take(2).and_then(|_| r.vec16()) else {
+            break;
+        };
+        out.extend_from_slice(part);
+    }
+    out
+}
+
+/// Reads what a fingerprint needs from the ClientHello at the start of `payload`.
+pub fn parse_client_hello_facts(payload: &[u8]) -> Result<HelloFacts, BadHello> {
+    let mut r = Reader { b: payload };
+    if r.u8()? != 1 {
+        return Err(BadHello);
+    }
+    let high = r.u8()?;
+    let len = (high << 16) | r.u16()?;
+    let mut r = Reader { b: r.take(len)? };
+    let legacy = r.take(2)?;
+    let mut facts = HelloFacts {
+        version: u16::from_be_bytes([legacy[0], legacy[1]]),
+        ..HelloFacts::default()
+    };
+    r.take(32)?;
+    r.vec8()?;
+    facts.ciphers = values(r.vec16()?)?;
+    r.vec8()?;
+    if r.b.is_empty() {
+        return Ok(facts);
+    }
+    let mut ext = Reader { b: r.vec16()? };
+    while !ext.b.is_empty() {
+        let kind = ext.take(2)?;
+        let kind = u16::from_be_bytes([kind[0], kind[1]]);
+        let mut data = Reader { b: ext.vec16()? };
+        if is_grease(kind) {
+            continue;
+        }
+        facts.extensions.push(kind);
+        match kind {
+            0x000d => facts.signatures = values(data.vec16()?)?,
+            0x0010 => {
+                let mut names = Reader { b: data.vec16()? };
+                facts.alpn = Some(names.vec8()?.to_vec());
+            }
+            0x002b => {
+                if let Some(v) = values(data.vec8()?)?.into_iter().max() {
+                    facts.version = v;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(facts)
+}

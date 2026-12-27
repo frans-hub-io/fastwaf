@@ -291,6 +291,7 @@ impl Setup {
                         local_port: addr.port(),
                         tls: false,
                         tls_scope: None,
+                        tls_fingerprint: None,
                     };
                     proxy.serve(stream, conn, protocol, listener, drain).await
                 });
@@ -315,6 +316,7 @@ impl Running {
                     local_port: addr.port(),
                     tls: false,
                     tls_scope: None,
+                    tls_fingerprint: None,
                 };
                 tokio::spawn(async move {
                     proxy

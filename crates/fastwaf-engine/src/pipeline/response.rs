@@ -390,6 +390,7 @@ impl Transaction {
             headers: &view.headers,
             client_ip: view.client_ip,
             client_geo: self.client_geo,
+            client_ja4: self.client_ja4,
             operation_id: op.as_deref(),
         });
         self.view = Some(view);

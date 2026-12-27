@@ -2,21 +2,28 @@
 //!
 //! - [`reputation`]: the client address against a compiled address set (`ip-reputation`);
 //! - [`geo`]: the country and network of the client (`geo`);
+//! - [`fingerprint`]: the TLS fingerprint of the client (`tls-fingerprint`);
 //! - [`adaptive`]: layer-7 protection against a learned baseline (`adaptive-protection`).
 
 pub mod adaptive;
+pub mod fingerprint;
 pub mod geo;
 pub mod reputation;
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
-use fastwaf_core::{Digest, PluginRegistry};
+use fastwaf_core::diag::codes;
+use fastwaf_core::{
+    CompileError, Diagnostic, Digest, GuardDecision, GuardHit, PluginRegistry, Reason,
+};
+use fastwaf_ir::plugins::ReputationActionIr;
 
 /// Registers the guards.
 pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(reputation::IpReputation));
     registry.guards.push(Arc::new(geo::Geo));
+    registry.guards.push(Arc::new(fingerprint::TlsFingerprint));
     registry.guards.push(Arc::new(adaptive::AdaptiveProtection));
 }
 
@@ -26,6 +33,68 @@ fn valid_tag(t: &str) -> bool {
         && t.len() <= 64
         && t.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+}
+
+fn invalid_rule(plugin: &str, m: impl std::fmt::Display) -> CompileError {
+    CompileError::from_diagnostic(Diagnostic::error(
+        codes::POLICY_INVALID,
+        format!("{plugin}: {m}"),
+    ))
+}
+
+/// A rule with an action.
+trait Acting {
+    /// What the audit log shows.
+    fn id(&self) -> &str;
+    fn action(&self) -> &ReputationActionIr;
+}
+
+/// Checks the tags of `rules` and puts those that block first.
+fn order<R: Acting>(plugin: &str, rules: &mut [R]) -> Result<(), CompileError> {
+    for r in rules.iter() {
+        if matches!(r.action(), ReputationActionIr::Tag(t) if !valid_tag(t)) {
+            return Err(invalid_rule(plugin, format!("{}: not a valid tag", r.id())));
+        }
+    }
+    rules.sort_by_key(|r| *r.action() != ReputationActionIr::Block);
+    Ok(())
+}
+
+/// Does what every rule of `matching` says; the first that blocks ends it.
+fn react<'a, R: Acting + 'a>(
+    matching: impl Iterator<Item = &'a R>,
+    family: &'static str,
+    reason: Reason,
+    code: &'static str,
+) -> GuardDecision {
+    let mut hits = Vec::new();
+    for r in matching {
+        let mut hit = GuardHit {
+            rule: r.id().to_owned(),
+            family,
+            score: 0,
+            tag: None,
+        };
+        match r.action() {
+            ReputationActionIr::Block => {
+                return GuardDecision::Deny {
+                    hit,
+                    reason,
+                    code,
+                    retry_after: None,
+                };
+            }
+            ReputationActionIr::Log => {}
+            ReputationActionIr::Tag(t) => hit.tag = Some(t.clone()),
+            ReputationActionIr::Score(n) => hit.score = *n,
+        }
+        hits.push(hit);
+    }
+    if hits.is_empty() {
+        GuardDecision::Pass
+    } else {
+        GuardDecision::Note(hits)
+    }
 }
 
 /// Values shared by every policy (and by the next snapshot) that names the same object.

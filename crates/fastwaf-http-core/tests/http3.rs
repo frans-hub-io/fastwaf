@@ -604,6 +604,7 @@ async fn tcp_responses_offer_http3() {
             local_port: 443,
             tls,
             tls_scope: None,
+            tls_fingerprint: None,
         };
         let (proxy, listener) = (p.proxy.clone(), p.listener.clone());
         tokio::spawn(async move {

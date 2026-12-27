@@ -360,6 +360,9 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     if s.geo.is_some() {
         out.push("geo");
     }
+    if s.tls_fingerprint.is_some() {
+        out.push("tlsFingerprint");
+    }
     if s.ddos_protection.is_some() {
         out.push("ddosProtection");
     }

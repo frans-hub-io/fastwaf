@@ -160,6 +160,7 @@ impl Gateway {
             local_port: 80,
             tls: false,
             tls_scope: None,
+            tls_fingerprint: None,
         };
         let stop = CancellationToken::new();
         let task = tokio::spawn(async move {

@@ -270,6 +270,7 @@ mod tests {
                 client_ip_source: None,
                 client_country: None,
                 client_asn: None,
+                client_ja4: None,
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec!["q".into()],

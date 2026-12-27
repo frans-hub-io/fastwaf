@@ -565,6 +565,30 @@ Validation rules (CEL, evaluated by the API server):
 | `timeouts.messageTimeout` | `duration(self) >= duration('50ms') && duration(self) <= duration('5s')` | messageTimeout must be between 50ms and 5s |
 | `timeouts.requestCpuBudget` | `duration(self) >= duration('1ms')` | requestCpuBudget must be at least 1ms |
 
+### tlsFingerprint
+
+Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `tlsFingerprint` | object |  |  |  |  |
+| `tlsFingerprint.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `tlsFingerprint.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `block` refuses the request. |
+| `tlsFingerprint.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `tlsFingerprint.rules[].ja4` | []string |  |  | minItems 1; maxItems 500 | The client has one of these JA4 fingerprints. An entry may be the beginning of a fingerprint before `*`; `none` is a client without one. |
+| `tlsFingerprint.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`. |
+| `tlsFingerprint.rules[].notJa4` | []string |  |  | minItems 1; maxItems 500 | The client has none of these fingerprints. A client without one matches, unless `none` is listed. |
+| `tlsFingerprint.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `tlsFingerprint.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `tlsFingerprint.rules[]` | `has(self.ja4) != has(self.notJa4)` | a rule needs either ja4 or notJa4 |
+| `tlsFingerprint.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `tlsFingerprint.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+
 ### virtualPatchDefaults
 
 Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out

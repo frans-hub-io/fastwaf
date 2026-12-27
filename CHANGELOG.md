@@ -15,6 +15,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `geo` in a policy: rules on the country and the network (autonomous system) of the client, with address databases that
   you mount through the chart values `geo.*`. The audit log and `fastwaf watch` show the country and network of clients.
   See [Country and network rules](docs/guides/geo.md).
+- `tlsFingerprint` in a policy: rules on the JA4 fingerprint of the TLS client, on FastWAF's own gateway. The audit log and
+  `fastwaf watch -o json` show the fingerprint. See [TLS fingerprint rules](docs/guides/tls-fingerprint.md).
 
 ### Changed
 

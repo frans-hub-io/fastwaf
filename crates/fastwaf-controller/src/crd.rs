@@ -330,6 +330,9 @@ pub struct PolicySettings {
     /// Rules on the country and the network (autonomous system) of the client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geo: Option<GeoSpec>,
+    /// Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_fingerprint: Option<TlsFingerprintSpec>,
     /// Adaptive layer-7 protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddos_protection: Option<DdosProtectionSpec>,

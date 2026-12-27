@@ -232,6 +232,8 @@ pub struct Facts {
     pub client_ip_source: Option<ClientIpSource>,
     /// Country and network of the client IP, looked up when the exchange begins.
     pub client_geo: fastwaf_core::ClientGeo,
+    /// TLS fingerprint of the client.
+    pub client_ja4: Option<fastwaf_core::Ja4>,
     /// Private peer with forwarding headers FastWAF did not use ([`crate::client_ip`]).
     pub client_ip_shared_peer: bool,
     /// Media type of `content-type`, without parameters.
@@ -297,6 +299,7 @@ impl Facts {
             client_ip: head.client_ip,
             client_ip_source: head.client_ip.map(|_| ClientIpSource::Peer),
             client_geo: fastwaf_core::ClientGeo::default(),
+            client_ja4: None,
             client_ip_shared_peer: false,
             content_type,
             gateway_request_id: head
@@ -438,6 +441,7 @@ impl Exchange {
                 }
                 tx.set_wall_ceiling(shared.limiter.wall_ceiling());
                 tx.set_client_geo(facts.client_geo);
+                tx.set_client_ja4(facts.client_ja4);
                 if facts.observe {
                     tx.observe_only();
                 }
@@ -1204,6 +1208,7 @@ impl Record {
             client_ip: self.facts.client_ip,
             country: self.facts.client_geo.country,
             asn: self.facts.client_geo.asn,
+            ja4: self.facts.client_ja4,
             method: self.facts.method.clone(),
             host: self.facts.host.clone(),
             path,
@@ -1545,6 +1550,7 @@ impl Record {
                 client_ip_source: self.facts.client_ip_source.clone(),
                 client_country: self.facts.client_geo.country,
                 client_asn: self.facts.client_geo.asn,
+                client_ja4: self.facts.client_ja4,
                 content_type: self.facts.content_type.clone(),
                 body_bytes: self.body_bytes,
                 query_names: tx

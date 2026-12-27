@@ -169,6 +169,7 @@ async fn the_inspector_gets_the_context_of_the_table_and_the_rule_number() {
         local_port: 443,
         tls: true,
         tls_scope: Some(TlsScope::new(|host| host == "a.example")),
+        tls_fingerprint: None,
     };
     for want in ["one", "two"] {
         let response = send(&proxy, &listener, conn.clone(), &get("A.example:443", "/")).await;

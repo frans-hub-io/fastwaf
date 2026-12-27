@@ -130,6 +130,7 @@ async fn start(
         local_port: 80,
         tls: false,
         tls_scope: None,
+        tls_fingerprint: None,
     };
     let drain = CancellationToken::new();
     let token = drain.clone();

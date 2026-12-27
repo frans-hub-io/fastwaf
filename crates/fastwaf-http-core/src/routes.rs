@@ -905,6 +905,7 @@ mod tests {
             client: "198.51.100.1".parse().unwrap(),
             client_source: crate::ClientSource::Peer,
             peer: "198.51.100.1:1".parse().unwrap(),
+            tls_fingerprint: None,
             matched: None,
             authentication: Authentication::None,
             te_trailers: false,
@@ -1113,6 +1114,7 @@ mod tests {
             local_port: 8080,
             tls: false,
             tls_scope: None,
+            tls_fingerprint: None,
         };
         let location = |scheme: Option<&str>, port: Option<u16>, path: Option<PathModifier>| {
             let t = RouteTable::compile(&[route(

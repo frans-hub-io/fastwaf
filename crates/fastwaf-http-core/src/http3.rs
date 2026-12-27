@@ -353,6 +353,7 @@ impl Proxy {
                     local_port,
                     tls: true,
                     tls_scope: site.tls_scope,
+                    tls_fingerprint: None,
                 };
                 let _site = site.held;
                 let serving = Serving {

@@ -624,6 +624,7 @@ pub struct Transaction {
     text_plain_sniff: bool,
     view: Option<ViewFacts>,
     client_geo: fastwaf_core::ClientGeo,
+    client_ja4: Option<fastwaf_core::Ja4>,
     static_rule: Option<String>,
     skip_inspection: bool,
     /// The path as sent resolves to the routing form the same way on every server
@@ -727,6 +728,7 @@ impl Transaction {
             oversize_allowed: false,
             uninspected_body: false,
             client_geo: fastwaf_core::ClientGeo::default(),
+            client_ja4: None,
             budget: ScanBudget::unlimited(),
             cpu_budget: Duration::MAX,
             cpu_spent: Duration::ZERO,
@@ -817,6 +819,11 @@ impl Transaction {
     /// Sets the country and network of the client address, for guards. Before the head.
     pub fn set_client_geo(&mut self, geo: fastwaf_core::ClientGeo) {
         self.client_geo = geo;
+    }
+
+    /// Sets the TLS fingerprint of the client, for guards. Before the head.
+    pub fn set_client_ja4(&mut self, ja4: Option<fastwaf_core::Ja4>) {
+        self.client_ja4 = ja4;
     }
 
     /// Sets the reference of the binding the request resolved to (`httproute/<ns>/<name>/rule/0`,
@@ -1649,6 +1656,7 @@ impl Transaction {
                 headers: &view.headers,
                 client_ip: view.client_ip,
                 client_geo: self.client_geo,
+                client_ja4: self.client_ja4,
                 operation_id: op_id.as_deref(),
             };
             let mut out = Findings::new();

@@ -166,12 +166,16 @@ pub async fn first_byte(
     }
 }
 
+/// Bytes of a handshake kept for the fingerprint of the client. A longer ClientHello has none.
+pub const MAX_SEEN: usize = 8 * 1024;
+
 /// A stream that first returns bytes already read from it (a peeked ClientHello), then reads
 /// on. The replayed bytes are freed once they have been read.
 #[derive(Debug)]
 pub struct Prefixed<S> {
     prefix: Vec<u8>,
     pos: usize,
+    seen: Option<Vec<u8>>,
     inner: S,
 }
 
@@ -181,7 +185,27 @@ impl<S> Prefixed<S> {
         Prefixed {
             prefix,
             pos: 0,
+            seen: None,
             inner,
+        }
+    }
+
+    /// Keeps a copy of the first bytes read, at most [`MAX_SEEN`], until
+    /// [`Prefixed::take_seen`].
+    pub fn recording(mut self) -> Self {
+        self.seen = Some(Vec::new());
+        self
+    }
+
+    /// The first bytes read; nothing is kept from now on.
+    pub fn take_seen(&mut self) -> Vec<u8> {
+        self.seen.take().unwrap_or_default()
+    }
+
+    fn record(&mut self, read: &[u8]) {
+        if let Some(seen) = &mut self.seen {
+            let room = MAX_SEEN.saturating_sub(seen.len()).min(read.len());
+            seen.extend_from_slice(&read[..room]);
         }
     }
 
@@ -203,6 +227,7 @@ impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let me = self.get_mut();
+        let before = buf.filled().len();
         if me.pos < me.prefix.len() {
             let n = (me.prefix.len() - me.pos).min(buf.remaining());
             buf.put_slice(&me.prefix[me.pos..me.pos + n]);
@@ -211,9 +236,12 @@ impl<S: AsyncRead + Unpin> AsyncRead for Prefixed<S> {
                 me.prefix = Vec::new();
                 me.pos = 0;
             }
+            me.record(&buf.filled()[before..]);
             return Poll::Ready(Ok(()));
         }
-        Pin::new(&mut me.inner).poll_read(cx, buf)
+        let read = Pin::new(&mut me.inner).poll_read(cx, buf);
+        me.record(&buf.filled()[before..]);
+        read
     }
 }
 

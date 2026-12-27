@@ -2012,6 +2012,81 @@ spec:
                         - message: requestCpuBudget must be at least 1ms
                           rule: duration(self) >= duration('1ms')
                     type: object
+                  tlsFingerprint:
+                    description: Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        items:
+                          description: "`tlsFingerprint.rules[]`."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            ja4:
+                              description: |-
+                                The client has one of these JA4 fingerprints. An entry may be the beginning of a
+                                fingerprint before `*`; `none` is a client without one.
+                              items:
+                                pattern: ^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$
+                                type: string
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            notJa4:
+                              description: |-
+                                The client has none of these fingerprints. A client without one matches, unless `none`
+                                is listed.
+                              items:
+                                pattern: ^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$
+                                type: string
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: a rule needs either ja4 or notJa4
+                            rule: has(self.ja4) != has(self.notJa4)
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                    type: object
                   virtualPatchDefaults:
                     description: |-
                       Apply the CVE rule packs installed with FastWAF (default `true`). `false` leaves out
@@ -4180,6 +4255,81 @@ spec:
                         x-kubernetes-validations:
                         - message: requestCpuBudget must be at least 1ms
                           rule: duration(self) >= duration('1ms')
+                    type: object
+                  tlsFingerprint:
+                    description: Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        items:
+                          description: "`tlsFingerprint.rules[]`."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            ja4:
+                              description: |-
+                                The client has one of these JA4 fingerprints. An entry may be the beginning of a
+                                fingerprint before `*`; `none` is a client without one.
+                              items:
+                                pattern: ^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$
+                                type: string
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            notJa4:
+                              description: |-
+                                The client has none of these fingerprints. A client without one matches, unless `none`
+                                is listed.
+                              items:
+                                pattern: ^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$
+                                type: string
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: a rule needs either ja4 or notJa4
+                            rule: has(self.ja4) != has(self.notJa4)
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
                     type: object
                   virtualPatchDefaults:
                     description: |-

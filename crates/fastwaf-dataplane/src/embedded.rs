@@ -81,6 +81,8 @@ pub struct EmbeddedHead {
     pub client_ip: Option<IpAddr>,
     /// Where the client address came from.
     pub client_ip_source: Option<ClientIpSource>,
+    /// JA4 fingerprint of the TLS client.
+    pub client_ja4: Option<fastwaf_core::Ja4>,
     /// No body follows.
     pub end_of_stream: bool,
     /// The body is a gRPC stream of a gRPC route, which cannot be held back: it is passed
@@ -768,6 +770,7 @@ async fn run(
     };
     let mut facts = Facts::from_head(&request, shared.cfg.test_mode.ftw_markers);
     facts.client_ip_source = head.client_ip_source;
+    facts.client_ja4 = head.client_ja4;
     facts.observe = observe;
     facts.message_parts = head.grpc;
     let mut ex = Exchange::begin(

@@ -207,6 +207,7 @@ fn engine_head(head: &RequestHead, proxied: bool) -> EmbeddedHead {
         headers,
         client_ip: Some(head.client),
         client_ip_source: Some(client_source(head, proxied)),
+        client_ja4: head.tls_fingerprint.as_deref().and_then(|j| j.parse().ok()),
         end_of_stream: !head.body_inspectable,
         grpc: is_grpc(head),
     }

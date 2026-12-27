@@ -38,7 +38,7 @@ allows (`audit.allowSamplePermille`, default 0). The log target is `audit`. Cont
 | `adapter`, `gateway` | how the request arrived (`ext_proc`, `ext_authz`, `forward_auth`; `envoy-gateway`, `kgateway`, `istio`, `traefik`, ...) |
 | `binding` | `kind` (`route`, `glue`, `unmapped`) and `ref` |
 | `policy` | effective policy name, digest, the contributing policies with their generations, and the snapshot (epoch, sequence) |
-| `request` | method, host, normalized path without query (at most 256 bytes), matched route and operation id, client address (`clientIp`) and how it was found (`clientIpSource`, see below), its country and autonomous system (`clientCountry`, `clientAsn`, only with an [address database](../guides/geo.md#databases)), content type, body size, query parameter **names** |
+| `request` | method, host, normalized path without query (at most 256 bytes), matched route and operation id, client address (`clientIp`) and how it was found (`clientIpSource`, see below), its country and autonomous system (`clientCountry`, `clientAsn`, only with an [address database](../guides/geo.md#databases)), its TLS fingerprint (`clientJa4`, only on [FastWAF's own gateway](../guides/tls-fingerprint.md)), content type, body size, query parameter **names** |
 | `decision.action` | `allow`, `log`, `block`, or `tag` (allowed and tagged by a static `tag` rule, logged like `log`) |
 | `decision.tags` | only when present: the tags sent to the backend in `x-fastwaf-tags` |
 | `decision.enforcement` | `enforced`, `monitor`, `shadow` |

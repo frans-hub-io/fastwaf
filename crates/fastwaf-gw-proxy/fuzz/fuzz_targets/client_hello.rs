@@ -20,4 +20,11 @@ fuzz_target!(|data: &[u8]| {
         );
     }
     assert_eq!(first, hello::parse_client_hello_sni(data));
+    let joined = hello::handshake_bytes(data);
+    assert!(joined.len() <= data.len());
+    for bytes in [data, &joined] {
+        if let Ok(facts) = hello::parse_client_hello_facts(bytes) {
+            assert!(2 * (facts.ciphers.len() + facts.extensions.len()) <= bytes.len());
+        }
+    }
 });

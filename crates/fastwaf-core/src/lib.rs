@@ -25,6 +25,7 @@ pub mod finding;
 pub mod geo;
 pub mod guard;
 pub mod ids;
+pub mod ja4;
 pub mod message;
 pub mod names;
 pub mod phase;
@@ -57,6 +58,7 @@ pub use guard::{
 pub use ids::{
     Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,
 };
+pub use ja4::Ja4;
 pub use message::{
     CompiledMessageInspector, Message, MessageDirection, MessageInspector, MessageKind,
     MessageSession,

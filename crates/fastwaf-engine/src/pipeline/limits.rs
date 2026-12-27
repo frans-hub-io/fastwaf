@@ -33,6 +33,7 @@ impl LimitState {
                 Reason::AdaptiveProtection
                     | Reason::IpReputation
                     | Reason::Geo
+                    | Reason::TlsFingerprint
                     | Reason::RateLimited
             )
         })
@@ -84,6 +85,7 @@ impl Transaction {
                 headers: head.headers,
                 client_ip: head.client_ip,
                 client_geo: self.client_geo,
+                client_ja4: self.client_ja4,
                 operation_id: self.operation_id(),
             },
             query: &query,

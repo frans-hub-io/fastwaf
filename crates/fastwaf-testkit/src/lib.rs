@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    AdapterKind, BodyChunk, ClientGeo, GatewayKind, HeaderList, PendingOutcome, Phases,
+    AdapterKind, BodyChunk, ClientGeo, GatewayKind, HeaderList, Ja4, PendingOutcome, Phases,
     PluginRegistry, RequestHead, RequestId, ResponseChanges, ResponseHead, Step, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
@@ -99,7 +99,7 @@ pub fn begin(
     end_of_stream: bool,
 ) -> (Transaction, Step) {
     begin_from(
-        ClientGeo::default(),
+        (ClientGeo::default(), None),
         policy,
         method,
         path,
@@ -110,7 +110,7 @@ pub fn begin(
 
 /// [`begin`] with a country and network of the client.
 pub fn begin_from(
-    geo: ClientGeo,
+    (geo, ja4): (ClientGeo, Option<Ja4>),
     policy: &Arc<CompiledPolicy>,
     method: &str,
     path: &str,
@@ -129,6 +129,7 @@ pub fn begin_from(
     tx.set_wall_ceiling(Duration::from_secs(5));
     tx.set_route_key("httproute/demo/orders/rule/0".into());
     tx.set_client_geo(geo);
+    tx.set_client_ja4(ja4);
     let h = headers(head);
     let step = tx.on_request_headers(&RequestHead {
         method: method.as_bytes(),

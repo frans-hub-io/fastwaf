@@ -13,7 +13,8 @@ use fastwaf_ir::plugins::{
     AdaptiveIr, AiTrafficIr, ApiKeyIr, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr,
     GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
     LeakActionIr, LeaksIr, LlmIr, McpIr, PromptInjectionIr, RateLimitIdentityIr,
-    ReputationActionIr, ResponseModelIr, ResponseValidationIr, WebSocketIr, ids,
+    ReputationActionIr, ResponseModelIr, ResponseValidationIr, TlsFingerprintIr,
+    TlsFingerprintRuleIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
@@ -23,7 +24,8 @@ use crate::crd::{
     AiTrafficSpec, CheckActionSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec,
     DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
     OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
-    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, WebSocketSpec,
+    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, TlsFingerprintSpec,
+    WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -45,6 +47,8 @@ pub struct Documents {
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
+    /// The policy is for a gateway that does not tell the TLS fingerprint of its clients.
+    pub foreign_gateway: bool,
 }
 
 /// The plugin objects of one policy.
@@ -70,6 +74,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::AI_TRAFFIC => "protocols.ai",
         ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
         ids::GEO => "geo",
+        ids::TLS_FINGERPRINT => "tlsFingerprint",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -641,6 +646,44 @@ impl Builder {
         self.push(ids::GEO, &ir);
     }
 
+    fn tls_fingerprint(&mut self, t: &TlsFingerprintSpec, docs: &Documents) {
+        let mut ir = TlsFingerprintIr::default();
+        for (i, r) in t.rules.iter().flatten().enumerate() {
+            let at = format!("/tlsFingerprint/rules/{i}");
+            let Some(action) = self.reaction(&at, r.action, &r.tag, r.score) else {
+                continue;
+            };
+            let rule = TlsFingerprintRuleIr {
+                name: r.name.clone(),
+                ja4: r.ja4.clone().unwrap_or_default(),
+                not_ja4: r.not_ja4.clone().unwrap_or_default(),
+                action,
+            };
+            if rule.ja4.is_empty() == rule.not_ja4.is_empty() {
+                self.cx
+                    .errors
+                    .push(bad(&at, "a rule needs either ja4 or notJa4"));
+                continue;
+            }
+            ir.rules.push(rule);
+        }
+        if ir.rules.is_empty() {
+            self.inactive("tlsFingerprint", "it has no rules");
+            return;
+        }
+        if docs.foreign_gateway {
+            self.out.warnings.push(
+                Diagnostic::warning(
+                    codes::POLICY_FEATURE_INACTIVE,
+                    "tlsFingerprint: this gateway does not tell the fingerprint of its clients, so every client counts as `none`; only the gateway of FastWAF knows it",
+                )
+                .with_source("policy")
+                .with_pointer("/tlsFingerprint/rules"),
+            );
+        }
+        self.push(ids::TLS_FINGERPRINT, &ir);
+    }
+
     fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
         let Some(set) = &docs.addresses else {
             self.inactive("ipReputation", "it names no ruleSetRefs");
@@ -718,6 +761,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(g) = s.geo.as_ref().filter(|g| on(g.enabled)) {
         b.geo(g, docs);
     }
+    if let Some(t) = s.tls_fingerprint.as_ref().filter(|t| on(t.enabled)) {
+        b.tls_fingerprint(t, docs);
+    }
     if let Some(d) = s.ddos_protection.as_ref().filter(|d| on(d.enabled)) {
         let v = AdaptiveIr::default();
         let at = |f: &str| format!("/ddosProtection/{f}");
@@ -792,6 +838,7 @@ mod tests {
                 {"name": "here", "notCountries": ["UA", "ZZ"], "action": "block"},
                 {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
             ]},
+            "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
             "ddosProtection": {"mode": "enforce", "ratePercent": 400}
         }));
         let docs = Documents {
@@ -806,6 +853,7 @@ mod tests {
                 country: true,
                 network: false,
             },
+            foreign_gateway: true,
         };
         let b = build(&s, &docs).unwrap();
         assert_eq!(
@@ -821,6 +869,7 @@ mod tests {
                 ids::IP_REPUTATION,
                 ids::IP_REPUTATION_SET,
                 ids::GEO,
+                ids::TLS_FINGERPRINT,
                 ids::ADAPTIVE
             ]
         );
@@ -854,9 +903,10 @@ mod tests {
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 2
+            warnings.len() == 3
                 && warnings[0].contains("category gone")
-                && warnings[1].contains("no network database"),
+                && warnings[1].contains("no network database")
+                && warnings[2].contains("tlsFingerprint"),
             "{warnings:?}"
         );
     }

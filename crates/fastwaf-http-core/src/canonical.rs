@@ -26,6 +26,9 @@ pub struct ConnectionInfo {
     pub tls: bool,
     /// The hosts that may be requested on this connection; `None` allows every host.
     pub tls_scope: Option<TlsScope>,
+    /// The JA4 fingerprint of the client, when TLS was terminated here and the ClientHello was
+    /// seen.
+    pub tls_fingerprint: Option<Arc<str>>,
 }
 
 /// Which hosts a TLS connection may be used for. A request for another host gets 421, so a
@@ -147,6 +150,9 @@ pub struct RequestHead {
     pub client_source: ClientSource,
     /// The peer of the connection.
     pub peer: SocketAddr,
+    /// The JA4 fingerprint of the client, when TLS was terminated here and the ClientHello was
+    /// seen.
+    pub tls_fingerprint: Option<Arc<str>>,
     /// The rule the request matched; `None` until it is routed.
     pub matched: Option<MatchedRoute>,
     /// Who sent the request, when its rule verifies tokens or has a login.
@@ -355,6 +361,7 @@ pub(crate) fn canonicalize(
         client: resolved.client,
         client_source: resolved.source,
         peer: conn.peer,
+        tls_fingerprint: conn.tls_fingerprint.clone(),
         matched: None,
         authentication: Authentication::None,
         te_trailers,
@@ -455,6 +462,7 @@ mod tests {
             local_port: 443,
             tls: true,
             tls_scope: None,
+            tls_fingerprint: None,
         };
         canonicalize(
             address(raw)?,
@@ -486,6 +494,7 @@ mod tests {
                 local_port: 80,
                 tls: false,
                 tls_scope: None,
+                tls_fingerprint: None,
             };
             let options = ClientAddrOptions {
                 trusted_peers: vec!["198.51.100.1/32".parse().unwrap()],

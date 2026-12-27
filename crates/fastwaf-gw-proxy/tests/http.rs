@@ -1101,3 +1101,42 @@ async fn a_watcher_sees_every_request_and_its_answer() {
     assert_eq!(malformed.reason, "white space before the colon");
     assert_eq!(malformed.client_ip, Some(LOCAL));
 }
+
+#[tokio::test]
+async fn requests_over_tls_carry_the_fingerprint_of_the_client() {
+    let mut found = Vec::new();
+    // A port of its own hands the socket to the handshake; a shared one is peeked first.
+    for shared in [false, true] {
+        let (proxy, _) = start_proxy();
+        let port = free_port();
+        let (shop, _) = web("shop").await;
+        let mut site = Site::new();
+        site.http_listener(1, port, L4Protocol::Https, Some("a.example.com"));
+        let cert = site.world.cert("a");
+        site.world.terminate(1, vec![cert]);
+        if shared {
+            site.http_listener(2, port, L4Protocol::Https, Some("b.example.com"));
+            let cert = site.world.cert("b");
+            site.world.terminate(2, vec![cert]);
+        }
+        site.route(1, "shop", 1, "a.example.com", shop);
+        site.apply(&proxy).await;
+        let mut watcher = proxy.ctx.http.live().watch().expect("a watcher");
+        let mut tls = tls_connect(port, "a.example.com", client_config(None))
+            .await
+            .unwrap();
+        assert_eq!(ask(&mut tls, "a.example.com", "/").await.0, 200);
+        loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), watcher.next());
+            if let fastwaf_dataplane::live::Received::Event(e) =
+                next.await.expect("an event in time").expect("open")
+                && e.kind == "request"
+            {
+                found.push(e.ja4.expect("a fingerprint").to_string());
+                break;
+            }
+        }
+    }
+    assert!(found[0].starts_with("t13d"), "{found:?}");
+    assert_eq!(found[0], found[1]);
+}

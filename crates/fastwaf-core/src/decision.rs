@@ -88,6 +88,8 @@ pub enum Reason {
     IpReputation,
     /// The country or network of the client is refused (hard).
     Geo,
+    /// The TLS fingerprint of the client is refused (hard).
+    TlsFingerprint,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -112,7 +114,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 23] = [
+    pub const ALL: [Reason; 24] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -127,6 +129,7 @@ impl Reason {
         Reason::RateLimited,
         Reason::IpReputation,
         Reason::Geo,
+        Reason::TlsFingerprint,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -155,6 +158,7 @@ impl Reason {
             Reason::RateLimited => "rate_limited",
             Reason::IpReputation => "ip_reputation",
             Reason::Geo => "geo",
+            Reason::TlsFingerprint => "tls_fingerprint",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -180,6 +184,7 @@ impl Reason {
             | Reason::SignatureScore
             | Reason::IpReputation
             | Reason::Geo
+            | Reason::TlsFingerprint
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation

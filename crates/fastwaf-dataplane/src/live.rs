@@ -81,6 +81,9 @@ pub struct LiveEvent {
     /// Autonomous system number of the client, with a network database.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asn: Option<u32>,
+    /// JA4 fingerprint of the TLS client, on FastWAF's own gateway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ja4: Option<fastwaf_core::Ja4>,
     /// Method, the transport of a connection, or the MQTT operation.
     pub method: String,
     /// Host, or the server name of a TLS connection.

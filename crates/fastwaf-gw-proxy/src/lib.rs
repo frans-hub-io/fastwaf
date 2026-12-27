@@ -34,6 +34,7 @@ mod features;
 pub mod forward;
 pub mod hello;
 pub mod http;
+pub mod ja4;
 pub mod keystore;
 pub mod linger;
 pub mod listeners;

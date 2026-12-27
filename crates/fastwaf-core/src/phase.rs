@@ -229,6 +229,8 @@ pub struct TxView<'a> {
     pub client_ip: Option<IpAddr>,
     /// Country and network of the client IP.
     pub client_geo: crate::ClientGeo,
+    /// TLS fingerprint of the client, when the gateway gives it.
+    pub client_ja4: Option<crate::Ja4>,
     /// Matched OpenAPI operation id.
     pub operation_id: Option<&'a str>,
 }

@@ -51,7 +51,7 @@ use crate::crd::{
     JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, McpSpec, MultipartLimitsSpec,
     NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
     ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
-    ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
+    TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
@@ -181,6 +181,14 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         set(&mut d.enabled, &s.enabled);
         keyed(&mut d.rules, &s.rules, |r| r.name.clone());
     });
+    deep(
+        &mut dst.tls_fingerprint,
+        &src.tls_fingerprint,
+        |d: &mut TlsFingerprintSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+        },
+    );
     deep(
         &mut dst.ddos_protection,
         &src.ddos_protection,

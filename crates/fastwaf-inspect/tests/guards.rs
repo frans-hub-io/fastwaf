@@ -87,7 +87,7 @@ fn a_rule_names_countries_and_networks() {
             country: country.parse().ok(),
             asn,
         };
-        let (tx, Step::Done(v)) = begin_from(geo, &p, "GET", "/", &[], true) else {
+        let (tx, Step::Done(v)) = begin_from((geo, None), &p, "GET", "/", &[], true) else {
             panic!("not decided");
         };
         (v, rules(&tx))
@@ -123,6 +123,56 @@ fn a_rule_names_countries_and_networks() {
         serde_json::json!([{"name": "a", "asns": [1], "action": {"tag": "a b"}}]),
     ] {
         let own = object(ids::GEO, &serde_json::json!({"rules": bad}));
+        assert!(try_policy(&registry(), vec![own], |_| {}).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn a_rule_names_tls_fingerprints() {
+    let ask = |rules_json: serde_json::Value, ja4: &str| {
+        let own = object(
+            ids::TLS_FINGERPRINT,
+            &serde_json::json!({"rules": rules_json}),
+        );
+        let p = policy(&registry(), vec![own], |_| {});
+        let client = (ClientGeo::default(), ja4.parse().ok());
+        let (tx, Step::Done(v)) = begin_from(client, &p, "GET", "/", &[], true) else {
+            panic!("not decided");
+        };
+        (v, rules(&tx))
+    };
+    let (a, b) = (
+        "t13d1516h2_8daaf6152771_e5627efa2ab1",
+        "t13i0305h1_8daaf6152771_000000000000",
+    );
+    let deny = serde_json::json!([{"name": "tools", "ja4": [a, "t13i*"], "action": "block"}]);
+    for bad in [a, b] {
+        let (v, found) = ask(deny.clone(), bad);
+        assert_eq!((v.reason, v.status), (Reason::TlsFingerprint, 403));
+        assert_eq!(found, ["tls-fingerprint.tools"]);
+    }
+    let other = "t12d1516h2_8daaf6152771_e5627efa2ab1";
+    for good in [other, ""] {
+        assert_eq!(ask(deny.clone(), good).0.action, Action::Allow, "{good:?}");
+    }
+    let only = serde_json::json!([{"name": "app", "notJa4": [a], "action": {"score": 2}}]);
+    assert_eq!(ask(only.clone(), a).0.score, 0);
+    assert_eq!(ask(only.clone(), b).0.score, 2);
+    assert_eq!(
+        ask(only, "").0.score,
+        2,
+        "no fingerprint is not on the list"
+    );
+    let known = serde_json::json!([{"name": "app", "notJa4": [a, "none"], "action": "block"}]);
+    assert_eq!(ask(known, "").0.action, Action::Allow);
+
+    for bad in [
+        serde_json::json!([{"name": "a", "action": "block"}]),
+        serde_json::json!([{"name": "a", "ja4": ["t13"], "action": "block"}]),
+        serde_json::json!([{"name": "a", "ja4": ["*"], "action": "block"}]),
+        serde_json::json!([{"name": "a", "notJa4": ["none"], "action": {"tag": "a b"}}]),
+    ] {
+        let own = object(ids::TLS_FINGERPRINT, &serde_json::json!({"rules": bad}));
         assert!(try_policy(&registry(), vec![own], |_| {}).is_err(), "{bad}");
     }
 }

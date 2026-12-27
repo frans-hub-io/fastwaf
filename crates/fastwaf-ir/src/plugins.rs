@@ -33,6 +33,8 @@ pub mod ids {
     pub const IP_REPUTATION_SET: &str = "ip-reputation-set";
     /// [`super::GeoIr`].
     pub const GEO: &str = "geo";
+    /// [`super::TlsFingerprintIr`].
+    pub const TLS_FINGERPRINT: &str = "tls-fingerprint";
     /// [`super::AdaptiveIr`].
     pub const ADAPTIVE: &str = "adaptive-protection";
     /// [`super::AiTrafficIr`].
@@ -432,6 +434,30 @@ pub struct GeoRuleIr {
     /// The client is in none of these autonomous systems.
     #[serde(default)]
     pub not_asns: Vec<u32>,
+    /// What happens.
+    pub action: ReputationActionIr,
+}
+
+/// `tls-fingerprint`: rules on the TLS fingerprint of the client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TlsFingerprintIr {
+    /// Rules; every one that matches acts.
+    pub rules: Vec<TlsFingerprintRuleIr>,
+}
+
+/// One rule. An entry is a JA4 fingerprint, the beginning of one before `*`, or `none`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TlsFingerprintRuleIr {
+    /// Name.
+    pub name: String,
+    /// The client has one of these fingerprints.
+    #[serde(default)]
+    pub ja4: Vec<String>,
+    /// The client has none of these fingerprints.
+    #[serde(default)]
+    pub not_ja4: Vec<String>,
     /// What happens.
     pub action: ReputationActionIr,
 }

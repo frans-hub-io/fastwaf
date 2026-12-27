@@ -676,6 +676,63 @@ pub struct GeoRuleSpec {
     pub score: Option<i64>,
 }
 
+/// `tlsFingerprint`: rules on the JA4 fingerprint of the TLS client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsFingerprintSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Rules; every one that matches acts, and one with `block` refuses the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    pub rules: Option<Vec<TlsFingerprintRuleSpec>>,
+}
+
+/// `tlsFingerprint.rules[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.ja4) != has(self.notJa4)", "message": "a rule needs either ja4 or notJa4"},
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct TlsFingerprintRuleSpec {
+    /// Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    pub name: String,
+    /// The client has one of these JA4 fingerprints. An entry may be the beginning of a
+    /// fingerprint before `*`; `none` is a client without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 500),
+        inner(regex(
+            pattern = r"^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$"
+        ))
+    )]
+    pub ja4: Option<Vec<String>>,
+    /// The client has none of these fingerprints. A client without one matches, unless `none`
+    /// is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 500),
+        inner(regex(
+            pattern = r"^(none|[a-zA-Z0-9]{10}_[0-9a-f]{12}_[0-9a-f]{12}|[a-zA-Z0-9_]{1,35}\*)$"
+        ))
+    )]
+    pub not_ja4: Option<Vec<String>>,
+    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    pub action: ReputationActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
 /// `ddosProtection`: protection of a route against a rate far
 /// above its learned baseline while the backend shows distress. Each data-plane pod learns on
 /// its own.
