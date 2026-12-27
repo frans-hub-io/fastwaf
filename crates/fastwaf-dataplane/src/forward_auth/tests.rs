@@ -259,3 +259,43 @@ async fn tag_rules_answer_with_the_tags_header() {
         "a block carries no tags"
     );
 }
+
+#[tokio::test]
+async fn watchers_see_allowed_requests_that_are_not_logged() {
+    use crate::live::Received;
+    let (shared, capture) = setup(FailureMode::FailClosed);
+    let tap = shared.live.clone();
+    let addr = serve(shared).await;
+    http(addr, &traefik_call("/before", "", b""), b"").await;
+    let mut watcher = tap.watch().expect("slot");
+    let (status, h, _) = http(
+        addr,
+        &traefik_call("/api/orders/1?token=s3cret", "Cookie: sid=s3cret\r\n", b""),
+        b"",
+    )
+    .await;
+    assert_eq!(status, 200);
+    let next = async || match tokio::time::timeout(Duration::from_secs(5), watcher.next()).await {
+        Ok(Some(Received::Event(e))) => e,
+        other => panic!("no event: {other:?}"),
+    };
+    let mut next = next;
+    let e = next().await;
+    assert_eq!(e.path, "/api/orders/1", "nothing from before the watcher");
+    assert_eq!((e.action, e.host.as_str()), ("allow", "www.example.com"));
+    assert_eq!(header(&h, "x-request-id"), Some(e.request_id.as_str()));
+    let json = serde_json::to_string(&*e).expect("json");
+    assert!(
+        !json.contains("s3cret") && !json.contains("token"),
+        "{json}"
+    );
+    assert!(capture.events().is_empty(), "still not logged");
+
+    let sqli = "/api/orders/1?q=1%27%20or%201%3D1--";
+    http(addr, &traefik_call(sqli, "", b""), b"").await;
+    let e = next().await;
+    assert_eq!((e.action, e.status), ("block", Some(403)));
+    assert!(!e.rules.is_empty());
+    let logged = capture.wait(1).await.remove(0);
+    assert_eq!(logged.request_id, e.request_id, "the same id as in the log");
+}

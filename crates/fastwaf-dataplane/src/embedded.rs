@@ -437,6 +437,7 @@ impl EmbeddedWaf {
             adapters: Vec::new(),
             readiness: Readiness::default(),
             payload,
+            live: crate::live::LiveTap::default(),
         });
         let applier = SnapshotApplier::new(
             Arc::clone(&shared.store),

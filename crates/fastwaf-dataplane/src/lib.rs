@@ -31,6 +31,7 @@ pub mod ext_proc;
 pub mod forward_auth;
 pub mod gateway_tls;
 pub mod limiter;
+pub mod live;
 pub mod mapping;
 pub mod metrics;
 pub mod payload;
@@ -254,6 +255,7 @@ impl DataPlane {
             adapters,
             readiness: Readiness::default(),
             payload,
+            live: live::LiveTap::default(),
         });
         let applier =
             applier.with_runtime(Arc::new(runtime::RuntimeApplier::new(Arc::clone(&shared))));
@@ -396,6 +398,8 @@ impl DataPlane {
         let admin_server = axum::serve(admin, admin::router(Arc::clone(&shared)))
             .with_graceful_shutdown(async move { admin_stop2.cancelled().await });
         let mut admin_task = tokio::spawn(std::future::IntoFuture::into_future(admin_server));
+        let live_server =
+            live::serve(cfg.listen.live, shared.live.clone(), admin_stop.clone()).await;
         shared.readiness.set_listeners_up();
         let probe = saturation::AdmissionProbe::start(Arc::clone(&shared));
         tracing::info!("data plane serving");
@@ -431,6 +435,7 @@ impl DataPlane {
         sources_stop.cancel();
         tls_stop.cancel();
         admin_stop.cancel();
+        drop(live_server);
         if !admin_task.is_finished() {
             let _ = tokio::time::timeout(STOP_GRACE, &mut admin_task).await;
         }

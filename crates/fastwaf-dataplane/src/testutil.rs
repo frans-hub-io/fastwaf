@@ -273,6 +273,7 @@ pub(crate) fn shared(
             .ok()
             .flatten()
             .map(Arc::new),
+        live: crate::live::LiveTap::default(),
     });
     shared
         .metrics

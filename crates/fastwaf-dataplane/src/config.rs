@@ -79,6 +79,8 @@ pub struct ListenConfig {
     pub snapshot: SocketAddr,
     /// `/metrics`, `/healthz`, `/readyz`.
     pub admin: SocketAddr,
+    /// The live view ([`crate::live`]), a loopback address.
+    pub live: SocketAddr,
 }
 
 impl Default for ListenConfig {
@@ -88,6 +90,7 @@ impl Default for ListenConfig {
             http: SocketAddr::from(([0, 0, 0, 0], 8081)),
             snapshot: SocketAddr::from(([0, 0, 0, 0], 9444)),
             admin: SocketAddr::from(([0, 0, 0, 0], 9090)),
+            live: SocketAddr::from(([127, 0, 0, 1], 9091)),
         }
     }
 }

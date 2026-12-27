@@ -1170,6 +1170,55 @@ impl Record {
         }
     }
 
+    fn live_event(
+        &self,
+        tx: Option<&TxFacts>,
+        policy_label: &str,
+        (action, would_be, status, reason, score): (
+            Action,
+            Option<Action>,
+            Option<u16>,
+            Reason,
+            u32,
+        ),
+    ) -> crate::live::LiveEvent {
+        let path = match tx.and_then(|t| t.path.as_deref()) {
+            Some(p) => AuditRequest::truncate_path(p),
+            None => {
+                let (raw, _) = fastwaf_engine::normalize::split_path_query(&self.facts.raw_path);
+                AuditRequest::truncate_path(
+                    &fastwaf_engine::normalize::normalize_path(raw).canonical,
+                )
+            }
+        };
+        crate::live::LiveEvent {
+            kind: if self.message { "message" } else { "request" },
+            at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            request_id: self.request_id.clone(),
+            gateway: self.gateway.as_str(),
+            binding: self.binding.reference.clone(),
+            policy: self.policy.is_some().then(|| policy_label.to_owned()),
+            client_ip: self.facts.client_ip,
+            method: self.facts.method.clone(),
+            host: self.facts.host.clone(),
+            path,
+            action: action.as_str(),
+            would_be: would_be.map(Action::as_str),
+            status,
+            reason: reason.as_str(),
+            score,
+            rules: crate::live::rule_ids(
+                tx.iter()
+                    .flat_map(|t| &t.findings)
+                    .filter(|f| f.counted)
+                    .filter_map(|f| f.rule.as_deref()),
+            ),
+            waf_micros: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
+        }
+    }
+
     fn emit(mut self, shared: &Shared, tx: Option<TxFacts>, end: StreamEnd) {
         let mut otel = self.otel.take();
         let metrics = &shared.metrics;
@@ -1388,6 +1437,13 @@ impl Record {
                 waf_time: self.waf_time,
                 audited,
             });
+        }
+        if shared.live.active() {
+            shared.live.send(self.live_event(
+                tx.as_ref(),
+                &policy_label,
+                (action, would_be, status, reason, score),
+            ));
         }
         if !audited {
             return;

@@ -65,6 +65,8 @@ pub struct Shared {
     pub client_ip_stats: Arc<ClientIpStats>,
     /// Encrypted payload capture, when configured.
     pub payload: Option<Arc<crate::payload::PayloadCapturer>>,
+    /// Decisions for operators who watch.
+    pub live: crate::live::LiveTap,
 }
 
 impl Shared {
