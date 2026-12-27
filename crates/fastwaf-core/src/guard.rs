@@ -73,6 +73,21 @@ pub enum GuardDecision {
     },
 }
 
+/// The values of one field of a request.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldValues {
+    /// Distinct values from the query and the body, whatever its media type says; at most
+    /// [`FieldValues::MAX`].
+    pub values: Vec<String>,
+    /// False when not all of the body could be read or there are more values.
+    pub complete: bool,
+}
+
+impl FieldValues {
+    /// Most values that are kept.
+    pub const MAX: usize = 16;
+}
+
 /// A compiled guard.
 pub trait CompiledGuard: Send + Sync {
     /// Decides on a request head. Must not block.
@@ -85,7 +100,7 @@ pub trait CompiledGuard: Send + Sync {
     fn visit(&self, head: &HeadFacts<'_>) -> (GuardDecision, Option<Box<dyn GuardVisit>>) {
         (self.check(head), None)
     }
-    /// True when [`CompiledGuard::visit`] may return a visit.
+    /// True when [`CompiledGuard::visit`] may return a visit that needs the response.
     fn visits(&self) -> bool {
         false
     }
@@ -123,14 +138,14 @@ pub trait GuardVisit: Send + Sync {
         let _ = fields;
         GuardDecision::Pass
     }
-    /// The JSON pointer or form name of the one field the visit reads from the request.
-    fn wants_field(&self) -> Option<&str> {
-        None
+    /// The JSON pointers or form names of the fields the visit reads from the request.
+    fn wants_fields(&self) -> Vec<String> {
+        Vec::new()
     }
-    /// The distinct values of that field in lower case, at most 16, from the query and the body
-    /// whatever its media type says. `complete` is false when not all of the body could be read.
-    fn on_field(&mut self, values: &[String], complete: bool) -> GuardDecision {
-        let _ = (values, complete);
+    /// The values of each of these fields, in the same order. Called once, also for a request
+    /// without a body, unless something refused the request before.
+    fn on_fields(&mut self, fields: &[FieldValues]) -> GuardDecision {
+        let _ = fields;
         GuardDecision::Pass
     }
     /// True when the visit wants the uploaded files.

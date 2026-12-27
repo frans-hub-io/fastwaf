@@ -44,6 +44,214 @@ spec:
                 description: Settings that more specific policies may override.
                 nullable: true
                 properties:
+                  accessControl:
+                    description: What a caller may reach.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      enumeration:
+                        description: Limit of different objects for one caller.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
+                              the anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          objects:
+                            description: Different objects one caller may ask for in `period`.
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            type: integer
+                          paths:
+                            description: Paths of objects, such as `/invoices/{id}`.
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              pattern: ^/[^?#]*\{[^?#]*$
+                              type: string
+                            maxItems: 32
+                            minItems: 1
+                            type: array
+                          period:
+                            description: Period (duration, default 10m, at most 24h).
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - objects
+                        - paths
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      rules:
+                        description: |-
+                          Rules; every rule for the path and method of a request applies. They need
+                          `callerIdentity`, and a request without a valid token is answered with 401.
+                        items:
+                          description: "`accessControl.rules[]`."
+                          properties:
+                            action:
+                              description: Action of a check that finds or does not.
+                              enum:
+                              - block
+                              - log
+                              nullable: true
+                              type: string
+                            methods:
+                              description: Methods (default all but `OPTIONS`).
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `access-control.<name>`.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            path:
+                              description: |-
+                                Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
+                                path itself and everything below it.
+                              maxLength: 512
+                              minLength: 1
+                              pattern: ^/[^?#]*$
+                              type: string
+                            require:
+                              description: Conditions on the token; all must hold.
+                              items:
+                                description: |-
+                                  `accessControl.rules[].require[]`: a claim and what it must be equal to. A claim with a list
+                                  needs one item that is equal.
+                                properties:
+                                  claim:
+                                    description: Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+                                    maxLength: 256
+                                    minLength: 1
+                                    type: string
+                                  field:
+                                    description: |-
+                                      A field of the query or the body: a JSON pointer, or `/` and a form name. When it is
+                                      there several times, each value must be equal.
+                                    maxLength: 256
+                                    minLength: 2
+                                    nullable: true
+                                    pattern: ^/.+$
+                                    type: string
+                                  header:
+                                    description: Name of a header.
+                                    maxLength: 128
+                                    minLength: 1
+                                    nullable: true
+                                    pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                    type: string
+                                  optional:
+                                    description: A request without the field or header passes (default false).
+                                    nullable: true
+                                    type: boolean
+                                  path:
+                                    description: Name of a `{name}` segment of the path.
+                                    maxLength: 128
+                                    minLength: 1
+                                    nullable: true
+                                    type: string
+                                  values:
+                                    description: >-
+                                      The claim has one of these values. `scope` and `scp` are read as lists with
+                                      spaces.
+                                    items:
+                                      maxLength: 256
+                                      minLength: 1
+                                      type: string
+                                    maxItems: 32
+                                    minItems: 1
+                                    nullable: true
+                                    type: array
+                                required:
+                                - claim
+                                type: object
+                                x-kubernetes-validations:
+                                - message: exactly one of values, path, field, header is required
+                                  rule: "[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1"
+                                - message: optional is only used with field and header
+                                  rule: "!has(self.optional) || has(self.field) || has(self.header)"
+                              maxItems: 8
+                              minItems: 1
+                              type: array
+                            unless:
+                              description: "Callers the rule does not restrict, such as administrators: one of these holds."
+                              items:
+                                description: "`accessControl.rules[].unless[]`."
+                                properties:
+                                  claim:
+                                    description: Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+                                    maxLength: 256
+                                    minLength: 1
+                                    type: string
+                                  values:
+                                    description: >-
+                                      The claim has one of these values. `scope` and `scp` are read as lists with
+                                      spaces.
+                                    items:
+                                      maxLength: 256
+                                      minLength: 1
+                                      type: string
+                                    maxItems: 32
+                                    minItems: 1
+                                    type: array
+                                required:
+                                - claim
+                                - values
+                                type: object
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                          required:
+                          - name
+                          - path
+                          - require
+                          type: object
+                        maxItems: 64
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: accessControl rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
                   apiDiscovery:
                     description: Records the endpoints of the API from its traffic.
                     nullable: true
@@ -308,6 +516,115 @@ spec:
                         x-kubernetes-validations:
                         - message: botProtection rules must be unique by name
                           rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
+                  callerIdentity:
+                    description: How FastWAF knows who sends a request.
+                    nullable: true
+                    properties:
+                      jwt:
+                        description: A JSON Web Token.
+                        properties:
+                          audiences:
+                            description: Accepted `aud` values (default any).
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          header:
+                            description: Header with the token, with or without `Bearer` (default `authorization`).
+                            maxLength: 128
+                            minLength: 1
+                            nullable: true
+                            pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                            type: string
+                          issuers:
+                            description: Accepted `iss` values (default any).
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          jwks:
+                            description: Public keys that verify the token.
+                            properties:
+                              inline:
+                                description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                maxLength: 16384
+                                minLength: 1
+                                nullable: true
+                                type: string
+                              refreshInterval:
+                                description: |-
+                                  How often the address is read (default 5m, at least the controller's
+                                  `sources.remote.minRefreshSeconds`, at most 24h).
+                                nullable: true
+                                pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                type: string
+                                x-kubernetes-validations:
+                                - message: refreshInterval must be at most 24h
+                                  rule: duration(self) <= duration('24h')
+                              url:
+                                description: |-
+                                  Address of the key set. The controller fetches it with the settings of remote
+                                  specification sources and keeps the last good set when a fetch fails.
+                                nullable: true
+                                properties:
+                                  caCertificates:
+                                    description: |-
+                                      CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                      `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                    maxLength: 65536
+                                    minLength: 1
+                                    nullable: true
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: caCertificates must hold PEM certificates only
+                                      rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                  secretRef:
+                                    description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                    nullable: true
+                                    properties:
+                                      name:
+                                        description: Secret name.
+                                        maxLength: 253
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  url:
+                                    description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                    maxLength: 2048
+                                    minLength: 1
+                                    pattern: ^https?://[^\s]+$
+                                    type: string
+                                required:
+                                - url
+                                type: object
+                                x-kubernetes-validations:
+                                - message: >-
+                                    caCertificates cannot be combined with secretRef; put the CA certificates into
+                                    key ca.crt of the Secret
+                                  rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of inline, url is required
+                              rule: has(self.inline) != has(self.url)
+                            - message: refreshInterval is only used with url
+                              rule: "!has(self.refreshInterval) || has(self.url)"
+                        required:
+                        - jwks
+                        type: object
+                    required:
+                    - jwt
                     type: object
                   csrf:
                     description: Refuses requests that another site makes a browser send.
@@ -2808,6 +3125,214 @@ spec:
                 description: Settings that win over every more specific policy.
                 nullable: true
                 properties:
+                  accessControl:
+                    description: What a caller may reach.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      enumeration:
+                        description: Limit of different objects for one caller.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
+                              the anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          objects:
+                            description: Different objects one caller may ask for in `period`.
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            type: integer
+                          paths:
+                            description: Paths of objects, such as `/invoices/{id}`.
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              pattern: ^/[^?#]*\{[^?#]*$
+                              type: string
+                            maxItems: 32
+                            minItems: 1
+                            type: array
+                          period:
+                            description: Period (duration, default 10m, at most 24h).
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - objects
+                        - paths
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      rules:
+                        description: |-
+                          Rules; every rule for the path and method of a request applies. They need
+                          `callerIdentity`, and a request without a valid token is answered with 401.
+                        items:
+                          description: "`accessControl.rules[]`."
+                          properties:
+                            action:
+                              description: Action of a check that finds or does not.
+                              enum:
+                              - block
+                              - log
+                              nullable: true
+                              type: string
+                            methods:
+                              description: Methods (default all but `OPTIONS`).
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `access-control.<name>`.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            path:
+                              description: |-
+                                Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
+                                path itself and everything below it.
+                              maxLength: 512
+                              minLength: 1
+                              pattern: ^/[^?#]*$
+                              type: string
+                            require:
+                              description: Conditions on the token; all must hold.
+                              items:
+                                description: |-
+                                  `accessControl.rules[].require[]`: a claim and what it must be equal to. A claim with a list
+                                  needs one item that is equal.
+                                properties:
+                                  claim:
+                                    description: Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+                                    maxLength: 256
+                                    minLength: 1
+                                    type: string
+                                  field:
+                                    description: |-
+                                      A field of the query or the body: a JSON pointer, or `/` and a form name. When it is
+                                      there several times, each value must be equal.
+                                    maxLength: 256
+                                    minLength: 2
+                                    nullable: true
+                                    pattern: ^/.+$
+                                    type: string
+                                  header:
+                                    description: Name of a header.
+                                    maxLength: 128
+                                    minLength: 1
+                                    nullable: true
+                                    pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                                    type: string
+                                  optional:
+                                    description: A request without the field or header passes (default false).
+                                    nullable: true
+                                    type: boolean
+                                  path:
+                                    description: Name of a `{name}` segment of the path.
+                                    maxLength: 128
+                                    minLength: 1
+                                    nullable: true
+                                    type: string
+                                  values:
+                                    description: >-
+                                      The claim has one of these values. `scope` and `scp` are read as lists with
+                                      spaces.
+                                    items:
+                                      maxLength: 256
+                                      minLength: 1
+                                      type: string
+                                    maxItems: 32
+                                    minItems: 1
+                                    nullable: true
+                                    type: array
+                                required:
+                                - claim
+                                type: object
+                                x-kubernetes-validations:
+                                - message: exactly one of values, path, field, header is required
+                                  rule: "[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1"
+                                - message: optional is only used with field and header
+                                  rule: "!has(self.optional) || has(self.field) || has(self.header)"
+                              maxItems: 8
+                              minItems: 1
+                              type: array
+                            unless:
+                              description: "Callers the rule does not restrict, such as administrators: one of these holds."
+                              items:
+                                description: "`accessControl.rules[].unless[]`."
+                                properties:
+                                  claim:
+                                    description: Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+                                    maxLength: 256
+                                    minLength: 1
+                                    type: string
+                                  values:
+                                    description: >-
+                                      The claim has one of these values. `scope` and `scp` are read as lists with
+                                      spaces.
+                                    items:
+                                      maxLength: 256
+                                      minLength: 1
+                                      type: string
+                                    maxItems: 32
+                                    minItems: 1
+                                    type: array
+                                required:
+                                - claim
+                                - values
+                                type: object
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                          required:
+                          - name
+                          - path
+                          - require
+                          type: object
+                        maxItems: 64
+                        minItems: 1
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: accessControl rules must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
                   apiDiscovery:
                     description: Records the endpoints of the API from its traffic.
                     nullable: true
@@ -3072,6 +3597,115 @@ spec:
                         x-kubernetes-validations:
                         - message: botProtection rules must be unique by name
                           rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
+                  callerIdentity:
+                    description: How FastWAF knows who sends a request.
+                    nullable: true
+                    properties:
+                      jwt:
+                        description: A JSON Web Token.
+                        properties:
+                          audiences:
+                            description: Accepted `aud` values (default any).
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          header:
+                            description: Header with the token, with or without `Bearer` (default `authorization`).
+                            maxLength: 128
+                            minLength: 1
+                            nullable: true
+                            pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
+                            type: string
+                          issuers:
+                            description: Accepted `iss` values (default any).
+                            items:
+                              maxLength: 512
+                              minLength: 1
+                              type: string
+                            maxItems: 16
+                            minItems: 1
+                            nullable: true
+                            type: array
+                          jwks:
+                            description: Public keys that verify the token.
+                            properties:
+                              inline:
+                                description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                maxLength: 16384
+                                minLength: 1
+                                nullable: true
+                                type: string
+                              refreshInterval:
+                                description: |-
+                                  How often the address is read (default 5m, at least the controller's
+                                  `sources.remote.minRefreshSeconds`, at most 24h).
+                                nullable: true
+                                pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                type: string
+                                x-kubernetes-validations:
+                                - message: refreshInterval must be at most 24h
+                                  rule: duration(self) <= duration('24h')
+                              url:
+                                description: |-
+                                  Address of the key set. The controller fetches it with the settings of remote
+                                  specification sources and keeps the last good set when a fetch fails.
+                                nullable: true
+                                properties:
+                                  caCertificates:
+                                    description: |-
+                                      CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
+                                      `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
+                                    maxLength: 65536
+                                    minLength: 1
+                                    nullable: true
+                                    type: string
+                                    x-kubernetes-validations:
+                                    - message: caCertificates must hold PEM certificates only
+                                      rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                  secretRef:
+                                    description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
+                                    nullable: true
+                                    properties:
+                                      name:
+                                        description: Secret name.
+                                        maxLength: 253
+                                        minLength: 1
+                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                        type: string
+                                    required:
+                                    - name
+                                    type: object
+                                  url:
+                                    description: "Document URL: `https://` (`http://` only when the controller allows it)."
+                                    maxLength: 2048
+                                    minLength: 1
+                                    pattern: ^https?://[^\s]+$
+                                    type: string
+                                required:
+                                - url
+                                type: object
+                                x-kubernetes-validations:
+                                - message: >-
+                                    caCertificates cannot be combined with secretRef; put the CA certificates into
+                                    key ca.crt of the Secret
+                                  rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                            type: object
+                            x-kubernetes-validations:
+                            - message: exactly one of inline, url is required
+                              rule: has(self.inline) != has(self.url)
+                            - message: refreshInterval is only used with url
+                              rule: "!has(self.refreshInterval) || has(self.url)"
+                        required:
+                        - jwks
+                        type: object
+                    required:
+                    - jwt
                     type: object
                   csrf:
                     description: Refuses requests that another site makes a browser send.

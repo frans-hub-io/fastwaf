@@ -240,6 +240,8 @@ pub struct TxView<'a> {
     pub client_geo: crate::ClientGeo,
     /// TLS fingerprint of the client, when the gateway gives it.
     pub client_ja4: Option<crate::Ja4>,
+    /// Who sends the request; `None` when the policy does not verify tokens.
+    pub caller: Option<&'a crate::Caller>,
     /// Scanner of uploaded files.
     pub file_scanner: Option<&'a std::sync::Arc<dyn crate::FileScanner>>,
     /// Keys that sign browser challenges.

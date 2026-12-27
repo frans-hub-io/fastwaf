@@ -4,7 +4,8 @@
 //! - [`graphql`] and [`grpc`]: operations and messages with limits and schemas;
 //! - [`traffic`]: WebSocket messages, MCP servers and LLM APIs;
 //! - [`guard`]: IP reputation and adaptive layer-7 protection;
-//! - [`identity`]: rate-limit keys from a verified JWT claim or an API key.
+//! - [`identity`]: rate-limit keys from a verified JWT claim or an API key;
+//! - [`token`]: the caller of a request from its verified token.
 
 mod endpoints;
 pub mod graphql;
@@ -13,6 +14,7 @@ pub mod guard;
 pub mod identity;
 mod json;
 pub mod response;
+pub mod token;
 pub mod traffic;
 
 use fastwaf_core::PluginRegistry;
@@ -26,4 +28,5 @@ pub fn register(registry: &mut PluginRegistry) {
     traffic::register(registry);
     guard::register(registry);
     identity::register(registry);
+    token::register(registry);
 }

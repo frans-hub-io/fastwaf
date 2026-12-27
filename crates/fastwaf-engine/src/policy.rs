@@ -20,9 +20,9 @@ use std::sync::{Arc, Mutex};
 use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
-    CompileError, CompiledDetector, CompiledGuard, CompiledLimitKeyer, CompiledLimiter,
-    CompiledMessageInspector, CompiledResponseProcessor, Detector, Diagnostic, Digest,
-    LimiterBackend, MediaRange, PluginContext, PluginObject, PluginRegistry, Severity,
+    CompileError, CompiledCallerVerifier, CompiledDetector, CompiledGuard, CompiledLimitKeyer,
+    CompiledLimiter, CompiledMessageInspector, CompiledResponseProcessor, Detector, Diagnostic,
+    Digest, LimiterBackend, MediaRange, PluginContext, PluginObject, PluginRegistry, Severity,
 };
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, ResponseIr, RuleSet};
 use fastwaf_rules::{
@@ -450,6 +450,8 @@ pub struct CompiledPolicy {
     pub op_limits: Vec<Option<usize>>,
     /// Request guards, checked before the rate limits.
     pub guards: Vec<Box<dyn CompiledGuard>>,
+    /// Reads the caller from the token of a request.
+    pub caller: Option<Box<dyn CompiledCallerVerifier>>,
     /// Identity keys for rate limits.
     pub limit_keyers: Vec<Box<dyn CompiledLimitKeyer>>,
     /// Message inspectors.
@@ -600,6 +602,7 @@ struct Extensions {
     detectors: Vec<Box<dyn CompiledDetector>>,
     response: Vec<Box<dyn CompiledResponseProcessor>>,
     guards: Vec<Box<dyn CompiledGuard>>,
+    callers: Vec<Box<dyn CompiledCallerVerifier>>,
     limit_keyers: Vec<Box<dyn CompiledLimitKeyer>>,
     message_inspectors: Vec<Box<dyn CompiledMessageInspector>>,
 }
@@ -678,6 +681,9 @@ fn compile_extensions(
         }
         for p in registry.guards.iter().filter(|p| p.id() == id) {
             keep(p.compile(&cx), id, &mut out.guards, diags);
+        }
+        for p in registry.callers.iter().filter(|p| p.id() == id) {
+            keep(p.compile(&cx), id, &mut out.callers, diags);
         }
         for p in registry.limit_keyers.iter().filter(|p| p.id() == id) {
             keep(p.compile(&cx), id, &mut out.limit_keyers, diags);
@@ -937,6 +943,7 @@ pub fn compile_policy(
         op_limits,
         keep_head,
         guards: plugins.guards,
+        caller: plugins.callers.into_iter().next(),
         limit_keyers: plugins.limit_keyers,
         message_inspectors: plugins.message_inspectors,
         response: plugins.response,

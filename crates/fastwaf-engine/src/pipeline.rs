@@ -632,6 +632,8 @@ pub struct Transaction {
     client_ja4: Option<fastwaf_core::Ja4>,
     challenge_keys: Option<Arc<fastwaf_core::ChallengeKeys>>,
     file_scanner: Option<Arc<dyn fastwaf_core::FileScanner>>,
+    /// Who sends the request, when the policy verifies tokens.
+    caller: Option<fastwaf_core::Caller>,
     /// A visit wants the uploaded files; the complete ones; they are being scanned.
     keep_files: bool,
     /// A visit reads a field of the body.
@@ -761,6 +763,7 @@ impl Transaction {
             client_ja4: None,
             challenge_keys: None,
             file_scanner: None,
+            caller: None,
             keep_files: false,
             keep_field: false,
             declared_media: false,
@@ -1296,6 +1299,9 @@ impl Transaction {
                     response =
                         response.map(|r| r.with_retry_after(retry_after_seconds(hit.retry_after)));
                 }
+                if status == 401 {
+                    response = response.map(BlockResponse::with_challenge);
+                }
                 if let Some(after) = self.limits.guard_retry_after(reason) {
                     response = response.map(|r| r.with_retry_after(retry_after_seconds(after)));
                 }
@@ -1720,6 +1726,7 @@ impl Transaction {
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
                 challenge_keys: self.challenge_keys.as_deref(),
+                caller: self.caller.as_ref(),
                 file_scanner: self.file_scanner.as_ref(),
                 operation_id: op_id.as_deref(),
             };
@@ -1884,6 +1891,7 @@ impl Transaction {
             self.set_hard(Reason::HeaderLimit, 431, issue.code());
             return self.done();
         }
+        self.caller = policy.caller.as_ref().map(|c| c.verify(head.headers));
         if self.step3_guards(&policy, head) {
             return self.done();
         }

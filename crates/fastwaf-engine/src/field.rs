@@ -5,6 +5,8 @@ use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
+use fastwaf_core::FieldValues;
+
 use crate::normalize::parse_args;
 
 /// The spellings of a field given as a JSON pointer or a form name.
@@ -66,26 +68,24 @@ impl Names {
     }
 }
 
-/// Distinct values of a field, without the differences of case and surrounding space.
+/// Distinct values of a field.
 #[derive(Default)]
-pub(crate) struct Values(Vec<String>);
-
-/// Most values that are kept.
-const MAX_VALUES: usize = 16;
+pub(crate) struct Values {
+    pub(crate) all: Vec<String>,
+    /// There were more.
+    pub(crate) more: bool,
+}
 
 impl Values {
     pub(crate) fn add(&mut self, v: &str) {
-        if self.0.len() >= MAX_VALUES {
+        if self.all.iter().any(|x| x == v) {
             return;
         }
-        let v = v.trim().to_lowercase();
-        if !v.is_empty() && !self.0.contains(&v) {
-            self.0.push(v);
+        if self.all.len() >= FieldValues::MAX {
+            self.more = true;
+        } else {
+            self.all.push(v.to_owned());
         }
-    }
-
-    pub(crate) fn into_vec(self) -> Vec<String> {
-        self.0
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
         let get = |n: &Names, raw: &[u8]| {
             let mut v = Values::default();
             let read = n.values(raw, &mut v);
-            (v.into_vec().join("|"), read)
+            (v.all.join("|"), read)
         };
         let is = |v: &str, read| (v.to_owned(), read);
         assert_eq!(
@@ -213,7 +213,7 @@ mod tests {
                 &n,
                 br#"{"user": {"email": " A "}, "User": {"EMAIL": ["a", "b", 7]}, "email": "x"}"#
             ),
-            is("a|b|7", true)
+            is(" A |a|b|7", true)
         );
         assert_eq!(get(&n, b"user%5Bemail%5D=a&user/email=b"), is("a|b", true));
         assert_eq!(get(&n, br#"{"user": 1}"#), is("", true));
@@ -235,7 +235,7 @@ mod tests {
         let many: Vec<String> = (0..1000).map(|i| i.to_string()).collect();
         let many = format!("[{}]", many.join(","));
         let (v, _) = get(&n, format!("{{\"id\": {many}}}").as_bytes());
-        assert_eq!(v.split('|').count(), MAX_VALUES);
+        assert_eq!(v.split('|').count(), FieldValues::MAX);
     }
 
     #[test]

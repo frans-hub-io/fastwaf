@@ -2172,7 +2172,11 @@ impl Resolver {
             }
         }
         for (limit, jwks) in inspection::key_sets(settings) {
-            let field = format!("rateLimits {limit}: identity.jwt.jwks");
+            let field = if limit == inspection::CALLER_KEYS {
+                "callerIdentity.jwt.jwks".to_owned()
+            } else {
+                format!("rateLimits {limit}: identity.jwt.jwks")
+            };
             let keys = if let Some(text) = &jwks.inline {
                 inspection::read_key_set(text.as_bytes())
                     .map_err(|m| invalid(&field, "inline", m))?

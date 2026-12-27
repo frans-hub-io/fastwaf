@@ -10,29 +10,34 @@ use std::collections::BTreeMap;
 use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
-    AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr,
-    BotSign, CheckAction, CsrfIr, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, FileScanIr, GeoIr,
-    GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr,
-    LeaksIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
+    AccessControlIr, AccessRuleIr, AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr,
+    BotProtectionIr, BotRuleIr, BotSign, CheckAction, ClaimConditionIr, ClaimTestIr, CsrfIr,
+    DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, EnumerationIr, FileScanIr, GeoIr, GeoRuleIr,
+    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
+    LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
     RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
-    SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
+    SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
 
 use crate::config::GeoDatabases;
 use crate::crd::{
-    AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec, CheckActionSpec,
-    CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
-    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
-    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
-    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, SecurityHeadersSpec, TlsFingerprintSpec, WebSocketSpec,
+    AccessControlSpec, AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec,
+    CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, CsrfSpec, DdosModeSpec, DlpActionSpec,
+    DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec, FrameOptions, GeoSpec, GraphQlSpec,
+    GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec, LoginProtectionSpec,
+    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
+    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec,
+    TlsFingerprintSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
 /// Most public keys of one `jwks`.
 const MAX_KEYS: usize = 32;
+
+/// Where [`Documents::keys`] has the keys of `callerIdentity`; no name of a limit.
+pub const CALLER_KEYS: &str = "/callerIdentity";
 
 /// What the references of the inspection fields resolved to.
 #[derive(Clone, Debug, Default)]
@@ -45,7 +50,8 @@ pub struct Documents {
     pub descriptor_set: Option<String>,
     /// `ipReputation.ruleSetRefs`, packed.
     pub addresses: Option<IpSetIr>,
-    /// Keys of `rateLimits[].identity.jwt.jwks`, by limit name.
+    /// Keys of `rateLimits[].identity.jwt.jwks`, by limit name, and of `callerIdentity` under
+    /// [`CALLER_KEYS`].
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
@@ -83,6 +89,8 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::BOT_PROTECTION => "botProtection",
         ids::API_DISCOVERY => "apiDiscovery",
         ids::FILE_SCAN => "fileScan",
+        ids::CALLER => "callerIdentity",
+        ids::ACCESS_CONTROL => "accessControl",
         ids::CSRF => "csrf",
         ids::SECURITY_HEADERS => "securityHeaders",
         ids::ADAPTIVE => "ddosProtection",
@@ -114,7 +122,9 @@ fn needs_of(plugin: &str) -> Needs {
             n.request_body = true;
             n.response_headers = true;
         }
-        ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC | ids::FILE_SCAN => n.request_body = true,
+        ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC | ids::FILE_SCAN | ids::ACCESS_CONTROL => {
+            n.request_body = true;
+        }
         _ => {}
     }
     n
@@ -204,12 +214,15 @@ pub fn active_reputation(s: &PolicySettings) -> Option<&IpReputationSpec> {
     s.ip_reputation.as_ref().filter(|v| on(v.enabled))
 }
 
-/// The key sets of the rate limits with key `jwtClaim`, by limit name.
+/// The key sets of the rate limits with key `jwtClaim`, by limit name, and of
+/// `callerIdentity` under [`CALLER_KEYS`].
 pub fn key_sets(s: &PolicySettings) -> impl Iterator<Item = (&str, &JwksSpec)> {
-    s.rate_limits.iter().flatten().filter_map(|r| {
+    let caller = s.caller_identity.iter().map(|c| (CALLER_KEYS, &c.jwt.jwks));
+    let limits = s.rate_limits.iter().flatten().filter_map(|r| {
         let jwt = r.identity.as_ref()?.jwt.as_ref()?;
         (r.key == "jwtClaim").then_some((r.name.as_str(), &jwt.jwks))
-    })
+    });
+    limits.chain(caller)
 }
 
 /// The signature keys of a JSON Web Key Set. Keys for encryption and of types FastWAF does not
@@ -693,6 +706,101 @@ impl Builder {
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
 
+    fn caller(&mut self, c: &CallerIdentitySpec, docs: &Documents) {
+        let ir = TokenIr {
+            header: c
+                .jwt
+                .header
+                .clone()
+                .unwrap_or_else(|| "authorization".into()),
+            issuers: c.jwt.issuers.clone().unwrap_or_default(),
+            audiences: c.jwt.audiences.clone().unwrap_or_default(),
+            keys: docs.keys.get(CALLER_KEYS).cloned().unwrap_or_default(),
+        };
+        self.push(ids::CALLER, &ir);
+    }
+
+    fn claim(&mut self, at: &str, c: &ClaimConditionSpec) -> Option<ClaimConditionIr> {
+        let optional = c.optional.unwrap_or(false);
+        let is = match (&c.values, &c.path, &c.field, &c.header) {
+            (Some(v), None, None, None) => ClaimTestIr::AnyOf(v.clone()),
+            (None, Some(p), None, None) => ClaimTestIr::Path(p.clone()),
+            (None, None, Some(f), None) => ClaimTestIr::Field {
+                name: f.clone(),
+                optional,
+            },
+            (None, None, None, Some(h)) => ClaimTestIr::Header {
+                name: h.clone(),
+                optional,
+            },
+            _ => {
+                self.cx.errors.push(bad(
+                    at,
+                    "exactly one of values, path, field, header is required",
+                ));
+                return None;
+            }
+        };
+        Some(ClaimConditionIr {
+            claim: c.claim.clone(),
+            is,
+        })
+    }
+
+    fn access(&mut self, a: &AccessControlSpec, identified: bool) {
+        let mut ir = AccessControlIr::default();
+        for (i, r) in a.rules.iter().flatten().enumerate() {
+            let at = format!("/accessControl/rules/{i}");
+            let require = r
+                .require
+                .iter()
+                .enumerate()
+                .filter_map(|(k, c)| self.claim(&format!("{at}/require/{k}"), c))
+                .collect();
+            ir.rules.push(AccessRuleIr {
+                name: r.name.clone(),
+                path: r.path.clone(),
+                methods: r.methods.clone().unwrap_or_default(),
+                require,
+                unless: r
+                    .unless
+                    .iter()
+                    .flatten()
+                    .map(|c| ClaimConditionIr {
+                        claim: c.claim.clone(),
+                        is: ClaimTestIr::AnyOf(c.values.clone()),
+                    })
+                    .collect(),
+                block: r.action.unwrap_or_default() == BlockOrLog::Block,
+            });
+        }
+        if !ir.rules.is_empty() && !identified {
+            self.cx
+                .errors
+                .push(bad("/accessControl/rules", "rules need callerIdentity"));
+            return;
+        }
+        if let Some(e) = &a.enumeration {
+            let at = "/accessControl/enumeration";
+            let Some(action) = self.reaction(at, e.action, &e.tag, e.score) else {
+                return;
+            };
+            ir.enumeration = Some(EnumerationIr {
+                paths: e.paths.clone(),
+                objects: self.cx.int(Some(e.objects), &format!("{at}/objects"), 1),
+                period_ms: self
+                    .cx
+                    .duration(&e.period, &format!("{at}/period"), 600_000),
+                action,
+            });
+        }
+        if ir.rules.is_empty() && ir.enumeration.is_none() {
+            self.inactive("accessControl", "it has no rules and no enumeration");
+            return;
+        }
+        self.push(ids::ACCESS_CONTROL, &ir);
+    }
+
     fn csrf(&mut self, c: &CsrfSpec) {
         let ir = CsrfIr {
             trusted_origins: c.trusted_origins.clone().unwrap_or_default(),
@@ -1019,6 +1127,12 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(f) = s.file_scan.as_ref().filter(|f| on(f.enabled)) {
         b.files(f, docs);
     }
+    if let Some(c) = &s.caller_identity {
+        b.caller(c, docs);
+    }
+    if let Some(a) = s.access_control.as_ref().filter(|a| on(a.enabled)) {
+        b.access(a, s.caller_identity.is_some());
+    }
     if let Some(c) = s.csrf.as_ref().filter(|c| on(c.enabled)) {
         b.csrf(c);
     }
@@ -1105,6 +1219,13 @@ mod tests {
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
             "apiDiscovery": {},
             "fileScan": {"action": "log"},
+            "callerIdentity": {"jwt": {"audiences": ["shop"], "jwks": {"inline": "{}"}}},
+            "accessControl": {
+                "rules": [{"name": "own", "path": "/users/{id}/*", "require": [
+                    {"claim": "sub", "path": "id"}, {"claim": "tenant", "field": "/tenant", "optional": true}
+                ], "unless": [{"claim": "scope", "values": ["admin"]}]}],
+                "enumeration": {"paths": ["/users/{id}"], "objects": 50, "action": "block"}
+            },
             "csrf": {"trustedOrigins": ["https://*.example.com"]},
             "securityHeaders": {"strictTransportSecurity": {"maxAgeSeconds": 300, "includeSubDomains": true},
                 "noSniff": true, "frameOptions": "sameOrigin", "remove": ["Server"]},
@@ -1151,6 +1272,8 @@ mod tests {
                 ids::LOGIN_PROTECTION,
                 ids::API_DISCOVERY,
                 ids::FILE_SCAN,
+                ids::CALLER,
+                ids::ACCESS_CONTROL,
                 ids::CSRF,
                 ids::SECURITY_HEADERS,
                 ids::BOT_PROTECTION,
@@ -1188,6 +1311,19 @@ mod tests {
                 "x-content-type-options": "nosniff",
                 "x-frame-options": "SAMEORIGIN"
             }, "remove": ["server"], "replace": false})
+        );
+        assert_eq!(config(ids::CALLER)["header"], "authorization");
+        assert_eq!(
+            config(ids::ACCESS_CONTROL),
+            &json!({
+                "rules": [{"name": "own", "path": "/users/{id}/*", "methods": [], "block": true,
+                    "require": [
+                        {"claim": "sub", "is": {"path": "id"}},
+                        {"claim": "tenant", "is": {"field": {"name": "/tenant", "optional": true}}}
+                    ],
+                    "unless": [{"claim": "scope", "is": {"anyOf": ["admin"]}}]}],
+                "enumeration": {"paths": ["/users/{id}"], "objects": 50, "periodMs": 600_000, "action": "block"}
+            })
         );
         assert_eq!(config(ids::CSRF)["block"], true);
         assert_eq!(config(ids::FILE_SCAN), &json!({"block": false}));

@@ -98,6 +98,11 @@ pub enum Reason {
     FileScan,
     /// Another site made the browser send the request (hard).
     Csrf,
+    /// The policy asks for a token, and the request has none that is valid (hard, 401).
+    Unauthenticated,
+    /// The caller may not reach what the request asks for (hard; 429 with `Retry-After` for a
+    /// caller that asked for too many objects).
+    AccessDenied,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -122,7 +127,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 28] = [
+    pub const ALL: [Reason; 30] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -142,6 +147,8 @@ impl Reason {
         Reason::BotProtection,
         Reason::FileScan,
         Reason::Csrf,
+        Reason::Unauthenticated,
+        Reason::AccessDenied,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -175,6 +182,8 @@ impl Reason {
             Reason::BotProtection => "bot_protection",
             Reason::FileScan => "file_scan",
             Reason::Csrf => "csrf",
+            Reason::Unauthenticated => "unauthenticated",
+            Reason::AccessDenied => "access_denied",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -204,12 +213,14 @@ impl Reason {
             | Reason::BotProtection
             | Reason::FileScan
             | Reason::Csrf
+            | Reason::AccessDenied
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation
             | Reason::PathNormalization
             | Reason::LimitExceeded
             | Reason::ParseError => 400,
+            Reason::Unauthenticated => 401,
             Reason::HeaderLimit => 431,
             Reason::BodyOversize => 413,
             Reason::RateLimited | Reason::AdaptiveProtection | Reason::LoginProtection => 429,
@@ -372,6 +383,14 @@ impl BlockResponse {
     pub fn with_retry_after(mut self, seconds: u64) -> Self {
         self.headers
             .push(HeaderPair::new("retry-after", seconds.to_string()));
+        self
+    }
+
+    /// Adds `WWW-Authenticate`, used with 401.
+    #[must_use]
+    pub fn with_challenge(mut self) -> Self {
+        self.headers
+            .push(HeaderPair::new("www-authenticate", "Bearer"));
         self
     }
 

@@ -342,6 +342,12 @@ pub struct PolicySettings {
     /// Sends uploaded files to the scanner of the installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_scan: Option<FileScanSpec>,
+    /// How FastWAF knows who sends a request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_identity: Option<CallerIdentitySpec>,
+    /// What a caller may reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_control: Option<AccessControlSpec>,
     /// Refuses requests that another site makes a browser send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub csrf: Option<CsrfSpec>,

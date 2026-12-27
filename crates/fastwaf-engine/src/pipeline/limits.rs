@@ -5,9 +5,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    Finding, FindingKind, GuardDecision, GuardHit, HeadFacts, HeaderList, LimitCheck, LimitKey,
-    LimitOutcome, Location, Pending, PendingOutcome, RateLimitKey, Reason, RequestHead, Step,
-    TxView,
+    FieldValues, Finding, FindingKind, GuardDecision, GuardHit, HeadFacts, HeaderList, LimitCheck,
+    LimitKey, LimitOutcome, Location, Pending, PendingOutcome, RateLimitKey, Reason, RequestHead,
+    Step, TxView,
 };
 
 use super::{RateLimitHit, Transaction};
@@ -36,6 +36,7 @@ impl LimitState {
                     | Reason::Geo
                     | Reason::TlsFingerprint
                     | Reason::LoginProtection
+                    | Reason::AccessDenied
                     | Reason::RateLimited
             )
         })
@@ -98,6 +99,7 @@ impl Transaction {
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
                 challenge_keys: self.challenge_keys.as_deref(),
+                caller: self.caller.as_ref(),
                 file_scanner: self.file_scanner.as_ref(),
                 operation_id: self.operation_id(),
             },
@@ -143,7 +145,7 @@ impl Transaction {
             .any(|v| v.wants_shape())
             .then(fastwaf_core::shape::ShapeBuilder::default);
         self.keep_files = visits.iter().any(|v| v.wants_files());
-        self.keep_field = visits.iter().any(|v| v.wants_field().is_some());
+        self.keep_field = visits.iter().any(|v| !v.wants_fields().is_empty());
         self.visits = visits;
         self.take_guard_decisions(policy, decisions)
     }
@@ -208,9 +210,10 @@ impl Transaction {
         let mut visits = std::mem::take(&mut self.visits);
         let mut decisions = Vec::new();
         for v in &mut visits {
-            if let Some(field) = v.wants_field() {
-                let (values, complete) = self.field_values(field);
-                decisions.push(v.on_field(&values, complete));
+            let wanted = v.wants_fields();
+            if !wanted.is_empty() {
+                let fields: Vec<_> = wanted.iter().map(|f| self.field_values(f)).collect();
+                decisions.push(v.on_fields(&fields));
             }
         }
         self.visits = visits;
@@ -219,7 +222,7 @@ impl Transaction {
 
     /// The values of one field of the request, as any backend could read them, and whether all
     /// of the body could be read.
-    fn field_values(&self, field: &str) -> (Vec<String>, bool) {
+    fn field_values(&self, field: &str) -> FieldValues {
         let names = crate::field::Names::new(field);
         let mut out = crate::field::Values::default();
         for a in self.query.iter().filter(|a| names.has(&a.name)) {
@@ -238,7 +241,10 @@ impl Transaction {
             _ => true,
         };
         let whole = !self.uninspected_body && !self.oversize_allowed && !self.message_stream;
-        (out.into_vec(), read && whole)
+        FieldValues {
+            complete: read && whole && !out.more,
+            values: out.all,
+        }
     }
 
     /// Hands the uploaded files to the visit that wants them.
@@ -318,6 +324,8 @@ impl Transaction {
                     self.limits.retry_after = retry_after;
                     let status = if retry_after.is_some() {
                         429
+                    } else if reason == Reason::Unauthenticated {
+                        401
                     } else {
                         policy.ir.block_response.status
                     };

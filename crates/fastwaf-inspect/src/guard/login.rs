@@ -16,14 +16,14 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    CompileError, CompiledGuard, Feature, GuardDecision, GuardVisit, HeadFacts, LimitKey,
-    PluginContext, Reason, RequestGuard, ResponseHead,
+    CompileError, CompiledGuard, Feature, FieldValues, GuardDecision, GuardVisit, HeadFacts,
+    LimitKey, PluginContext, Reason, RequestGuard, ResponseHead,
 };
 use fastwaf_ir::plugins::{
     LoginEndpointIr, LoginLimitIr, LoginProtectionIr, ReputationActionIr, ids,
 };
 
-use crate::guard::{Acting, invalid_rule, react, restricts, valid_tag};
+use crate::guard::{Acting, invalid_rule, join, react, restricts, valid_tag};
 
 /// The `login-protection` plugin.
 pub struct LoginProtection;
@@ -277,20 +277,6 @@ fn over(counter: &Counter, wait: Duration) -> GuardDecision {
     }
 }
 
-/// Adds the hits of `more`; a refusal wins.
-fn join(a: GuardDecision, b: GuardDecision) -> GuardDecision {
-    match (a, b) {
-        (GuardDecision::Pass, b) => b,
-        (a, GuardDecision::Pass) => a,
-        (GuardDecision::Note(mut a), GuardDecision::Note(b)) => {
-            a.extend(b);
-            GuardDecision::Note(a)
-        }
-        (a @ GuardDecision::Deny { .. }, _) => a,
-        (_, b) => b,
-    }
-}
-
 impl CompiledGuard for Compiled {
     fn honours_allow(&self) -> bool {
         false
@@ -336,17 +322,30 @@ impl CompiledGuard for Compiled {
 }
 
 impl GuardVisit for Attempt {
-    fn wants_field(&self) -> Option<&str> {
-        let e = self.endpoint()?;
-        e.account.as_ref().and(e.ir.account_field.as_deref())
+    fn wants_fields(&self) -> Vec<String> {
+        self.endpoint()
+            .filter(|e| e.account.is_some())
+            .and_then(|e| e.ir.account_field.clone())
+            .into_iter()
+            .collect()
     }
 
-    fn on_field(&mut self, names: &[String], complete: bool) -> GuardDecision {
+    fn on_fields(&mut self, fields: &[FieldValues]) -> GuardDecision {
+        let Some(FieldValues { values, complete }) = fields.first() else {
+            return GuardDecision::Pass;
+        };
         let endpoints = Arc::clone(&self.endpoints);
         let Some(e) = endpoints.get(self.endpoint) else {
             return GuardDecision::Pass;
         };
-        if names.len() > MAX_ACCOUNTS {
+        let mut names: Vec<String> = Vec::new();
+        for v in values {
+            let v = v.trim().to_lowercase();
+            if !v.is_empty() && !names.contains(&v) {
+                names.push(v);
+            }
+        }
+        if names.len() > MAX_ACCOUNTS || values.len() >= FieldValues::MAX {
             return e.account.as_ref().map_or(GuardDecision::Pass, |c| {
                 over(c, Duration::from_nanos(c.limit.period))
             });
@@ -360,7 +359,7 @@ impl GuardVisit for Attempt {
                 decision = join(decision, self.charge(e.client.as_ref(), &client));
             }
         }
-        if !complete {
+        if !*complete {
             // The backend may read what FastWAF cannot: these attempts count per client. The
             // first byte is in no name.
             let who = [&[0xff], &client[..]].concat();

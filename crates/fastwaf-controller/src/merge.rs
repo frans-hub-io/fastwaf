@@ -48,19 +48,19 @@ use std::collections::BTreeMap;
 use fastwaf_ir::Level;
 
 use crate::crd::{
-    AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec,
-    BotChallengeSpec, BotProtectionSpec, CsrfSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec,
-    ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec,
-    LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec, MultipartLimitsSpec,
-    NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
-    ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec, SignaturesSpec,
-    TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
-    WebSocketSpec,
+    AccessControlSpec, AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec,
+    BodyLimitsSpec, BotChallengeSpec, BotProtectionSpec, CsrfSpec, DdosProtectionSpec,
+    DecompressionSpec, DlpSpec, ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec,
+    IpReputationSpec, JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
+    MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings,
+    ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec,
+    SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
+    VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "5";
+pub const MERGE_CODE_VERSION: &str = "6";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]
@@ -249,6 +249,16 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
         |d: &mut FileScanSpec, s| {
             switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.action, &s.action);
+        },
+    );
+    set(&mut dst.caller_identity, &src.caller_identity);
+    deep(
+        &mut dst.access_control,
+        &src.access_control,
+        |d: &mut AccessControlSpec, s| {
+            switch(&mut d.enabled, &s.enabled, overrides);
+            keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+            set(&mut d.enumeration, &s.enumeration);
         },
     );
     deep(&mut dst.csrf, &src.csrf, |d: &mut CsrfSpec, s| {

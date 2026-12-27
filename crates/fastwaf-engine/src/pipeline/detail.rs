@@ -75,6 +75,8 @@ impl TraceStep {
             | Reason::BotProtection
             | Reason::FileScan
             | Reason::Csrf
+            | Reason::Unauthenticated
+            | Reason::AccessDenied
             | Reason::AdaptiveProtection => TraceStep::Limits,
             Reason::ContentTypeMismatch | Reason::OpenapiViolation | Reason::ContentPolicy => {
                 TraceStep::Positive

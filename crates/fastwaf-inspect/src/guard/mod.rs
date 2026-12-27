@@ -8,8 +8,10 @@
 //! - [`discovery`]: the endpoints of an API as its traffic shows them (`api-discovery`);
 //! - [`files`]: uploaded files through an external scanner (`file-scan`);
 //! - [`login`]: limits on failed logins (`login-protection`);
+//! - [`access`]: what a caller may reach (`access-control`);
 //! - [`adaptive`]: layer-7 protection against a learned baseline (`adaptive-protection`).
 
+pub mod access;
 pub mod adaptive;
 pub mod bots;
 pub mod csrf;
@@ -38,6 +40,7 @@ pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(csrf::Csrf));
     registry.guards.push(Arc::new(files::FileScan));
     registry.guards.push(Arc::new(bots::BotProtection));
+    registry.guards.push(Arc::new(access::AccessControl));
     registry.guards.push(Arc::new(login::LoginProtection));
     registry.guards.push(Arc::new(adaptive::AdaptiveProtection));
 }
@@ -136,6 +139,20 @@ fn react<'a, R: Acting + 'a>(
         GuardDecision::Pass
     } else {
         GuardDecision::Note(hits)
+    }
+}
+
+/// Adds the hits of `more`; a refusal wins.
+fn join(a: GuardDecision, b: GuardDecision) -> GuardDecision {
+    match (a, b) {
+        (GuardDecision::Pass, b) => b,
+        (a, GuardDecision::Pass) => a,
+        (GuardDecision::Note(mut a), GuardDecision::Note(b)) => {
+            a.extend(b);
+            GuardDecision::Note(a)
+        }
+        (a @ GuardDecision::Deny { .. }, _) => a,
+        (_, b) => b,
     }
 }
 

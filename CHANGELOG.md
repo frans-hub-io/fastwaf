@@ -6,6 +6,12 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- `callerIdentity` and `accessControl` in a policy: a caller reaches only the objects, tenants and operations that its
+  verified token names, and may ask for a limited number of different objects. See
+  [Access to own data](docs/guides/access-control.md).
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

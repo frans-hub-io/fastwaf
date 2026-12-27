@@ -153,6 +153,11 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `openapi_violation` | scored | 403 |
 | `signature_score` | scored | 403 |
 | `rate_limited` | hard | 429 with `Retry-After` |
+| `ip_reputation`, `geo`, `tls_fingerprint`, `bot_protection`, `file_scan`, `csrf` | hard | 403 |
+| `login_protection`, `adaptive_protection` | hard | 429 with `Retry-After` |
+| `unauthenticated` | hard, a rule of `accessControl` without a valid token | 401 |
+| `access_denied` | hard | 403; 429 with `Retry-After` for `accessControl.enumeration` |
+| `content_policy`, `response_violation` | hard | 403 |
 | `unmapped` | baseline policy decides; set only for the `failClosed` unmapped action | 503 |
 | `budget_exceeded`, `overloaded`, `internal_error` | failure mode | 503 (closed) or allow (open) |
 | `no_snapshot` | data-plane `snapshot.noSnapshotAction` (no policy is known yet) | `gateway` (default): the gateway's own fail mode for the route; 503 (`failClosed`) or allow |

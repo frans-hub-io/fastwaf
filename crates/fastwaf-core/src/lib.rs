@@ -17,6 +17,7 @@
 
 pub mod audit;
 pub mod binding;
+pub mod caller;
 pub mod challenge;
 pub mod decision;
 pub mod decode;
@@ -45,6 +46,7 @@ pub use audit::{
     SizeLimitContext, SnapshotRef, StaticContext, StaticMatch, VirtualPatchContext, Withheld,
 };
 pub use binding::{BindingKey, BindingResolution, RouteKind, UnmappedReason};
+pub use caller::{Caller, CallerVerifier, CompiledCallerVerifier};
 pub use challenge::ChallengeKeys;
 pub use decision::{Action, BlockResponse, BodyFlavor, Enforcement, Reason, Verdict, VerdictError};
 pub use decode::{
@@ -58,8 +60,8 @@ pub use finding::{
 };
 pub use geo::{ClientGeo, Country};
 pub use guard::{
-    CompiledGuard, CompiledLimitKeyer, GuardDecision, GuardHit, GuardVisit, LimitKeyer,
-    RequestGuard,
+    CompiledGuard, CompiledLimitKeyer, FieldValues, GuardDecision, GuardHit, GuardVisit,
+    LimitKeyer, RequestGuard,
 };
 pub use ids::{
     Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,

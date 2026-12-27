@@ -835,6 +835,168 @@ pub struct ApiDiscoverySpec {
     pub enabled: Option<bool>,
 }
 
+/// `callerIdentity`: the token that says who sends a request. FastWAF verifies its signature,
+/// validity, issuer and audience.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerIdentitySpec {
+    /// A JSON Web Token.
+    pub jwt: CallerTokenSpec,
+}
+
+/// `callerIdentity.jwt`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CallerTokenSpec {
+    /// Header with the token, with or without `Bearer` (default `authorization`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub header: Option<String>,
+    /// Accepted `iss` values (default any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(inner(length(min = 1, max = 512)))]
+    pub issuers: Option<Vec<String>>,
+    /// Accepted `aud` values (default any).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16))]
+    #[schemars(inner(length(min = 1, max = 512)))]
+    pub audiences: Option<Vec<String>>,
+    /// Public keys that verify the token.
+    pub jwks: JwksSpec,
+}
+
+/// `accessControl`: conditions on the token of the caller, and a limit on how many different
+/// objects one caller asks for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessControlSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Rules; every rule for the path and method of a request applies. They need
+    /// `callerIdentity`, and a request without a valid token is answered with 401.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 64))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "accessControl rules must be unique by name"}]))]
+    pub rules: Option<Vec<AccessRuleSpec>>,
+    /// Limit of different objects for one caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enumeration: Option<EnumerationSpec>,
+}
+
+/// `accessControl.rules[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessRuleSpec {
+    /// Name, unique in the policy; the audit log shows `access-control.<name>`.
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
+    pub name: String,
+    /// Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
+    /// path itself and everything below it.
+    #[schemars(length(min = 1, max = 512), regex(pattern = r"^/[^?#]*$"))]
+    pub path: String,
+    /// Methods (default all but `OPTIONS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8), inner(regex(pattern = r"^[A-Z]{1,16}$")))]
+    pub methods: Option<Vec<String>>,
+    /// Conditions on the token; all must hold.
+    #[schemars(length(min = 1, max = 8))]
+    pub require: Vec<ClaimConditionSpec>,
+    /// Callers the rule does not restrict, such as administrators: one of these holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8))]
+    pub unless: Option<Vec<ClaimValuesSpec>>,
+    /// `block` (default) or `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<BlockOrLog>,
+}
+
+/// `accessControl.rules[].require[]`: a claim and what it must be equal to. A claim with a list
+/// needs one item that is equal.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1", "message": "exactly one of values, path, field, header is required"},
+    {"rule": "!has(self.optional) || has(self.field) || has(self.header)", "message": "optional is only used with field and header"}
+]))]
+pub struct ClaimConditionSpec {
+    /// Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+    #[schemars(length(min = 1, max = 256))]
+    pub claim: String,
+    /// The claim has one of these values. `scope` and `scp` are read as lists with spaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32), inner(length(min = 1, max = 256)))]
+    pub values: Option<Vec<String>>,
+    /// Name of a `{name}` segment of the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    pub path: Option<String>,
+    /// A field of the query or the body: a JSON pointer, or `/` and a form name. When it is
+    /// there several times, each value must be equal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 2, max = 256), regex(pattern = r"^/.+$"))]
+    pub field: Option<String>,
+    /// Name of a header.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 128))]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
+    pub header: Option<String>,
+    /// A request without the field or header passes (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional: Option<bool>,
+}
+
+/// `accessControl.rules[].unless[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaimValuesSpec {
+    /// Name of the claim, or a JSON pointer such as `/realm_access/roles`.
+    #[schemars(length(min = 1, max = 256))]
+    pub claim: String,
+    /// The claim has one of these values. `scope` and `scp` are read as lists with spaces.
+    #[schemars(length(min = 1, max = 32), inner(length(min = 1, max = 256)))]
+    pub values: Vec<String>,
+}
+
+/// `accessControl.enumeration`: a caller is the subject of a valid token, else the client
+/// address.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct EnumerationSpec {
+    /// Paths of objects, such as `/invoices/{id}`.
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 512), regex(pattern = r"^/[^?#]*\{[^?#]*$")))]
+    pub paths: Vec<String>,
+    /// Different objects one caller may ask for in `period`.
+    #[schemars(range(min = 1, max = 1000))]
+    pub objects: i64,
+    /// Period (duration, default 10m, at most 24h).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "period must be between 1s and 24h"}]))]
+    pub period: Option<String>,
+    /// What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
+    /// the anomaly score) or `block` (429 with `Retry-After`).
+    pub action: ReputationActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
 /// `csrf`: a request that changes something (any method but `GET`, `HEAD` and `OPTIONS`) must
 /// come from the site itself or from a trusted origin. The browser says where it comes from;
 /// clients that are no browsers are not affected.

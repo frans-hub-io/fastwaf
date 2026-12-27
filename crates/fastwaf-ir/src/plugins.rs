@@ -39,6 +39,10 @@ pub mod ids {
     pub const LOGIN_PROTECTION: &str = "login-protection";
     /// [`super::ApiDiscoveryIr`].
     pub const API_DISCOVERY: &str = "api-discovery";
+    /// [`super::TokenIr`].
+    pub const CALLER: &str = "caller";
+    /// [`super::AccessControlIr`].
+    pub const ACCESS_CONTROL: &str = "access-control";
     /// [`super::CsrfIr`].
     pub const CSRF: &str = "csrf";
     /// [`super::SecurityHeadersIr`].
@@ -520,6 +524,100 @@ pub struct LoginLimitIr {
     /// Period in milliseconds.
     pub period_ms: u64,
     /// What happens to further attempts.
+    pub action: ReputationActionIr,
+}
+
+/// `caller`: how the token of the caller is verified.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenIr {
+    /// Header with the token, with or without a `Bearer` prefix.
+    pub header: String,
+    /// Accepted `iss`; empty accepts any.
+    #[serde(default)]
+    pub issuers: Vec<String>,
+    /// Accepted `aud`; empty accepts any.
+    #[serde(default)]
+    pub audiences: Vec<String>,
+    /// Public keys: the `keys` of a JSON Web Key Set.
+    pub keys: Vec<serde_json::Value>,
+}
+
+/// `access-control`: what a caller may reach.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessControlIr {
+    /// Every rule for the path and method of a request applies.
+    pub rules: Vec<AccessRuleIr>,
+    /// Limit of different objects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enumeration: Option<EnumerationIr>,
+}
+
+/// `accessControl.rules[]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessRuleIr {
+    /// Name.
+    pub name: String,
+    /// Path template: `{name}` stands for one segment, `/*` at the end for the path itself and
+    /// all below it.
+    pub path: String,
+    /// Methods; empty means every method but `OPTIONS`.
+    pub methods: Vec<String>,
+    /// All of these must hold.
+    pub require: Vec<ClaimConditionIr>,
+    /// The rule does not apply to a caller for whom one of these holds.
+    pub unless: Vec<ClaimConditionIr>,
+    /// Refuse the request; otherwise only record it.
+    pub block: bool,
+}
+
+/// A condition on a claim of the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClaimConditionIr {
+    /// Name of the claim, or a JSON pointer.
+    pub claim: String,
+    /// What it is compared with.
+    pub is: ClaimTestIr,
+}
+
+/// What a claim is compared with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub enum ClaimTestIr {
+    /// It has one of these values.
+    AnyOf(Vec<String>),
+    /// It has the value of this segment of the path.
+    Path(String),
+    /// It has the value of this header.
+    Header {
+        /// Header name.
+        name: String,
+        /// A request without the header passes.
+        optional: bool,
+    },
+    /// It has every value of this field of the query and the body.
+    Field {
+        /// JSON pointer or form name.
+        name: String,
+        /// A request without the field passes.
+        optional: bool,
+    },
+}
+
+/// `accessControl.enumeration`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct EnumerationIr {
+    /// Path templates; an object is what their `{name}` segments hold.
+    pub paths: Vec<String>,
+    /// Different objects one caller may ask for in the period.
+    pub objects: u32,
+    /// Period in milliseconds.
+    pub period_ms: u64,
+    /// What happens to a request for one more.
     pub action: ReputationActionIr,
 }
 

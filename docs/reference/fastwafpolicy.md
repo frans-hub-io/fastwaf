@@ -38,6 +38,48 @@ Validation rules (CEL, evaluated by the API server):
 
 `defaults` and `overrides` share one schema. All paths below are relative to either of them (`mode` means `spec.defaults.mode` or `spec.overrides.mode`).
 
+### accessControl
+
+What a caller may reach.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `accessControl` | object |  |  |  |  |
+| `accessControl.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `accessControl.enumeration` | object |  |  |  | Limit of different objects for one caller. |
+| `accessControl.enumeration.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `accessControl.enumeration.objects` | integer (int64) | yes |  | min 1; max 1000 | Different objects one caller may ask for in `period`. |
+| `accessControl.enumeration.paths` | []string | yes |  | minItems 1; maxItems 32 | Paths of objects, such as `/invoices/{id}`. |
+| `accessControl.enumeration.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). |
+| `accessControl.enumeration.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `accessControl.enumeration.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `accessControl.rules` | []object |  |  | minItems 1; maxItems 64 | Rules; every rule for the path and method of a request applies. They need `callerIdentity`, and a request without a valid token is answered with 401. |
+| `accessControl.rules[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `accessControl.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods (default all but `OPTIONS`). |
+| `accessControl.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy; the audit log shows `access-control.<name>`. |
+| `accessControl.rules[].path` | string | yes |  | minLength 1; maxLength 512; pattern `^/[^?#]*$` | Path without the query. `{name}` stands for one segment; `/*` at the end stands for the path itself and everything below it. |
+| `accessControl.rules[].require` | []object | yes |  | minItems 1; maxItems 8 | Conditions on the token; all must hold. |
+| `accessControl.rules[].require[].claim` | string | yes |  | minLength 1; maxLength 256 | Name of the claim, or a JSON pointer such as `/realm_access/roles`. |
+| `accessControl.rules[].require[].field` | string |  |  | minLength 2; maxLength 256; pattern `^/.+$` | A field of the query or the body: a JSON pointer, or `/` and a form name. When it is there several times, each value must be equal. |
+| `accessControl.rules[].require[].header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Name of a header. |
+| `accessControl.rules[].require[].optional` | boolean |  |  |  | A request without the field or header passes (default false). |
+| `accessControl.rules[].require[].path` | string |  |  | minLength 1; maxLength 128 | Name of a `{name}` segment of the path. |
+| `accessControl.rules[].require[].values` | []string |  |  | minItems 1; maxItems 32 | The claim has one of these values. `scope` and `scp` are read as lists with spaces. |
+| `accessControl.rules[].unless` | []object |  |  | minItems 1; maxItems 8 | Callers the rule does not restrict, such as administrators: one of these holds. |
+| `accessControl.rules[].unless[].claim` | string | yes |  | minLength 1; maxLength 256 | Name of the claim, or a JSON pointer such as `/realm_access/roles`. |
+| `accessControl.rules[].unless[].values` | []string | yes |  | minItems 1; maxItems 32 | The claim has one of these values. `scope` and `scp` are read as lists with spaces. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `accessControl.enumeration` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `accessControl.enumeration` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `accessControl.enumeration.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
+| `accessControl.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | accessControl rules must be unique by name |
+| `accessControl.rules[].require[]` | `[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1` | exactly one of values, path, field, header is required |
+| `accessControl.rules[].require[]` | `!has(self.optional) \|\| has(self.field) \|\| has(self.header)` | optional is only used with field and header |
+
 ### apiDiscovery
 
 Records the endpoints of the API from its traffic.
@@ -130,6 +172,36 @@ Validation rules (CEL, evaluated by the API server):
 | `botProtection.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | botProtection rules must be unique by name |
 | `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+
+### callerIdentity
+
+How FastWAF knows who sends a request.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `callerIdentity` | object |  |  |  |  |
+| `callerIdentity.jwt` | object | yes |  |  | A JSON Web Token. |
+| `callerIdentity.jwt.audiences` | []string |  |  | minItems 1; maxItems 16 | Accepted `aud` values (default any). |
+| `callerIdentity.jwt.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the token, with or without `Bearer` (default `authorization`). |
+| `callerIdentity.jwt.issuers` | []string |  |  | minItems 1; maxItems 16 | Accepted `iss` values (default any). |
+| `callerIdentity.jwt.jwks` | object | yes |  |  | Public keys that verify the token. |
+| `callerIdentity.jwt.jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
+| `callerIdentity.jwt.jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
+| `callerIdentity.jwt.jwks.url` | object |  |  |  | Address of the key set. The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
+| `callerIdentity.jwt.jwks.url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
+| `callerIdentity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
+| `callerIdentity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `callerIdentity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `callerIdentity.jwt.jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
+| `callerIdentity.jwt.jwks` | `!has(self.refreshInterval) \|\| has(self.url)` | refreshInterval is only used with url |
+| `callerIdentity.jwt.jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
+| `callerIdentity.jwt.jwks.url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `callerIdentity.jwt.jwks.url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 
 ### csrf
 

@@ -1,0 +1,343 @@
+//! Access rules on the claims of a caller, through the engine.
+
+use std::sync::Arc;
+
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
+use fastwaf_core::{Action, PluginRegistry, Reason, Verdict};
+use fastwaf_engine::CompiledPolicy;
+use fastwaf_ir::plugins::ids;
+use fastwaf_testkit::{object, policy, request, rules, try_policy};
+use serde_json::{Value, json};
+
+fn key() -> Ed25519KeyPair {
+    Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("key")
+}
+
+fn token(claims: &Value) -> String {
+    let mut all = json!({"iss": "https://id.example.com", "aud": "shop", "exp": 4_000_000_000_u64});
+    for (k, v) in claims.as_object().expect("claims") {
+        all[k] = v.clone();
+    }
+    let message = format!(
+        "{}.{}",
+        B64.encode(br#"{"alg":"EdDSA"}"#),
+        B64.encode(all.to_string())
+    );
+    let sig = B64.encode(key().sign(message.as_bytes()));
+    format!("Bearer {message}.{sig}")
+}
+
+fn registry() -> PluginRegistry {
+    let mut r = PluginRegistry::new();
+    fastwaf_inspect::register(&mut r);
+    r
+}
+
+fn caller() -> Value {
+    json!({
+        "header": "authorization", "issuers": ["https://id.example.com"], "audiences": ["shop"],
+        "keys": [{"kty": "OKP", "crv": "Ed25519", "x": B64.encode(key().public_key().as_ref())}]
+    })
+}
+
+fn guarded(access: &Value) -> Arc<CompiledPolicy> {
+    policy(
+        &registry(),
+        vec![
+            object(ids::CALLER, &caller()),
+            object(ids::ACCESS_CONTROL, access),
+        ],
+        |_| {},
+    )
+}
+
+fn rule(path: &str, methods: &[&str], require: &Value) -> Value {
+    json!({"name": "own", "path": path, "methods": methods, "require": require, "block": true,
+        "unless": [{"claim": "/realm_access/roles", "is": {"anyOf": ["admin"]}}]})
+}
+
+fn ask(p: &Arc<CompiledPolicy>, method: &str, path: &str, head: &[(&str, &str)]) -> Verdict {
+    request(p, method, path, head, None).1
+}
+
+#[test]
+fn a_caller_reaches_only_its_own_objects() {
+    let own = json!([{"claim": "sub", "is": {"path": "id"}}]);
+    let p = guarded(&json!({"rules": [rule("/api/users/{id}/*", &[], &own)]}));
+    let auth = token(&json!({"sub": "u1"}));
+    let get = |path: &str| ask(&p, "GET", path, &[("authorization", &auth)]);
+    for ok in [
+        "/api/users/u1",
+        "/api/users/u1/orders/5",
+        "/API/users/u1/",
+        "/api/other",
+        "/api/users/%751",
+    ] {
+        assert_eq!(get(ok).action, Action::Allow, "{ok}");
+    }
+    for no in [
+        "/api/users/u2",
+        "/api/Users/u2/orders",
+        "/api//users/u2",
+        "/api/users/U1",
+        "/api/users/u1/../u2",
+        "/api;x/users/u2",
+        "/api/users/u1;a/..;/u2",
+        "/api/users/u1%2F..%2Fu2",
+    ] {
+        let v = get(no);
+        assert_eq!(v.action, Action::Block, "{no}");
+    }
+    let v = get("/api/users/u2");
+    assert_eq!((v.reason, v.status), (Reason::AccessDenied, 403));
+    let v = ask(&p, "OPTIONS", "/api/users/u2", &[]);
+    assert_eq!(v.action, Action::Allow, "a preflight has no token");
+
+    let admin = token(&json!({"sub": "a", "realm_access": {"roles": ["staff", "admin"]}}));
+    let v = ask(&p, "GET", "/api/users/u2", &[("authorization", &admin)]);
+    assert_eq!(v.action, Action::Allow);
+    let (tx, _) = request(
+        &p,
+        "GET",
+        "/api/users/u2",
+        &[("authorization", &auth)],
+        None,
+    );
+    assert_eq!(rules(&tx), ["access-control.own"]);
+}
+
+#[test]
+fn a_request_needs_a_valid_token() {
+    let own = json!([{"claim": "sub", "is": {"path": "id"}}]);
+    let p = guarded(&json!({"rules": [rule("/api/users/{id}", &[], &own)]}));
+    let good = token(&json!({"sub": "u1"}));
+    let forged = format!("{}A{}", &good[..good.len() - 2], &good[good.len() - 1..]);
+    let cases: Vec<Vec<(&str, String)>> = vec![
+        vec![],
+        vec![("authorization", "Bearer x".into())],
+        vec![("authorization", forged)],
+        vec![(
+            "authorization",
+            token(&json!({"sub": "u1", "exp": 1_000_000})),
+        )],
+        vec![(
+            "authorization",
+            token(&json!({"sub": "u1", "aud": "other"})),
+        )],
+        vec![(
+            "authorization",
+            token(&json!({"sub": "u1", "iss": "https://x.example"})),
+        )],
+        vec![
+            ("authorization", good.clone()),
+            ("authorization", good.clone()),
+        ],
+    ];
+    for c in cases {
+        let head: Vec<(&str, &str)> = c.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        let v = ask(&p, "GET", "/api/users/u1", &head);
+        assert_eq!((v.reason, v.status), (Reason::Unauthenticated, 401));
+        let headers = &v.block.expect("a response").headers;
+        assert!(
+            headers
+                .iter()
+                .any(|h| h.name.as_ref() == b"www-authenticate")
+        );
+    }
+    let v = ask(&p, "GET", "/api/users/u1", &[("authorization", &good)]);
+    assert_eq!(v.action, Action::Allow);
+}
+
+#[test]
+fn a_method_needs_its_permission() {
+    let write = json!([{"claim": "scope", "is": {"anyOf": ["orders:write"]}}]);
+    let p = guarded(&json!({"rules": [rule("/orders/*", &["POST", "DELETE"], &write)]}));
+    let read = token(&json!({"sub": "u1", "scope": "openid orders:read"}));
+    let full = token(&json!({"sub": "u1", "scope": "openid orders:read orders:write"}));
+    let go = |t: &str, m: &str, more: &[(&str, &str)]| {
+        let mut head = vec![("authorization", t)];
+        head.extend(more);
+        ask(&p, m, "/orders/5", &head).action
+    };
+    assert_eq!(go(&read, "GET", &[]), Action::Allow);
+    assert_eq!(go(&read, "DELETE", &[]), Action::Block);
+    assert_eq!(go(&full, "DELETE", &[]), Action::Allow);
+    let other = [("x-http-method-override", "delete")];
+    assert_eq!(go(&read, "GET", &other), Action::Block);
+}
+
+#[test]
+fn every_value_of_a_field_must_be_the_callers() {
+    let own = json!([{"claim": "tenants", "is": {"field": {"name": "/order/tenant", "optional": false}}}]);
+    let mut r = rule("/orders", &["POST"], &own);
+    let strict = guarded(&json!({"rules": [r.clone()]}));
+    r["require"][0]["is"]["field"]["optional"] = json!(true);
+    let lax = guarded(&json!({"rules": [r]}));
+    let auth = token(&json!({"sub": "u1", "tenants": ["t1", 2]}));
+    let post = |p: &Arc<CompiledPolicy>, path: &str, kind: &str, body: Option<&str>| {
+        let head = [("authorization", auth.as_str()), ("content-type", kind)];
+        request(p, "POST", path, &head, body.map(str::as_bytes))
+            .1
+            .action
+    };
+    let json = "application/json";
+    let form = "application/x-www-form-urlencoded";
+    for p in [&strict, &lax] {
+        for ok in [
+            r#"{"order": {"tenant": "t1"}}"#,
+            r#"{"order": [{"tenant": 2}, {"tenant": "t1"}]}"#,
+        ] {
+            assert_eq!(post(p, "/orders", json, Some(ok)), Action::Allow, "{ok}");
+        }
+        assert_eq!(
+            post(p, "/orders", form, Some("order[tenant]=t1")),
+            Action::Allow
+        );
+        for no in [
+            r#"{"order": {"tenant": "t9"}}"#,
+            r#"{"order": {"tenant": "T1"}}"#,
+            r#"{"order": [{"tenant": "t1"}, {"Tenant": "t9"}]}"#,
+        ] {
+            assert_eq!(post(p, "/orders", json, Some(no)), Action::Block, "{no}");
+        }
+        assert_eq!(
+            post(
+                p,
+                "/orders",
+                "text/plain",
+                Some(r#"{"order": {"tenant": "t9"}}"#)
+            ),
+            Action::Block
+        );
+        assert_eq!(
+            post(
+                p,
+                "/orders?order[tenant]=t9",
+                json,
+                Some(r#"{"order": {"tenant": "t1"}}"#)
+            ),
+            Action::Block
+        );
+        assert_eq!(
+            post(
+                p,
+                "/orders",
+                form,
+                Some("order[tenant]=t1&order[tenant]=t9")
+            ),
+            Action::Block
+        );
+        let many: Vec<String> = (0..40).map(|_| r#"{"tenant": "t1"}"#.to_owned()).collect();
+        let many = format!(r#"{{"order": [{}]}}"#, many.join(","));
+        assert_eq!(post(p, "/orders", json, Some(&many)), Action::Allow);
+    }
+    for (body, kind) in [
+        (None, json),
+        (Some(r#"{"x": 1}"#), json),
+        (Some("x=1"), form),
+    ] {
+        assert_eq!(post(&strict, "/orders", kind, body), Action::Block);
+        assert_eq!(post(&lax, "/orders", kind, body), Action::Allow);
+    }
+}
+
+#[test]
+fn a_header_and_a_log_rule() {
+    let own =
+        json!([{"claim": "tenant", "is": {"header": {"name": "X-Tenant", "optional": true}}}]);
+    let mut r = rule("/*", &[], &own);
+    r["block"] = json!(false);
+    let p = guarded(&json!({"rules": [r]}));
+    let auth = token(&json!({"tenant": "t1"}));
+    let go = |more: &[(&str, &str)]| {
+        let mut head = vec![("authorization", auth.as_str())];
+        head.extend(more);
+        ask(&p, "GET", "/x", &head).action
+    };
+    assert_eq!(go(&[]), Action::Allow);
+    assert_eq!(go(&[("x-tenant", "t1")]), Action::Allow);
+    assert_eq!(go(&[("x-tenant", "t2")]), Action::Log);
+    assert_eq!(go(&[("x-tenant", "t1"), ("x-tenant", "t1")]), Action::Log);
+}
+
+#[test]
+fn a_static_allow_does_not_open_objects() {
+    let own = json!([{"claim": "sub", "is": {"field": {"name": "/owner", "optional": false}}}]);
+    let p = policy(
+        &registry(),
+        vec![
+            object(ids::CALLER, &caller()),
+            object(
+                ids::ACCESS_CONTROL,
+                &json!({"rules": [rule("/orders", &[], &own)]}),
+            ),
+        ],
+        |ir| {
+            ir.static_rules = serde_json::from_value(json!([{"name": "office", "action": "allow", "comment": "office", "match": {"sourceCIDRs": ["0.0.0.0/0", "::/0"], "methods": [], "paths": [], "headers": []}}])).expect("rules");
+        },
+    );
+    let auth = token(&json!({"sub": "u1"}));
+    let head = [
+        ("authorization", auth.as_str()),
+        ("content-type", "application/json"),
+    ];
+    let go = |b: &str| {
+        request(&p, "POST", "/orders", &head, Some(b.as_bytes()))
+            .1
+            .action
+    };
+    assert_eq!(go(r#"{"owner": "u2"}"#), Action::Block);
+    assert_eq!(go(r#"{"owner": "u1"}"#), Action::Allow);
+}
+
+#[test]
+fn one_caller_may_ask_for_so_many_objects() {
+    let p = guarded(&json!({"rules": [], "enumeration": {
+        "paths": ["/invoices/{id}"], "objects": 3, "periodMs": 60_000, "action": "block"}}));
+    let (a, b) = (
+        token(&json!({"sub": "enum-a"})),
+        token(&json!({"sub": "enum-b"})),
+    );
+    let get = |t: &str, id: u32| {
+        ask(
+            &p,
+            "GET",
+            &format!("/invoices/{id}"),
+            &[("authorization", t)],
+        )
+    };
+    for id in [1, 2, 3, 1, 2] {
+        assert_eq!(get(&a, id).action, Action::Allow);
+    }
+    let v = get(&a, 4);
+    assert_eq!((v.reason, v.status), (Reason::AccessDenied, 429));
+    assert_eq!(get(&a, 3).action, Action::Allow);
+    assert_eq!(get(&b, 4).action, Action::Allow);
+    for id in 10..13 {
+        assert_eq!(get("", id).action, Action::Allow);
+    }
+    assert_eq!(get("Bearer forged", 14).status, 429);
+}
+
+#[test]
+fn mistakes_in_a_rule_are_refused() {
+    let own = |p: &str| json!([{"claim": "sub", "is": {"path": p}}]);
+    let bad = |access: Value, with_caller: bool| {
+        let mut all = vec![object(ids::ACCESS_CONTROL, &access)];
+        if with_caller {
+            all.push(object(ids::CALLER, &caller()));
+        }
+        try_policy(&registry(), all, |_| {}).is_err()
+    };
+    let r = |path: &str, param: &str| json!({"rules": [rule(path, &[], &own(param))]});
+    assert!(!bad(r("/u/{id}", "id"), true));
+    assert!(bad(r("/u/{id}", "id"), false));
+    assert!(bad(r("/u/{id}", "user"), true));
+    assert!(bad(r("u/{id}", "id"), true));
+    assert!(bad(
+        json!({"rules": [], "enumeration": {"paths": ["/a"], "objects": 1, "periodMs": 1, "action": "log"}}),
+        true
+    ));
+}

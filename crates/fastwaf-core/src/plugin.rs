@@ -116,6 +116,8 @@ pub struct PluginRegistry {
     pub exporters: Vec<Arc<dyn DecisionExporter>>,
     /// Rate limiter backends.
     pub limiter_backends: Vec<Arc<dyn LimiterBackend>>,
+    /// Verifiers of the caller's token.
+    pub callers: Vec<Arc<dyn crate::CallerVerifier>>,
     /// Identity keys for rate limits.
     pub limit_keyers: Vec<Arc<dyn LimitKeyer>>,
     /// Request guards.
@@ -154,6 +156,7 @@ impl PluginRegistry {
                 .iter()
                 .map(|p| mk(p.id(), p.feature())),
         );
+        ids.extend(self.callers.iter().map(|p| mk(p.id(), p.feature())));
         ids.extend(self.limit_keyers.iter().map(|p| mk(p.id(), p.feature())));
         for g in &self.guards {
             ids.push(mk(g.id(), g.feature()));
