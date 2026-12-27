@@ -954,7 +954,7 @@ Validation rules (CEL, evaluated by the API server):
 | `virtualPatchPacks[].product` | string | yes |  |  | Protected product. |
 | `virtualPatchPacks[].reviewDue` | integer (int64) | yes |  |  | Rules past their `reviewBy` date (they keep applying). |
 | `virtualPatchPacks[].rules` | integer (int64) | yes |  |  | Rules that apply. |
-| `virtualPatchPacks[].source` | string |  | `"Explicit"` | one of: `Explicit`, `Default` | `Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF). |
+| `virtualPatchPacks[].source` | string |  | `"Explicit"` |  | `Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF). |
 | `virtualPatchPacks[].version` | string | yes |  |  | Pack version. |
 | `warnings` | []string |  |  | maxItems 10 | Warnings (≤ 10 entries, ≤ 256 bytes each). |
 

@@ -155,6 +155,10 @@ pub async fn run_controller_with_options(
     run_controller_with(client, plugins, entitlements, cfg, shutdown, options).await
 }
 
+fn version_of_object(m: &kube::core::ObjectMeta) -> (Option<String>, Option<i64>) {
+    (m.uid.clone(), m.generation)
+}
+
 /// A group of reflector stores (one per watched namespace).
 struct Stores<K: kube::runtime::reflector::Lookup + Clone + 'static>
 where
@@ -179,6 +183,57 @@ where
     }
 }
 
+/// How often the same unreadable objects are named again.
+const REPEAT_WARNING: Duration = Duration::from_secs(600);
+/// Most unreadable objects named at once.
+const MAX_NAMED: usize = 20;
+
+fn not_understood(e: &watcher::Error) -> bool {
+    matches!(
+        e,
+        watcher::Error::InitialListFailed(kube::Error::SerdeError(_))
+            | watcher::Error::WatchFailed(kube::Error::SerdeError(_))
+            | watcher::Error::WatchStartFailed(kube::Error::SerdeError(_))
+    )
+}
+
+/// The objects of a kind that do not fit its type, with the reason.
+async fn objects_not_understood<K>(api: &Api<K>) -> Vec<String>
+where
+    K: Resource<DynamicType = ()> + Clone + DeserializeOwned + Debug,
+{
+    let request = kube::core::Request::new(api.resource_url()).list(&Default::default());
+    let Ok(request) = request else {
+        return Vec::new();
+    };
+    match api
+        .clone()
+        .into_client()
+        .request::<serde_json::Value>(request)
+        .await
+    {
+        Ok(list) => misfits::<K>(&list),
+        Err(e) => {
+            tracing::debug!(error = %e, "listing unreadable objects failed");
+            Vec::new()
+        }
+    }
+}
+
+fn misfits<K: DeserializeOwned>(list: &serde_json::Value) -> Vec<String> {
+    let items = list["items"].as_array().into_iter().flatten();
+    items
+        .filter_map(|o| {
+            let e = K::deserialize(o).err()?;
+            let text = |p: &str| o.pointer(p).and_then(|v| v.as_str()).unwrap_or_default();
+            let (ns, name) = (text("/metadata/namespace"), text("/metadata/name"));
+            let slash = if ns.is_empty() { "" } else { "/" };
+            Some(format!("{ns}{slash}{name}: {e}"))
+        })
+        .take(MAX_NAMED)
+        .collect()
+}
+
 fn spawn_watch<K>(
     api: Api<K>,
     cfg: watcher::Config,
@@ -191,14 +246,34 @@ where
 {
     let (store, writer) = reflector::store();
     tokio::spawn(async move {
-        let stream = reflector::reflector(writer, watcher(api, cfg)).default_backoff();
+        let stream = reflector::reflector(writer, watcher(api.clone(), cfg)).default_backoff();
         let mut stream = std::pin::pin!(stream);
+        let mut told: Option<(Instant, Vec<String>)> = None;
         loop {
             tokio::select! {
                 () = shutdown.cancelled() => break,
                 ev = stream.next() => match ev {
                     Some(Ok(_)) => notify.notify_one(),
-                    Some(Err(e)) => tracing::debug!(watch = what, error = %e, "watch error"),
+                    Some(Err(e)) => {
+                        tracing::debug!(watch = what, error = %e, "watch error");
+                        if !not_understood(&e) {
+                            continue;
+                        }
+                        let objects = objects_not_understood(&api).await;
+                        if !objects.is_empty()
+                            && told.as_ref().is_none_or(|(at, before)| {
+                                *before != objects || at.elapsed() >= REPEAT_WARNING
+                            })
+                        {
+                            tracing::error!(
+                                watch = what,
+                                objects = objects.join("; "),
+                                "objects in a format this version does not read stop every change of \
+                                 the configuration; convert them with fastwaf migrate v1beta1"
+                            );
+                            told = Some((Instant::now(), objects));
+                        }
+                    }
                     None => break,
                 },
             }
@@ -440,6 +515,8 @@ struct Ctl {
     in_force: InForce,
     /// The last accepted installation spec.
     installation: Option<FastWafInstallationSpec>,
+    /// Uid and generation of the installation object that was applied last.
+    installation_read: Option<(Option<String>, Option<i64>)>,
     /// Why the current installation object is not in force.
     installation_issue: Option<String>,
     last_good: LastGoodStore,
@@ -1434,6 +1511,7 @@ impl Ctl {
             o.metadata.name.as_deref() == Some(installation::NAME)
                 && o.metadata.deletion_timestamp.is_none()
         });
+        self.installation_read = object.as_ref().map(|o| version_of_object(&o.metadata));
         let mut issue = None;
         let in_force = match &object {
             None => {
@@ -1655,6 +1733,10 @@ impl Ctl {
         else {
             return;
         };
+        // The object changed during this pass; the next one applies it and reports on it.
+        if self.installation_read.as_ref() != Some(&version_of_object(&o.metadata)) {
+            return;
+        }
         let generation = o.metadata.generation.unwrap_or_default();
         let old = o.status.clone().unwrap_or_default();
         let (ok, reason, message) = match &self.installation_issue {
@@ -2803,6 +2885,7 @@ pub async fn run_controller_with(
         cfg: cfg.clone(),
         installation: None,
         installation_issue: None,
+        installation_read: None,
         last_good: LastGoodStore::new(client.clone(), &cfg.pod.namespace),
         state_loaded: false,
         object_status: HashMap::new(),
@@ -2954,6 +3037,23 @@ mod tests {
     use super::*;
 
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ManagedFieldsEntry, ObjectMeta, Time};
+
+    #[test]
+    fn objects_in_another_format_are_named() {
+        let policy = |name: &str, mode: &str| {
+            serde_json::json!({
+                "apiVersion": crd::API_VERSION, "kind": crd::KIND,
+                "metadata": {"name": name, "namespace": "shop"},
+                "spec": {"targetRefs": [], "defaults": {"mode": mode}},
+            })
+        };
+        let list = serde_json::json!({
+            "items": [policy("new", "EnforceKnown"), policy("old", "enforce-known")]
+        });
+        let bad = misfits::<FastWafPolicy>(&list);
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].starts_with("shop/old: unknown variant"), "{bad:?}");
+    }
 
     #[test]
     fn remote_sources_bring_the_next_reconcile_forward() {

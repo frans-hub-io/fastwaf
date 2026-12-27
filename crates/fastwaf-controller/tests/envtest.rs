@@ -1965,7 +1965,7 @@ async fn envtest_suite() {
     let mut ee_sink = Sink::start_with_registry(&c, e.host, "dp-ee", noop_registry()).await;
     let valid = TestEntitlements::license(
         "lic-test-1",
-        &["openapi.remoteSources", "response.validation"],
+        &["openapi.remoteSources", "events.payloadCapture"],
         "2027-01-01T00:00:00Z",
     );
     let mut x = Controller::start_with(
@@ -2069,7 +2069,7 @@ async fn envtest_suite() {
             .await;
             assert_eq!(
                 valid_summary["features"],
-                json!(["openapi.remoteSources", "response.validation"])
+                json!(["events.payloadCapture", "openapi.remoteSources"])
             );
             assert_eq!(valid_summary["licenseId"], "lic-test-1");
             assert_eq!(valid_summary["expiresAt"], "2027-01-01T00:00:00Z");
@@ -2269,7 +2269,7 @@ async fn envtest_suite() {
             )
             .await;
             assert!(msg.contains("frozen"), "{msg}");
-            assert!(msg.contains("refreshInterval"), "{msg}");
+            assert!(msg.contains("openapi.sources[orders]"), "{msg}");
             fwp(
                 &e,
                 "shop",
@@ -2742,9 +2742,9 @@ async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
 /// A controller with `watchNamespaces` under the namespaced RBAC: glue in the watched
 /// namespaces, the tenant buffer ceiling, installation-scoped orphan cleanup and per-namespace
 /// `file` sources.
-/// `rateLimits` through the controller: the Community limit reaches the sink's compiled policy
-/// and refuses the third request with 429 and `Retry-After`; an Enterprise key without a license
-/// is `LicenseRequired` and dropped (FW-R28).
+/// `rateLimits` through the controller: a limit reaches the sink's compiled policy
+/// and refuses the third request with 429 and `Retry-After`; a shared limit without a license
+/// is `LicenseRequired` and counts in each pod (FW-R28).
 async fn rate_limits_enforced(e: &Env, sink: &Sink) {
     let c = e.cluster.client.clone();
     fwp(
@@ -2755,27 +2755,31 @@ async fn rate_limits_enforced(e: &Env, sink: &Sink) {
         json!({
             "rateLimits": [
                 {"name": "per-client", "key": "ClientIP", "requests": 2, "period": "1m"},
-                {"name": "per-key", "key": "APIKey", "identity": {"apiKey": {"header": "x-api-key"}}, "requests": 100}
+                {"name": "shared", "key": "ClientIP", "requests": 100, "distributed": true}
             ]
         }),
     )
     .await;
-    eventually("LicenseRequired names the apiKey limit", || async {
+    eventually("LicenseRequired names the shared limit", || async {
         let (status, reason, _, msg) =
             condition(&c, "shop", "orders-api", "public-eg", "Accepted").await?;
         (status == "False"
             && reason == "LicenseRequired"
-            && msg.contains("spec.defaults.rateLimits[1]"))
+            && msg.contains("spec.defaults.rateLimits[1].distributed"))
         .then_some(())
     })
     .await;
-    let compiled = eventually("the Community limit is compiled in the sink", || async {
+    let compiled = eventually("both limits are compiled in the sink", || async {
         let p = sink_compiled(sink, "orders")?;
-        (p.ir.rate_limits.len() == 1 && p.limiters.len() == 1).then_some(p)
+        (p.ir.rate_limits.len() == 2 && p.limiters.len() == 2).then_some(p)
     })
     .await;
     let rl = &compiled.ir.rate_limits[0];
     assert_eq!(rl.name, "per-client");
+    assert!(
+        compiled.ir.rate_limit_options.is_empty(),
+        "without a license every pod counts alone"
+    );
     assert_eq!(rl.key, fastwaf_core::RateLimitKey::ClientIp);
     assert_eq!((rl.requests, rl.period_ms, rl.burst), (2, 60_000, 2));
     for _ in 0..2 {

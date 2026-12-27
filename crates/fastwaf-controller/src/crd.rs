@@ -1349,6 +1349,7 @@ pub struct VirtualPatchPackStatus {
     pub pack: String,
     /// `Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF).
     #[serde(default)]
+    #[schemars(with = "String")]
     pub source: PackSourceStatus,
     /// Pack version.
     pub version: String,
@@ -1364,13 +1365,16 @@ pub struct VirtualPatchPackStatus {
     pub review_due: i64,
 }
 
-/// Where a pack in `status.virtualPatchPacks` comes from.
+/// Where a pack in `status.virtualPatchPacks` comes from. The status of 0.4 has the names in lower
+/// case and stays in the objects until the controller writes it again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum PackSourceStatus {
     /// Named in the policy's `virtualPatchRefs`.
     #[default]
+    #[serde(alias = "explicit")]
     Explicit,
     /// Installed with FastWAF and applied to every policy.
+    #[serde(alias = "default")]
     Default,
 }
 
@@ -1586,6 +1590,16 @@ pub fn crd_yaml(crd: &CustomResourceDefinition) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_written_by_0_4_can_be_read() {
+        let pack = |source: &str| {
+            serde_json::from_value::<PackSourceStatus>(serde_json::json!(source)).unwrap()
+        };
+        assert_eq!(pack("default"), PackSourceStatus::Default);
+        assert_eq!(pack("explicit"), PackSourceStatus::Explicit);
+        assert_eq!(pack("Default").as_str(), "Default");
+    }
 
     #[test]
     fn quantities() {
