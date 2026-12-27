@@ -3,9 +3,11 @@
 //! or with one that does not load, addresses have no country or network; policies decide what
 //! that means.
 
+use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use arc_swap::ArcSwapOption;
@@ -76,11 +78,61 @@ struct Database {
     reader: ArcSwapOption<Reader>,
 }
 
+/// Answers that are kept; a power of two.
+const KEPT: usize = 4096;
+
+/// The last answers, one per slot, so that a client with many requests does not have its
+/// record decoded for each of them.
+struct Recent {
+    slots: Box<[Mutex<Option<Answer>>]>,
+    hasher: RandomState,
+    /// Counts the loads of databases: an answer of an earlier one is not used.
+    load: AtomicU64,
+}
+
+#[derive(Clone, Copy)]
+struct Answer {
+    ip: IpAddr,
+    load: u64,
+    geo: ClientGeo,
+}
+
+impl Default for Recent {
+    fn default() -> Self {
+        Recent {
+            slots: (0..KEPT).map(|_| Mutex::default()).collect(),
+            hasher: RandomState::new(),
+            load: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Recent {
+    fn get(&self, ip: IpAddr, find: impl FnOnce() -> ClientGeo) -> ClientGeo {
+        // Before the databases are read: an answer that a load overtakes is then an old one.
+        let load = self.load.load(Ordering::Acquire);
+        let at = usize::try_from(self.hasher.hash_one(ip) % KEPT as u64).unwrap_or(0);
+        let slot = &self.slots[at];
+        let kept = *slot.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(a) = kept.filter(|a| a.ip == ip && a.load == load) {
+            return a.geo;
+        }
+        let geo = find();
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(Answer { ip, load, geo });
+        geo
+    }
+
+    fn forget(&self) {
+        self.load.fetch_add(1, Ordering::Release);
+    }
+}
+
 /// The loaded databases.
 #[derive(Default)]
 pub struct GeoDatabases {
     country: Database,
     network: Database,
+    recent: Recent,
 }
 
 impl std::fmt::Debug for GeoDatabases {
@@ -152,6 +204,7 @@ impl GeoDatabases {
         let this = Arc::new(GeoDatabases {
             country: database(&cfg.country_database),
             network: database(&cfg.network_database),
+            recent: Recent::default(),
         });
         let seen = this.stamps();
         this.load([true, true], &metrics);
@@ -179,6 +232,7 @@ impl GeoDatabases {
         if network {
             self.network.load("network", metrics);
         }
+        self.recent.forget();
     }
 
     /// Country and network of an address.
@@ -186,6 +240,10 @@ impl GeoDatabases {
         let Some(ip) = ip.filter(|_| self.enabled()).map(|ip| ip.to_canonical()) else {
             return ClientGeo::default();
         };
+        self.recent.get(ip, || self.find(ip))
+    }
+
+    fn find(&self, ip: IpAddr) -> ClientGeo {
         ClientGeo {
             country: self.country.reader.load().as_deref().and_then(|r| {
                 let r: CountryRecord = r.lookup(ip).ok()?.decode().ok()??;
@@ -326,6 +384,31 @@ mod tests {
         assert_eq!(at(&db, "2001:db8::1"), (Some("DE".into()), Some(64511)));
         assert_eq!(at(&db, "192.0.2.1"), (None, None));
         assert_eq!(db.lookup(None), ClientGeo::default());
+    }
+
+    #[test]
+    fn an_answer_is_kept_until_the_next_load() {
+        let recent = Recent::default();
+        let ip: IpAddr = "198.51.100.1".parse().unwrap();
+        let of = |asn| ClientGeo {
+            country: None,
+            asn: Some(asn),
+        };
+        assert_eq!(recent.get(ip, || of(1)).asn, Some(1));
+        assert_eq!(recent.get(ip, || of(2)).asn, Some(1));
+        recent.forget();
+        // A load during the search makes its answer an old one.
+        let overtaken = recent.get(ip, || {
+            recent.forget();
+            of(3)
+        });
+        assert_eq!(overtaken.asn, Some(3));
+        assert_eq!(recent.get(ip, || of(4)).asn, Some(4));
+        // Addresses that share a slot do not get each other's answer.
+        for n in 0..20_000_u32 {
+            let ip = IpAddr::from(n.to_be_bytes());
+            assert_eq!(recent.get(ip, || of(n)).asn, Some(n));
+        }
     }
 
     #[tokio::test(start_paused = true)]
