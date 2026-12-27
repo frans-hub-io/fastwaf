@@ -296,6 +296,109 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  geo:
+                    description: Rules on the country and the network (autonomous system) of the client.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        items:
+                          description: "`geo.rules[]`. A rule matches when all its conditions do."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            asns:
+                              description: The client is in one of these autonomous systems; 0 is an unknown one.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 0.0
+                                type: integer
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            countries:
+                              description: |-
+                                The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
+                                address without a known country.
+                              items:
+                                pattern: ^[A-Z]{2}$
+                                type: string
+                              maxItems: 250
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `geo.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            notAsns:
+                              description: |-
+                                The client is in none of these autonomous systems. An address without a known one
+                                matches, unless 0 is listed.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 0.0
+                                type: integer
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            notCountries:
+                              description: |-
+                                The client is in none of these countries. An address without a known country matches,
+                                unless `ZZ` is listed.
+                              items:
+                                pattern: ^[A-Z]{2}$
+                                type: string
+                              maxItems: 250
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: a rule needs countries, notCountries, asns or notAsns
+                            rule: >-
+                              has(self.countries) || has(self.notCountries) || has(self.asns) ||
+                              has(self.notAsns)
+                          - message: use either a list or its not form
+                            rule: "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))"
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                    type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
                     nullable: true
@@ -2362,6 +2465,109 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  geo:
+                    description: Rules on the country and the network (autonomous system) of the client.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      rules:
+                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        items:
+                          description: "`geo.rules[]`. A rule matches when all its conditions do."
+                          properties:
+                            action:
+                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              enum:
+                              - log
+                              - tag
+                              - score
+                              - block
+                              type: string
+                            asns:
+                              description: The client is in one of these autonomous systems; 0 is an unknown one.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 0.0
+                                type: integer
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            countries:
+                              description: |-
+                                The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
+                                address without a known country.
+                              items:
+                                pattern: ^[A-Z]{2}$
+                                type: string
+                              maxItems: 250
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy; the audit log shows `geo.<name>`.
+                              pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+                              type: string
+                            notAsns:
+                              description: |-
+                                The client is in none of these autonomous systems. An address without a known one
+                                matches, unless 0 is listed.
+                              items:
+                                format: int64
+                                maximum: 4294967295.0
+                                minimum: 0.0
+                                type: integer
+                              maxItems: 500
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            notCountries:
+                              description: |-
+                                The client is in none of these countries. An address without a known country matches,
+                                unless `ZZ` is listed.
+                              items:
+                                pattern: ^[A-Z]{2}$
+                                type: string
+                              maxItems: 250
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            score:
+                              description: "`score`: points."
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 1.0
+                              nullable: true
+                              type: integer
+                            tag:
+                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              nullable: true
+                              pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                              type: string
+                          required:
+                          - action
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: a rule needs countries, notCountries, asns or notAsns
+                            rule: >-
+                              has(self.countries) || has(self.notCountries) || has(self.asns) ||
+                              has(self.notAsns)
+                          - message: use either a list or its not form
+                            rule: "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))"
+                          - message: action tag requires tag, and tag requires action tag
+                            rule: (self.action == 'tag') == has(self.tag)
+                          - message: action score requires score, and score requires action score
+                            rule: (self.action == 'score') == has(self.score)
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                    type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
                     nullable: true

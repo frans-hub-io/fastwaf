@@ -67,6 +67,11 @@ grep -q '"perPodPerSecond": 3' "$out/enterprise.yaml" || fail "payloadCapture.pe
 grep -q '"namespaces": \[' "$out/enterprise.yaml" || fail "payloadCapture key namespaces are not passed to the controller"
 if grep -q '"payloadCapture"' "$out/default.yaml"; then fail "payloadCapture is rendered without edition enterprise and payloadCapture.enabled"; fi
 
+echo "== address databases"
+grep -q '"networkDatabase": "/etc/fastwaf/geo/networks/asn.mmdb"' "$out/enterprise.yaml" || fail "geo databases are not passed to the data plane"
+grep -q 'claimName: address-databases' "$out/enterprise.yaml" || fail "geo.volume is not mounted"
+if "$helm" "${render[@]}" --set geo.countryDatabase=country.mmdb >/dev/null 2>&1; then fail "accepted: a geo database without a volume"; fi
+
 echo "== shared rate limits (Enterprise)"
 grep -q '"passwordFile": "/etc/fastwaf/valkey/password"' "$out/enterprise.yaml" || fail "the Valkey password file is not passed to the data plane"
 grep -q '"sharedDataPlane": true' "$out/enterprise.yaml" || fail "the controller is not told about the shared store"

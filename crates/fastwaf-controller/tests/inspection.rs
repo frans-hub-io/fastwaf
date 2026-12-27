@@ -76,6 +76,7 @@ fn stubs() -> PluginRegistry {
         (ids::AI_TRAFFIC, read::<plugins::AiTrafficIr>),
         (ids::IP_REPUTATION, read::<plugins::IpReputationIr>),
         (ids::IP_REPUTATION_SET, read::<plugins::IpSetIr>),
+        (ids::GEO, read::<plugins::GeoIr>),
         (ids::ADAPTIVE, read::<plugins::AdaptiveIr>),
     ] {
         r.detectors.push(Arc::new(Stub(id, f)));
@@ -154,6 +155,7 @@ async fn the_examples_of_the_guides_compile() {
     let expected = [
         ("ai-traffic", vec![ids::AI_TRAFFIC]),
         ("ddos-protection", vec![ids::ADAPTIVE]),
+        ("geo", vec![ids::GEO]),
         ("graphql", vec![ids::GRAPHQL]),
         ("grpc", vec![ids::GRPC]),
         (

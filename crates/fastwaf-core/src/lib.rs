@@ -22,6 +22,7 @@ pub mod decode;
 pub mod diag;
 pub mod error;
 pub mod finding;
+pub mod geo;
 pub mod guard;
 pub mod ids;
 pub mod message;
@@ -49,6 +50,7 @@ pub use finding::{
     FieldRef, Finding, FindingKind, Findings, Location, MatchMeta, MatchOperator, SchemaMeta,
     Snippet, ViolationClass, XssMeta,
 };
+pub use geo::{ClientGeo, Country};
 pub use guard::{
     CompiledGuard, CompiledLimitKeyer, GuardDecision, GuardHit, LimitKeyer, RequestGuard,
 };

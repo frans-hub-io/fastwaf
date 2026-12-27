@@ -90,6 +90,16 @@ spec:
             summary: FastWAF data-plane pods are not in sync
             description: The leader reports data-plane pods out of sync, failing to apply or disconnected for 15 minutes.
         {{- end }}
+        {{- if include "fastwaf.geoEnabled" . }}
+        - alert: FastWafAddressDatabaseMissing
+          expr: min by (pod, database) (fastwaf_geo_database_build_timestamp_seconds{namespace="{{ $ns }}"}) == 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: A FastWAF pod has no address database
+            description: Pod {{ "{{ $labels.pod }}" }} has no {{ "{{ $labels.database }}" }} database, so geo rules see every client as unknown.
+        {{- end }}
         - alert: FastWafInternalPanics
           expr: sum(increase(fastwaf_internal_errors_total{namespace="{{ $ns }}", kind="panic"}[10m])) > 0
           labels:

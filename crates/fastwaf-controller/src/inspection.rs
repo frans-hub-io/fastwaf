@@ -1,5 +1,5 @@
 //! Merged settings → objects of the inspection plugins ([`fastwaf_ir::plugins`]):
-//! `responseInspection`, `rateLimits[].identity`, `protocols`, `ipReputation` and
+//! `responseInspection`, `rateLimits[].identity`, `protocols`, `ipReputation`, `geo` and
 //! `ddosProtection`.
 //!
 //! A block that lacks a setting it needs (a policy of a Gateway may have to supply it) gives no
@@ -11,18 +11,19 @@ use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
     AdaptiveIr, AiTrafficIr, ApiKeyIr, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr,
-    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
-    LlmIr, McpIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
-    ResponseValidationIr, WebSocketIr, ids,
+    GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
+    LeakActionIr, LeaksIr, LlmIr, McpIr, PromptInjectionIr, RateLimitIdentityIr,
+    ReputationActionIr, ResponseModelIr, ResponseValidationIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
 
+use crate::config::GeoDatabases;
 use crate::crd::{
     AiTrafficSpec, CheckActionSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec,
-    DlpSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, OversizeActionSpec,
-    PolicySettings, PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec,
-    ResponseInspectionSpec, ResponseValidationSpec, WebSocketSpec,
+    DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
+    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
+    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -42,6 +43,8 @@ pub struct Documents {
     pub addresses: Option<IpSetIr>,
     /// Keys of `rateLimits[].identity.jwt.jwks`, by limit name.
     pub keys: BTreeMap<String, Vec<Value>>,
+    /// Address databases the data plane has.
+    pub geo: GeoDatabases,
 }
 
 /// The plugin objects of one policy.
@@ -66,6 +69,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::WEBSOCKET => "protocols.websocket",
         ids::AI_TRAFFIC => "protocols.ai",
         ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
+        ids::GEO => "geo",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -554,6 +558,89 @@ impl Builder {
         );
     }
 
+    /// The action of an `ipReputation` category or `geo` rule at `at`.
+    fn reaction(
+        &mut self,
+        at: &str,
+        action: ReputationActionKind,
+        tag: &Option<String>,
+        score: Option<i64>,
+    ) -> Option<ReputationActionIr> {
+        Some(match (action, tag, score) {
+            (ReputationActionKind::Log, None, None) => ReputationActionIr::Log,
+            (ReputationActionKind::Block, None, None) => ReputationActionIr::Block,
+            (ReputationActionKind::Tag, Some(t), None) => ReputationActionIr::Tag(t.clone()),
+            (ReputationActionKind::Score, None, Some(n)) => {
+                ReputationActionIr::Score(self.cx.int(Some(n), &format!("{at}/score"), 1))
+            }
+            _ => {
+                self.cx.errors.push(bad(
+                    at,
+                    "action tag requires only tag, action score only score, the others neither",
+                ));
+                return None;
+            }
+        })
+    }
+
+    fn geo(&mut self, g: &GeoSpec, docs: &Documents) {
+        let mut ir = GeoIr::default();
+        let mut needs = [false; 2];
+        for (i, r) in g.rules.iter().flatten().enumerate() {
+            let at = format!("/geo/rules/{i}");
+            let Some(action) = self.reaction(&at, r.action, &r.tag, r.score) else {
+                continue;
+            };
+            let mut asns = |list: &Option<Vec<i64>>, field: &str| -> Vec<u32> {
+                list.iter()
+                    .flatten()
+                    .map(|n| self.cx.int(Some(*n), &format!("{at}/{field}"), 0))
+                    .collect()
+            };
+            let rule = GeoRuleIr {
+                name: r.name.clone(),
+                countries: r.countries.clone().unwrap_or_default(),
+                not_countries: r.not_countries.clone().unwrap_or_default(),
+                asns: asns(&r.asns, "asns"),
+                not_asns: asns(&r.not_asns, "notAsns"),
+                action,
+            };
+            let countries = !rule.countries.is_empty() || !rule.not_countries.is_empty();
+            let networks = !rule.asns.is_empty() || !rule.not_asns.is_empty();
+            if !countries && !networks {
+                self.cx.errors.push(bad(
+                    &at,
+                    "a rule needs countries, notCountries, asns or notAsns",
+                ));
+                continue;
+            }
+            needs = [needs[0] | countries, needs[1] | networks];
+            ir.rules.push(rule);
+        }
+        if ir.rules.is_empty() {
+            self.inactive("geo", "it has no rules");
+            return;
+        }
+        for (needed, there, what, value) in [
+            (needs[0], docs.geo.country, "country", "geo.countryDatabase"),
+            (needs[1], docs.geo.network, "network", "geo.networkDatabase"),
+        ] {
+            if needed && !there {
+                self.out.warnings.push(
+                    Diagnostic::warning(
+                        codes::POLICY_FEATURE_INACTIVE,
+                        format!(
+                            "geo: the data plane has no {what} database, so the {what} of every client is unknown; set {value} in the Helm values"
+                        ),
+                    )
+                    .with_source("policy")
+                    .with_pointer("/geo/rules"),
+                );
+            }
+        }
+        self.push(ids::GEO, &ir);
+    }
+
     fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
         let Some(set) = &docs.addresses else {
             self.inactive("ipReputation", "it names no ruleSetRefs");
@@ -562,20 +649,8 @@ impl Builder {
         let mut ir = IpReputationIr::default();
         for (name, c) in r.categories.iter().flatten() {
             let at = format!("/ipReputation/categories/{name}");
-            let action = match (c.action, &c.tag, c.score) {
-                (ReputationActionKind::Log, None, None) => ReputationActionIr::Log,
-                (ReputationActionKind::Block, None, None) => ReputationActionIr::Block,
-                (ReputationActionKind::Tag, Some(t), None) => ReputationActionIr::Tag(t.clone()),
-                (ReputationActionKind::Score, None, Some(n)) => {
-                    ReputationActionIr::Score(self.cx.int(Some(n), &format!("{at}/score"), 1))
-                }
-                _ => {
-                    self.cx.errors.push(bad(
-                        &at,
-                        "action tag requires only tag, action score only score, the others neither",
-                    ));
-                    continue;
-                }
+            let Some(action) = self.reaction(&at, c.action, &c.tag, c.score) else {
+                continue;
             };
             if !set.categories.contains_key(name) {
                 self.out.warnings.push(
@@ -639,6 +714,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     }
     if let Some(r) = active_reputation(s) {
         b.reputation(r, docs);
+    }
+    if let Some(g) = s.geo.as_ref().filter(|g| on(g.enabled)) {
+        b.geo(g, docs);
     }
     if let Some(d) = s.ddos_protection.as_ref().filter(|d| on(d.enabled)) {
         let v = AdaptiveIr::default();
@@ -710,6 +788,10 @@ mod tests {
                 "ai": {"mcp": {"tools": ["search*"]}, "llm": {}, "promptInjection": {"action": "score", "score": 4}}
             },
             "ipReputation": {"categories": {"tor": {"action": "tag", "tag": "tor"}, "gone": {"action": "block"}}},
+            "geo": {"rules": [
+                {"name": "here", "notCountries": ["UA", "ZZ"], "action": "block"},
+                {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
+            ]},
             "ddosProtection": {"mode": "enforce", "ratePercent": 400}
         }));
         let docs = Documents {
@@ -720,6 +802,10 @@ mod tests {
                 categories: BTreeMap::from([("tor".into(), Default::default())]),
             }),
             keys: BTreeMap::from([("per-user".into(), vec![json!({"kty": "RSA"})])]),
+            geo: GeoDatabases {
+                country: true,
+                network: false,
+            },
         };
         let b = build(&s, &docs).unwrap();
         assert_eq!(
@@ -734,6 +820,7 @@ mod tests {
                 ids::AI_TRAFFIC,
                 ids::IP_REPUTATION,
                 ids::IP_REPUTATION_SET,
+                ids::GEO,
                 ids::ADAPTIVE
             ]
         );
@@ -761,8 +848,17 @@ mod tests {
             json!({"score": 4})
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
-        assert_eq!(b.warnings.len(), 1, "{:?}", b.warnings);
-        assert!(b.warnings[0].message.contains("category gone"));
+        assert_eq!(
+            config(ids::GEO)["rules"][1]["asns"],
+            json!([64496, 4_294_967_295_u32])
+        );
+        let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
+        assert!(
+            warnings.len() == 2
+                && warnings[0].contains("category gone")
+                && warnings[1].contains("no network database"),
+            "{warnings:?}"
+        );
     }
 
     #[test]

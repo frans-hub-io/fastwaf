@@ -881,6 +881,16 @@
         }
       }
     },
+    "geo": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "countryDatabase": {"type": "string", "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_./-]*$", "description": "File in geo.volume with the country of an address, MMDB format; empty: countries are unknown."},
+        "networkDatabase": {"type": "string", "pattern": "^$|^[A-Za-z0-9_][A-Za-z0-9_./-]*$", "description": "File in geo.volume with the autonomous system of an address, MMDB format; may be the same file."},
+        "reloadSeconds": {"type": "integer", "minimum": 1, "maximum": 86400, "description": "How often the pods check the files for a change."},
+        "volume": {"type": "object", "maxProperties": 1, "description": "Volume source with the files, as in a pod: image, persistentVolumeClaim, csi and so on."}
+      }
+    },
     "crds": {
       "type": "object",
       "additionalProperties": false,

@@ -217,6 +217,8 @@ struct Shown {
     binding: Option<String>,
     policy: Option<String>,
     client_ip: Option<String>,
+    country: Option<String>,
+    asn: Option<u32>,
     method: String,
     host: String,
     path: String,
@@ -260,10 +262,19 @@ fn text(pod: &str, line: &str, color: bool) -> Option<String> {
             printable(s).into_owned()
         }
     };
+    let mut client = printable(e.client_ip.as_deref().unwrap_or("-")).into_owned();
+    let country = e.country.map(|c| printable(&c).into_owned());
+    let place: Vec<String> = country
+        .into_iter()
+        .chain(e.asn.map(|n| format!("AS{n}")))
+        .collect();
+    if !place.is_empty() {
+        client.push_str(&format!("({})", place.join(" ")));
+    }
     let mut out = format!(
         "{at} {on}{:<10}{off} {} {} {}{}",
         printable(&verdict),
-        printable(e.client_ip.as_deref().unwrap_or("-")),
+        client,
         dash(&e.method),
         match &e.listener {
             Some(l) => format!("listener={} ", printable(l)),
@@ -450,6 +461,8 @@ mod tests {
             binding: Some("httproute/shop/orders/rule/0".into()),
             policy: Some("shop/base".into()),
             client_ip: Some("192.0.2.7".parse().expect("ip")),
+            country: "UA".parse().ok(),
+            asn: Some(64496),
             method: "GET".into(),
             host: "a.example".into(),
             path: path.into(),
@@ -490,7 +503,9 @@ mod tests {
             "{shown:?}"
         );
         assert!(
-            shown.contains("block 403") && shown.contains("rules=942100"),
+            shown.contains("block 403")
+                && shown.contains("192.0.2.7(UA AS64496)")
+                && shown.contains("rules=942100"),
             "{shown}"
         );
     }

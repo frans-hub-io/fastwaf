@@ -75,6 +75,12 @@ pub struct LiveEvent {
     /// Client address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<IpAddr>,
+    /// Country of the client, with a country database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<fastwaf_core::Country>,
+    /// Autonomous system number of the client, with a network database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asn: Option<u32>,
     /// Method, the transport of a connection, or the MQTT operation.
     pub method: String,
     /// Host, or the server name of a TLS connection.

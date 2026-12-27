@@ -230,6 +230,8 @@ pub struct Facts {
     pub client_ip: Option<IpAddr>,
     /// Where the client IP came from.
     pub client_ip_source: Option<ClientIpSource>,
+    /// Country and network of the client IP, looked up when the exchange begins.
+    pub client_geo: fastwaf_core::ClientGeo,
     /// Private peer with forwarding headers FastWAF did not use ([`crate::client_ip`]).
     pub client_ip_shared_peer: bool,
     /// Media type of `content-type`, without parameters.
@@ -294,6 +296,7 @@ impl Facts {
             raw_path: head.path_and_query.to_vec(),
             client_ip: head.client_ip,
             client_ip_source: head.client_ip.map(|_| ClientIpSource::Peer),
+            client_geo: fastwaf_core::ClientGeo::default(),
             client_ip_shared_peer: false,
             content_type,
             gateway_request_id: head
@@ -409,9 +412,10 @@ impl Exchange {
         snapshot: Option<Arc<EngineSnapshot>>,
         resolved: Option<&Resolved>,
         request_id: RequestId,
-        facts: Facts,
+        mut facts: Facts,
     ) -> Self {
         let gateway = resolved.map_or(GatewayKind::Unknown, |r| r.gateway);
+        facts.client_geo = shared.geo.lookup(facts.client_ip);
         let meta = TxMeta {
             request_id: request_id.clone(),
             adapter,
@@ -433,6 +437,7 @@ impl Exchange {
                     tx.set_capture(usize::from(pc.max_bytes).min(cap.max_bytes()));
                 }
                 tx.set_wall_ceiling(shared.limiter.wall_ceiling());
+                tx.set_client_geo(facts.client_geo);
                 if facts.observe {
                     tx.observe_only();
                 }
@@ -1197,6 +1202,8 @@ impl Record {
             binding: self.binding.reference.clone(),
             policy: self.policy.is_some().then(|| policy_label.to_owned()),
             client_ip: self.facts.client_ip,
+            country: self.facts.client_geo.country,
+            asn: self.facts.client_geo.asn,
             method: self.facts.method.clone(),
             host: self.facts.host.clone(),
             path,
@@ -1536,6 +1543,8 @@ impl Record {
                 operation_id,
                 client_ip: self.facts.client_ip,
                 client_ip_source: self.facts.client_ip_source.clone(),
+                client_country: self.facts.client_geo.country,
+                client_asn: self.facts.client_geo.asn,
                 content_type: self.facts.content_type.clone(),
                 body_bytes: self.body_bytes,
                 query_names: tx

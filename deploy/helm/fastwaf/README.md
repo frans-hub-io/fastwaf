@@ -606,6 +606,9 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `metrics.prometheusRule.memoryHighRatio` / `memoryHighFor` | `0.85` / `15m` | `FastWafDataPlaneMemoryHigh`: working set of the data-plane container above this fraction of its memory limit (0 to 1) for this long |
 | `metrics.prometheusRule.licenseExpiringDays` / `licenseExpiringFor` | `30` / `1h` | `FastWafLicenseExpiring` (rendered only with `edition: enterprise`): the license expires within this many days |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
+| `geo.countryDatabase`, `geo.networkDatabase` | `""` | files in `geo.volume` with the country and the autonomous system of addresses (MMDB format) for [country and network rules](../../../docs/guides/geo.md) |
+| `geo.volume` | `{}` | volume source with these files, as in a pod (`image`, `persistentVolumeClaim`, ...); mounted read-only into the data-plane and gateway proxy pods |
+| `geo.reloadSeconds` | `60` | how often the pods check the files for a change |
 | `otel.endpoint` | `""` | OTLP collector (`OTEL_EXPORTER_OTLP_ENDPOINT`) for traces and logs of both components, for example `http://otel-collector.observability.svc:4317`; empty turns OTLP export off and no `OTEL_*` variable is set. See [Observability](../../../docs/operations/observability.md#otlp-traces-and-logs) |
 | `otel.protocol` | `grpc` | `grpc` or `http/protobuf` (`OTEL_EXPORTER_OTLP_PROTOCOL`); with `http/protobuf` the components append `/v1/traces` and `/v1/logs` to the endpoint |
 | `otel.traces` / `otel.logs` | `true` / `true` | export that signal; `false` sets `OTEL_TRACES_EXPORTER=none` or `OTEL_LOGS_EXPORTER=none` |

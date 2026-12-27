@@ -1,12 +1,14 @@
 //! Test helpers for the inspection plugins: a policy with the native base rules and
 //! some extension objects, and requests, responses and messages driven through the engine.
 
+pub mod mmdb;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fastwaf_core::{
-    AdapterKind, BodyChunk, GatewayKind, HeaderList, PendingOutcome, Phases, PluginRegistry,
-    RequestHead, RequestId, ResponseChanges, ResponseHead, Step, TxMeta, Verdict,
+    AdapterKind, BodyChunk, ClientGeo, GatewayKind, HeaderList, PendingOutcome, Phases,
+    PluginRegistry, RequestHead, RequestId, ResponseChanges, ResponseHead, Step, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, ExtensionRef, PolicyIr};
@@ -96,6 +98,25 @@ pub fn begin(
     head: &[(&str, &str)],
     end_of_stream: bool,
 ) -> (Transaction, Step) {
+    begin_from(
+        ClientGeo::default(),
+        policy,
+        method,
+        path,
+        head,
+        end_of_stream,
+    )
+}
+
+/// [`begin`] with a country and network of the client.
+pub fn begin_from(
+    geo: ClientGeo,
+    policy: &Arc<CompiledPolicy>,
+    method: &str,
+    path: &str,
+    head: &[(&str, &str)],
+    end_of_stream: bool,
+) -> (Transaction, Step) {
     let mut tx = Transaction::new(
         Arc::clone(policy),
         TxMeta {
@@ -107,6 +128,7 @@ pub fn begin(
     );
     tx.set_wall_ceiling(Duration::from_secs(5));
     tx.set_route_key("httproute/demo/orders/rule/0".into());
+    tx.set_client_geo(geo);
     let h = headers(head);
     let step = tx.on_request_headers(&RequestHead {
         method: method.as_bytes(),

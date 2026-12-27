@@ -1,5 +1,5 @@
 //! Fields of the inspection plugins: `responseInspection`, `rateLimits[].identity`,
-//! `protocols`, `ipReputation` and `ddosProtection`. [`crate::inspection`] turns the merged
+//! `protocols`, `ipReputation`, `geo` and `ddosProtection`. [`crate::inspection`] turns the merged
 //! settings into plugin objects.
 
 use std::collections::BTreeMap;
@@ -610,6 +610,70 @@ pub enum ReputationActionKind {
     Score,
     /// Refuse the request.
     Block,
+}
+
+/// `geo`: rules on the country and network of the client. The data plane looks both up in the
+/// databases that `geo` of the Helm chart mounts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GeoSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Rules; every one that matches acts, and one with `block` refuses the request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    pub rules: Option<Vec<GeoRuleSpec>>,
+}
+
+/// `geo.rules[]`. A rule matches when all its conditions do.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.countries) || has(self.notCountries) || has(self.asns) || has(self.notAsns)", "message": "a rule needs countries, notCountries, asns or notAsns"},
+    {"rule": "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))", "message": "use either a list or its not form"},
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct GeoRuleSpec {
+    /// Name, unique in the policy; the audit log shows `geo.<name>`.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$"))]
+    pub name: String,
+    /// The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
+    /// address without a known country.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 250), inner(regex(pattern = r"^[A-Z]{2}$")))]
+    pub countries: Option<Vec<String>>,
+    /// The client is in none of these countries. An address without a known country matches,
+    /// unless `ZZ` is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 250), inner(regex(pattern = r"^[A-Z]{2}$")))]
+    pub not_countries: Option<Vec<String>>,
+    /// The client is in one of these autonomous systems; 0 is an unknown one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 500),
+        inner(range(min = 0, max = 4_294_967_295_i64))
+    )]
+    pub asns: Option<Vec<i64>>,
+    /// The client is in none of these autonomous systems. An address without a known one
+    /// matches, unless 0 is listed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 500),
+        inner(range(min = 0, max = 4_294_967_295_i64))
+    )]
+    pub not_asns: Option<Vec<i64>>,
+    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    pub action: ReputationActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
 }
 
 /// `ddosProtection`: protection of a route against a rate far

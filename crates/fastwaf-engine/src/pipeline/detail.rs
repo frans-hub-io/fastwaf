@@ -69,6 +69,7 @@ impl TraceStep {
             | Reason::ParseError
             | Reason::RateLimited
             | Reason::IpReputation
+            | Reason::Geo
             | Reason::AdaptiveProtection => TraceStep::Limits,
             Reason::ContentTypeMismatch | Reason::OpenapiViolation | Reason::ContentPolicy => {
                 TraceStep::Positive

@@ -100,6 +100,7 @@ impl Transaction {
             authority: &view.authority,
             headers: &view.headers,
             client_ip: view.client_ip,
+            client_geo: self.client_geo,
             operation_id: op.as_deref(),
         };
         self.decoders = policy

@@ -227,6 +227,8 @@ pub struct TxView<'a> {
     pub headers: &'a HeaderList,
     /// Client IP.
     pub client_ip: Option<IpAddr>,
+    /// Country and network of the client IP.
+    pub client_geo: crate::ClientGeo,
     /// Matched OpenAPI operation id.
     pub operation_id: Option<&'a str>,
 }

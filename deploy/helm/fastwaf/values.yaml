@@ -265,6 +265,12 @@ otel:
     caKey: ca.crt
     clientCertificate: false
 
+geo:
+  countryDatabase: ""
+  networkDatabase: ""
+  reloadSeconds: 60
+  volume: {}
+
 crds:
   install: true
   keep: true

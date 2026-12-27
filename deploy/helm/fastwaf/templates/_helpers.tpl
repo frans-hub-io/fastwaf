@@ -221,6 +221,7 @@ true
   "tls" (dict "snapshot" (dict "certFile" "/etc/fastwaf/tls/tls.crt" "keyFile" "/etc/fastwaf/tls/tls.key" "caFile" "/etc/fastwaf/peer-ca/ca.crt"))
 -}}
 {{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" (and .Values.dataplane.enabled .Values.dataplane.distributedRateLimits.enabled) "gatewayProxies" (and .Values.gateway.enabled .Values.dataplane.distributedRateLimits.enabled)) -}}
+{{- $_ := set $forced.dataPlane "geo" (dict "country" (not (empty .Values.geo.countryDatabase)) "network" (not (empty .Values.geo.networkDatabase))) -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
 {{- if .Values.tls.gateway.enabled -}}
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
@@ -272,7 +273,25 @@ true
 {{- end -}}
 {{- end -}}
 
+{{- define "fastwaf.geoEnabled" -}}
+{{- $g := .Values.geo -}}
+{{- if or $g.countryDatabase $g.networkDatabase -}}
+{{- if not $g.volume -}}
+{{- fail "geo.countryDatabase and geo.networkDatabase need geo.volume with the files" -}}
+{{- end -}}
+{{- if or (contains ".." $g.countryDatabase) (contains ".." $g.networkDatabase) -}}
+{{- fail "geo.countryDatabase and geo.networkDatabase are paths inside geo.volume" -}}
+{{- end -}}
+true
+{{- end -}}
+{{- end -}}
+
 {{- define "fastwaf.pluginVolumeMounts" -}}
+{{- if include "fastwaf.geoEnabled" . }}
+- name: geo
+  mountPath: /etc/fastwaf/geo
+  readOnly: true
+{{- end }}
 {{- with .Values.siem.destinations }}
 - name: entitlements
   mountPath: /etc/fastwaf/entitlements
@@ -303,6 +322,9 @@ true
 {{- end -}}
 
 {{- define "fastwaf.pluginVolumes" -}}
+{{- if include "fastwaf.geoEnabled" . }}
+- {{ merge (dict "name" "geo") .Values.geo.volume | toYaml | nindent 2 | trim }}
+{{- end }}
 {{- if include "fastwaf.otelTls" . }}
 - name: otel-tls
   secret:
@@ -400,6 +422,12 @@ true
 {{- $keys = append $keys (dict "publicKey" .publicKey "label" (.label | default "")) -}}
 {{- end -}}
 {{- $_ := set $forced "payloadCapture" (dict "enabled" true "keys" $keys "activeKey" .Values.payloadCapture.activeKey "perPodPerSecond" (int .Values.payloadCapture.perPodPerSecond)) -}}
+{{- end -}}
+{{- if include "fastwaf.geoEnabled" . -}}
+{{- $geo := dict "reloadSeconds" (int .Values.geo.reloadSeconds) -}}
+{{- with .Values.geo.countryDatabase -}}{{- $_ := set $geo "countryDatabase" (printf "/etc/fastwaf/geo/%s" .) -}}{{- end -}}
+{{- with .Values.geo.networkDatabase -}}{{- $_ := set $geo "networkDatabase" (printf "/etc/fastwaf/geo/%s" .) -}}{{- end -}}
+{{- $_ := set $forced "geo" $geo -}}
 {{- end -}}
 {{- $cfg := mustMergeOverwrite (dict "logFormat" "json") $user $forced -}}
 {{- toPrettyJson $cfg -}}

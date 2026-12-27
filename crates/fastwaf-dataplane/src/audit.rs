@@ -268,6 +268,8 @@ mod tests {
                 operation_id: None,
                 client_ip: Some("203.0.113.7".parse().unwrap()),
                 client_ip_source: None,
+                client_country: None,
+                client_asn: None,
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec!["q".into()],

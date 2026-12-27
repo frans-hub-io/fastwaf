@@ -136,6 +136,33 @@ Failure mode.
 |---|---|---|---|---|---|
 | `failureMode` | string |  |  | one of: `failClosed`, `failOpen` |  |
 
+### geo
+
+Rules on the country and the network (autonomous system) of the client.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `geo` | object |  |  |  |  |
+| `geo.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `geo.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `block` refuses the request. |
+| `geo.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `geo.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in one of these autonomous systems; 0 is an unknown one. |
+| `geo.rules[].countries` | []string |  |  | minItems 1; maxItems 250 | The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an address without a known country. |
+| `geo.rules[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `geo.<name>`. |
+| `geo.rules[].notAsns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in none of these autonomous systems. An address without a known one matches, unless 0 is listed. |
+| `geo.rules[].notCountries` | []string |  |  | minItems 1; maxItems 250 | The client is in none of these countries. An address without a known country matches, unless `ZZ` is listed. |
+| `geo.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `geo.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `geo.rules[]` | `has(self.countries) \|\| has(self.notCountries) \|\| has(self.asns) \|\| has(self.notAsns)` | a rule needs countries, notCountries, asns or notAsns |
+| `geo.rules[]` | `!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))` | use either a list or its not form |
+| `geo.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `geo.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+
 ### ipReputation
 
 Actions for client addresses on reputation lists.

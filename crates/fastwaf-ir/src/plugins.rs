@@ -31,6 +31,8 @@ pub mod ids {
     pub const IP_REPUTATION: &str = "ip-reputation";
     /// [`super::IpSetIr`], attached to the policy next to [`IP_REPUTATION`].
     pub const IP_REPUTATION_SET: &str = "ip-reputation-set";
+    /// [`super::GeoIr`].
+    pub const GEO: &str = "geo";
     /// [`super::AdaptiveIr`].
     pub const ADAPTIVE: &str = "adaptive-protection";
     /// [`super::AiTrafficIr`].
@@ -402,6 +404,36 @@ pub struct IpRangesIr {
     /// IPv6: 32 bytes per range.
     #[serde(default)]
     pub v6: String,
+}
+
+/// `geo`: rules on the country and network of the client.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GeoIr {
+    /// Rules; every one that matches acts.
+    pub rules: Vec<GeoRuleIr>,
+}
+
+/// One rule. It matches when every list that is not empty agrees; without any it never does.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GeoRuleIr {
+    /// Name.
+    pub name: String,
+    /// The client is in one of these countries; `ZZ` is an unknown one.
+    #[serde(default)]
+    pub countries: Vec<String>,
+    /// The client is in none of these countries.
+    #[serde(default)]
+    pub not_countries: Vec<String>,
+    /// The client is in one of these autonomous systems; 0 is an unknown one.
+    #[serde(default)]
+    pub asns: Vec<u32>,
+    /// The client is in none of these autonomous systems.
+    #[serde(default)]
+    pub not_asns: Vec<u32>,
+    /// What happens.
+    pub action: ReputationActionIr,
 }
 
 /// `ddosProtection`: adaptive protection per route.

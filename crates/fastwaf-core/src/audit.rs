@@ -243,6 +243,12 @@ pub struct AuditRequest {
     /// Where [`AuditRequest::client_ip`] came from; omitted without a client IP.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_ip_source: Option<ClientIpSource>,
+    /// Country of the client IP, with a country database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_country: Option<crate::Country>,
+    /// Autonomous system number of the client IP, with a network database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_asn: Option<u32>,
     /// Request content type.
     pub content_type: Option<String>,
     /// Body bytes seen.
@@ -636,6 +642,8 @@ mod tests {
                 operation_id: Some("createOrder".into()),
                 client_ip: Some("203.0.113.10".parse().unwrap()),
                 client_ip_source: Some(ClientIpSource::XForwardedFor(1)),
+                client_country: None,
+                client_asn: None,
                 content_type: None,
                 body_bytes: 0,
                 query_names: vec![],

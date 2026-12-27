@@ -10,6 +10,7 @@ publish.workspace = true
 exclude = ["fuzz/"]
 
 [dependencies]
+maxminddb.workspace = true
 fastwaf-core.workspace = true
 fastwaf-ir.workspace = true
 fastwaf-engine.workspace = true
@@ -41,6 +42,7 @@ tonic.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+fastwaf-testkit.workspace = true
 fastwaf-rules.workspace = true
 tonic-prost.workspace = true
 proptest.workspace = true

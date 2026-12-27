@@ -2792,6 +2792,7 @@ pub async fn run_controller_with(
             let mut r = Resolver::new(plugins.clone(), builtin, limits);
             r.set_wake(Arc::clone(&notify));
             r.set_distributed_rate_limits(cfg.data_plane.distributed_rate_limits);
+            r.set_geo_databases(cfg.data_plane.geo);
             r.set_payload_keys(cfg.payload_capture.validate().unwrap_or_default());
             r
         },

@@ -34,6 +34,8 @@ pub struct DataPlaneConfig {
     pub test_mode: TestModeConfig,
     /// Client address resolution behind proxies (contract §7.9).
     pub client_ip: ClientIpConfig,
+    /// Country and network databases.
+    pub geo: crate::geo::GeoConfig,
     /// Shutdown.
     pub shutdown: ShutdownConfig,
     /// Log format.
@@ -59,6 +61,7 @@ impl Default for DataPlaneConfig {
             audit: AuditConfig::default(),
             test_mode: TestModeConfig::default(),
             client_ip: ClientIpConfig::default(),
+            geo: crate::geo::GeoConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
             plugins: BTreeMap::new(),
@@ -552,6 +555,9 @@ impl DataPlaneConfig {
         self.payload_capture
             .validate()
             .map_err(|m| err("payloadCapture", &m))?;
+        if !(1..=86_400).contains(&self.geo.reload_seconds) {
+            return Err(err("geo.reloadSeconds", "must be 1 to 86400"));
+        }
         check_rule(&self.client_ip.default, "clientIp")?;
         for (kind, rule) in &self.client_ip.gateways {
             if *kind == GatewayKind::Unknown {

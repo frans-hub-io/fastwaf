@@ -148,3 +148,10 @@ otel:
   tls:
     existingSecret: otel-collector-tls
     clientCertificate: true
+geo:
+  countryDatabase: country.mmdb
+  networkDatabase: networks/asn.mmdb
+  volume:
+    persistentVolumeClaim:
+      claimName: address-databases
+      readOnly: true

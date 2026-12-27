@@ -327,6 +327,9 @@ pub struct PolicySettings {
     /// Actions for client addresses on reputation lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip_reputation: Option<IpReputationSpec>,
+    /// Rules on the country and the network (autonomous system) of the client.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geo: Option<GeoSpec>,
     /// Adaptive layer-7 protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddos_protection: Option<DdosProtectionSpec>,

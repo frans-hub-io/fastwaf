@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use fastwaf_core::{Action, PluginRegistry, Reason};
+use fastwaf_core::{Action, ClientGeo, PluginRegistry, Reason, Step};
 use fastwaf_inspect::guard::adaptive::{Outcome, Protection, Stage};
 use fastwaf_inspect::guard::reputation::pack;
 use fastwaf_ir::plugins::{AdaptiveIr, IpReputationIr, ReputationActionIr, ids};
-use fastwaf_testkit::{object, policy, request, respond, rules, try_policy};
+use fastwaf_testkit::{begin_from, object, policy, request, respond, rules, try_policy};
 
 fn registry() -> PluginRegistry {
     let mut r = PluginRegistry::new();
@@ -76,6 +76,55 @@ fn a_set_must_be_there_and_in_order() {
     let bad = object(ids::IP_REPUTATION_SET, &set);
     assert!(try_policy(&registry(), vec![own, bad], |_| {}).is_err());
     assert!(pack([("a", "192.0.2.1\nnonsense")]).is_err());
+}
+
+#[test]
+fn a_rule_names_countries_and_networks() {
+    let ask = |rules_json: serde_json::Value, country: &str, asn: Option<u32>| {
+        let own = object(ids::GEO, &serde_json::json!({"rules": rules_json}));
+        let p = policy(&registry(), vec![own], |_| {});
+        let geo = ClientGeo {
+            country: country.parse().ok(),
+            asn,
+        };
+        let (tx, Step::Done(v)) = begin_from(geo, &p, "GET", "/", &[], true) else {
+            panic!("not decided");
+        };
+        (v, rules(&tx))
+    };
+    let only =
+        serde_json::json!([{"name": "only-here", "notCountries": ["UA", "PL"], "action": "block"}]);
+    assert_eq!(ask(only.clone(), "UA", None).0.action, Action::Allow);
+    let (v, found) = ask(only.clone(), "FR", None);
+    assert_eq!((v.reason, v.status), (Reason::Geo, 403));
+    assert_eq!(found, ["geo.only-here"]);
+    let (v, _) = ask(only, "", None);
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "an unknown country is not on the list"
+    );
+    let known = serde_json::json!([{"name": "a", "notCountries": ["UA", "ZZ"], "action": "block"}]);
+    assert_eq!(ask(known, "", None).0.action, Action::Allow);
+
+    let both = serde_json::json!([
+        {"name": "hosting", "asns": [64500, 64496], "notCountries": ["UA"], "action": {"score": 2}},
+        {"name": "partner", "asns": [64496], "action": {"tag": "partner"}}
+    ]);
+    let (v, found) = ask(both.clone(), "PL", Some(64496));
+    assert_eq!((v.score, v.tags.clone()), (2, vec!["partner".to_owned()]));
+    assert_eq!(found, ["geo.hosting", "geo.partner"]);
+    assert_eq!(ask(both.clone(), "UA", Some(64500)).0.action, Action::Allow);
+    assert_eq!(ask(both, "PL", None).1.len(), 0);
+
+    for bad in [
+        serde_json::json!([{"name": "a", "action": "block"}]),
+        serde_json::json!([{"name": "a", "countries": ["ua"], "action": "block"}]),
+        serde_json::json!([{"name": "a", "asns": [1], "action": {"tag": "a b"}}]),
+    ] {
+        let own = object(ids::GEO, &serde_json::json!({"rules": bad}));
+        assert!(try_policy(&registry(), vec![own], |_| {}).is_err(), "{bad}");
+    }
 }
 
 const ROUTE: &str = "httproute/demo/orders/rule/0";

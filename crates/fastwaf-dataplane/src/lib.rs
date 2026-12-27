@@ -30,6 +30,7 @@ pub mod ext_authz;
 pub mod ext_proc;
 pub mod forward_auth;
 pub mod gateway_tls;
+pub mod geo;
 pub mod limiter;
 pub mod live;
 pub mod mapping;
@@ -250,6 +251,7 @@ impl DataPlane {
             limiter: EvalLimiter::from_config(&cfg.evaluation),
             client_ip,
             client_ip_stats,
+            geo: crate::geo::GeoDatabases::start(&cfg.geo, Arc::clone(&metrics)),
             cfg,
             store,
             metrics,

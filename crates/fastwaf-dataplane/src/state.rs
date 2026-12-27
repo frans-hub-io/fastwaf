@@ -63,6 +63,8 @@ pub struct Shared {
     pub client_ip: ClientIpResolver,
     /// Client address observations for the controller.
     pub client_ip_stats: Arc<ClientIpStats>,
+    /// Country and network of client addresses (`geo`).
+    pub geo: Arc<crate::geo::GeoDatabases>,
     /// Encrypted payload capture, when configured.
     pub payload: Option<Arc<crate::payload::PayloadCapturer>>,
     /// Decisions for operators who watch.

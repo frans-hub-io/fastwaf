@@ -141,6 +141,8 @@ pub struct DataPlaneSettings {
     pub tls: DataPlaneTlsSettings,
     /// Where `rateLimits[].distributed` counts over all pods.
     pub distributed_rate_limits: DistributedRateLimits,
+    /// Address databases of the data plane.
+    pub geo: GeoDatabases,
 }
 
 /// `dataPlane.distributedRateLimits`: which pods have the shared store (`plugins.valkey` of
@@ -152,6 +154,17 @@ pub struct DistributedRateLimits {
     pub shared_data_plane: bool,
     /// Every proxy of FastWAF's own gateway.
     pub gateway_proxies: bool,
+}
+
+/// `dataPlane.geo`: which address databases the data plane is configured with. A policy that
+/// needs another one gets a warning in its status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct GeoDatabases {
+    /// Countries.
+    pub country: bool,
+    /// Autonomous systems.
+    pub network: bool,
 }
 
 /// `dataPlane.tls`: TLS from gateways to the data-plane gRPC and HTTP listeners. The chart
@@ -204,6 +217,7 @@ impl Default for DataPlaneSettings {
             cluster_domain: "cluster.local".to_owned(),
             tls: DataPlaneTlsSettings::default(),
             distributed_rate_limits: DistributedRateLimits::default(),
+            geo: GeoDatabases::default(),
         }
     }
 }

@@ -165,6 +165,11 @@ impl OfflineInput {
     pub fn new(documents: Vec<Value>) -> Self {
         let mut config = ControllerConfig::default();
         config.pod.namespace = "fastwaf-system".to_owned();
+        // Unknown here; the controller warns when the data plane has none.
+        config.data_plane.geo = crate::config::GeoDatabases {
+            country: true,
+            network: true,
+        };
         OfflineInput {
             documents,
             default_namespace: "default".to_owned(),
@@ -1237,6 +1242,7 @@ pub async fn run(mut input: OfflineInput) -> Result<OfflineResult, String> {
                 .to_owned(),
         );
     }
+    resolver.set_geo_databases(cfg.data_plane.geo);
     resolver.set_distributed_rate_limits(DistributedRateLimits {
         shared_data_plane: distributed && store,
         gateway_proxies: false,

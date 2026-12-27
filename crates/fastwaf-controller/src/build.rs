@@ -34,7 +34,7 @@ use tokio::sync::{Notify, Semaphore};
 
 use crate::apispec::{self, ApiSpecType, Checked, FastWafApiSpec};
 use crate::bounded::{Bounded, json_size};
-use crate::config::{CvePackSettings, DistributedRateLimits, OnOff};
+use crate::config::{CvePackSettings, DistributedRateLimits, GeoDatabases, OnOff};
 use crate::crd::{
     FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchStageSpec,
     PolicySettings, VirtualPatchPackStatus,
@@ -548,6 +548,7 @@ pub struct Resolver {
     payload_keys: crate::payload::PayloadKeys,
     /// The pods that have a shared store for rate limits.
     distributed: DistributedRateLimits,
+    geo: GeoDatabases,
     /// Effective policies are for the proxies of FastWAF's own gateway.
     gateway_proxies: bool,
 }
@@ -792,8 +793,14 @@ impl Resolver {
             remote_quota,
             payload_keys: crate::payload::PayloadKeys::default(),
             distributed: DistributedRateLimits::default(),
+            geo: GeoDatabases::default(),
             gateway_proxies: false,
         }
+    }
+
+    /// Which address databases the data plane has (`dataPlane.geo`).
+    pub fn set_geo_databases(&mut self, geo: GeoDatabases) {
+        self.geo = geo;
     }
 
     /// Says which pods have the shared store of `rateLimits[].distributed`. Without it the
@@ -2088,6 +2095,7 @@ impl Resolver {
             reason: "SpecInvalid",
             message: format!("{field}: {origin}: {m}"),
         };
+        out.inspection.geo = self.geo;
         let max = self.limits.max_document_bytes;
         let described = [
             (

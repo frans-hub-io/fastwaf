@@ -86,6 +86,8 @@ pub enum Reason {
     RateLimited,
     /// The client address is in a refused category of the address reputation set (hard).
     IpReputation,
+    /// The country or network of the client is refused (hard).
+    Geo,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -110,7 +112,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 22] = [
+    pub const ALL: [Reason; 23] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -124,6 +126,7 @@ impl Reason {
         Reason::SignatureScore,
         Reason::RateLimited,
         Reason::IpReputation,
+        Reason::Geo,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -151,6 +154,7 @@ impl Reason {
             Reason::SignatureScore => "signature_score",
             Reason::RateLimited => "rate_limited",
             Reason::IpReputation => "ip_reputation",
+            Reason::Geo => "geo",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -175,6 +179,7 @@ impl Reason {
             | Reason::OpenapiViolation
             | Reason::SignatureScore
             | Reason::IpReputation
+            | Reason::Geo
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation

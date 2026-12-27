@@ -439,6 +439,10 @@ impl EmbeddedWaf {
             streams: Arc::new(Semaphore::new(cfg.grpc.max_streams)),
             client_ip: ClientIpResolver::from_config(&cfg.client_ip),
             client_ip_stats: Arc::new(ClientIpStats::default()),
+            geo: {
+                let _in_runtime = runtime.enter();
+                crate::geo::GeoDatabases::start(&cfg.geo, Arc::clone(&metrics))
+            },
             limiter,
             cfg,
             store,

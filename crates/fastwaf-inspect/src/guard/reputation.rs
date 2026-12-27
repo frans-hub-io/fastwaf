@@ -18,7 +18,7 @@ use fastwaf_core::{
 use fastwaf_ir::plugins::{IpRangesIr, IpReputationIr, IpSetIr, ReputationActionIr, ids};
 use ipnet::IpNet;
 
-use crate::guard::Shared;
+use crate::guard::{Shared, valid_tag};
 
 /// The `ip-reputation` plugin.
 pub struct IpReputation;
@@ -103,11 +103,7 @@ impl RequestGuard for IpReputation {
             .ok_or_else(|| invalid("the policy has no address set"))?;
         for (category, action) in &ir.categories {
             if let ReputationActionIr::Tag(t) = action
-                && (t.is_empty()
-                    || t.len() > 64
-                    || !t
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b)))
+                && !valid_tag(t)
             {
                 return Err(invalid(format!("category {category}: not a valid tag")));
             }

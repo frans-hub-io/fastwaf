@@ -13,9 +13,9 @@
 //! | Field kind | Rule |
 //! |---|---|
 //! | scalars (including `virtualPatchDefaults`) | replace |
-//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
+//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
@@ -47,7 +47,7 @@ use fastwaf_ir::Level;
 
 use crate::crd::{
     AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, DdosProtectionSpec,
-    DecompressionSpec, DlpSpec, ExclusionSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
+    DecompressionSpec, DlpSpec, ExclusionSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
     JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, McpSpec, MultipartLimitsSpec,
     NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
     ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
@@ -177,6 +177,10 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             by_key(&mut d.categories, &s.categories);
         },
     );
+    deep(&mut dst.geo, &src.geo, |d: &mut GeoSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+    });
     deep(
         &mut dst.ddos_protection,
         &src.ddos_protection,

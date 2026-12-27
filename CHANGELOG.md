@@ -12,6 +12,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   with filters by decision, route, host, path, client and request id. FastWAF's own gateway also shows the status of each
   answer, requests it refuses before the inspection, TCP, TLS and UDP connections, and MQTT operations. See
   [Watch traffic live](docs/operations/watch.md).
+- `geo` in a policy: rules on the country and the network (autonomous system) of the client, with address databases that
+  you mount through the chart values `geo.*`. The audit log and `fastwaf watch` show the country and network of clients.
+  See [Country and network rules](docs/guides/geo.md).
 
 ### Changed
 

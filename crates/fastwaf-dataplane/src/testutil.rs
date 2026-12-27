@@ -269,6 +269,7 @@ pub(crate) fn shared(
         readiness: Readiness::default(),
         client_ip,
         client_ip_stats: Arc::default(),
+        geo: Arc::default(),
         payload: crate::payload::PayloadCapturer::new(&payload_cfg)
             .ok()
             .flatten()

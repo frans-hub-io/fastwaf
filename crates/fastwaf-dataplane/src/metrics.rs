@@ -49,6 +49,7 @@ labels!(SnapshotInfoLabels {
     sequence: String
 });
 labels!(ResultLabels { result: &'static str });
+labels!(DatabaseLabels { database: &'static str });
 labels!(CauseLabels { cause: &'static str });
 labels!(PoolLabels { pool: &'static str });
 labels!(ExporterLabels { exporter: String });
@@ -673,6 +674,8 @@ pub struct TrustMetrics {
     pub client_ip_source: Family<ClientIpSourceLabels, Counter>,
     /// `fastwaf_client_ip_shared_peer_total`.
     pub client_ip_shared_peer: Family<GatewayLabels, Counter>,
+    /// `fastwaf_geo_database_build_timestamp_seconds`.
+    pub geo_build: Family<DatabaseLabels, Gauge>,
 }
 
 impl TrustMetrics {
@@ -683,6 +686,7 @@ impl TrustMetrics {
             cert_expiry: Gauge::default(),
             client_ip_source: Family::default(),
             client_ip_shared_peer: Family::default(),
+            geo_build: Family::default(),
         };
         registry.register(
             base(m::GATEWAY_TLS_HANDSHAKES_TOTAL),
@@ -708,6 +712,11 @@ impl TrustMetrics {
             base(m::CLIENT_IP_SHARED_PEER_TOTAL),
             "Requests from a private peer with forwarding headers FastWAF did not use",
             t.client_ip_shared_peer.clone(),
+        );
+        registry.register(
+            m::GEO_DATABASE_BUILD_TIMESTAMP_SECONDS,
+            "Build time of the loaded country or network database (Unix seconds), 0 without one",
+            t.geo_build.clone(),
         );
         t
     }
@@ -735,6 +744,14 @@ impl Metrics {
             .reloads
             .get_or_create(&ResultLabels { result })
             .inc();
+    }
+
+    /// Records the build time of a country or network database; 0 when none is loaded.
+    pub fn geo_database(&self, database: &'static str, built: i64) {
+        self.trust
+            .geo_build
+            .get_or_create(&DatabaseLabels { database })
+            .set(built);
     }
 
     /// Counts where one request's client address came from.

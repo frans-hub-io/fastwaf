@@ -122,6 +122,7 @@ nav:
       - WebSocket messages: guides/websocket.md
       - MCP and LLM traffic: guides/ai-traffic.md
       - IP reputation: guides/ip-reputation.md
+      - Country and network rules: guides/geo.md
       - Adaptive layer-7 protection: guides/ddos-protection.md
   - Gateways:
       - Overview: gateways/index.md

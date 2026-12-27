@@ -142,6 +142,9 @@ pub mod metrics {
     pub const CLIENT_IP_SOURCE_TOTAL: &str = "fastwaf_client_ip_source_total";
     /// counter: gateway (private peer with forwarding headers FastWAF did not use).
     pub const CLIENT_IP_SHARED_PEER_TOTAL: &str = "fastwaf_client_ip_shared_peer_total";
+    /// gauge: database (build time of the loaded country or network database, 0 without one).
+    pub const GEO_DATABASE_BUILD_TIMESTAMP_SECONDS: &str =
+        "fastwaf_geo_database_build_timestamp_seconds";
     /// counter: kind, result.
     pub const CONTROLLER_RECONCILE_TOTAL: &str = "fastwaf_controller_reconcile_total";
     /// histogram: kind, result.

@@ -27,7 +27,7 @@ EXTERNAL_METRICS = {"container_memory_working_set_bytes", "kube_pod_container_re
 PROMQL_WORDS = {
     "by", "without", "on", "ignoring", "group_left", "group_right", "and", "or", "unless", "bool",
     "max", "min", "sum", "avg", "count", "rate", "increase", "absent", "time", "pod", "gateway", "filter",
-    "state", "result", "kind", "namespace",
+    "state", "result", "kind", "namespace", "database",
 }
 INSTANT = {"FastWafSnapshotApplyFailed", "FastWafInternalPanics"}
 ACTION = {"FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafLicenseExpiring"}
@@ -91,7 +91,7 @@ def check(path, enterprise, gateway_only):
                     errors.append(f"{rule['alert']}: defined twice")
                 alerts[rule["alert"]] = rule
     base = [n for n in BASE if not (gateway_only and n in DATA_PLANE)]
-    want = base + (["FastWafLicenseExpiring"] if enterprise else [])
+    want = base + (["FastWafLicenseExpiring", "FastWafAddressDatabaseMissing"] if enterprise else [])
     for name in want:
         if name not in alerts:
             errors.append(f"{name}: not rendered")

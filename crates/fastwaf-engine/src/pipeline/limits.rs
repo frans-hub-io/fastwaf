@@ -30,7 +30,10 @@ impl LimitState {
         self.retry_after.filter(|_| {
             matches!(
                 reason,
-                Reason::AdaptiveProtection | Reason::IpReputation | Reason::RateLimited
+                Reason::AdaptiveProtection
+                    | Reason::IpReputation
+                    | Reason::Geo
+                    | Reason::RateLimited
             )
         })
     }
@@ -80,6 +83,7 @@ impl Transaction {
                 authority: head.authority,
                 headers: head.headers,
                 client_ip: head.client_ip,
+                client_geo: self.client_geo,
                 operation_id: self.operation_id(),
             },
             query: &query,

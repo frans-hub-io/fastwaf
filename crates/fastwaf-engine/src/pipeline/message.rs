@@ -94,6 +94,7 @@ impl Transaction {
             authority: &view.authority,
             headers: &view.headers,
             client_ip: view.client_ip,
+            client_geo: self.client_geo,
             operation_id: operation.as_deref(),
         };
         let sessions = policy

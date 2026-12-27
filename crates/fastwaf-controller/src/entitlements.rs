@@ -357,6 +357,9 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     if s.ip_reputation.is_some() {
         out.push("ipReputation");
     }
+    if s.geo.is_some() {
+        out.push("geo");
+    }
     if s.ddos_protection.is_some() {
         out.push("ddosProtection");
     }
