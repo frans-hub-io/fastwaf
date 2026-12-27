@@ -283,7 +283,10 @@ async fn watchers_see_allowed_requests_that_are_not_logged() {
     let e = next().await;
     assert_eq!(e.path, "/api/orders/1", "nothing from before the watcher");
     assert_eq!((e.action, e.host.as_str()), ("allow", "www.example.com"));
-    assert_eq!(header(&h, "x-request-id"), Some(e.request_id.as_str()));
+    assert_eq!(
+        header(&h, "x-request-id"),
+        e.request_id.as_ref().map(|id| id.as_str())
+    );
     let json = serde_json::to_string(&*e).expect("json");
     assert!(
         !json.contains("s3cret") && !json.contains("token"),
@@ -297,5 +300,9 @@ async fn watchers_see_allowed_requests_that_are_not_logged() {
     assert_eq!((e.action, e.status), ("block", Some(403)));
     assert!(!e.rules.is_empty());
     let logged = capture.wait(1).await.remove(0);
-    assert_eq!(logged.request_id, e.request_id, "the same id as in the log");
+    assert_eq!(
+        Some(&logged.request_id),
+        e.request_id.as_ref(),
+        "the same id as in the log"
+    );
 }

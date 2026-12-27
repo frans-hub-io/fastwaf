@@ -34,6 +34,7 @@ mod http3;
 mod inspect;
 mod jwt;
 mod mirror;
+mod observe;
 mod oidc;
 pub mod path;
 mod proxy;
@@ -73,6 +74,7 @@ pub use jwt::{
     JwtVerifier, RemoteKeys, TokenSource,
 };
 pub use mirror::{Mirror, MirrorOptions, MirrorStats};
+pub use observe::{Answered, Observer};
 pub use oidc::{OidcConfig, OidcEndpoints, OidcLogin};
 pub use path::PathOptions;
 pub use proxy::{ConnectionSummary, Listener, ListenerOptions, Protocol, Proxy, Timeouts};

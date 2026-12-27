@@ -273,9 +273,14 @@ async fn answer(
     let head = match head {
         Some(Ok(head)) if head.method == request.method() => head,
         Some(Err(reject)) => {
-            return Ok(close(proxy.reject(reject), in_flight));
+            return Ok(close(proxy.reject_unread(&conn, None, reject), in_flight));
         }
-        _ => return Ok(close(proxy.reject(Reject::RequestLine), in_flight)),
+        _ => {
+            return Ok(close(
+                proxy.reject_unread(&conn, None, Reject::RequestLine),
+                in_flight,
+            ));
+        }
     };
     let length = match head.framing {
         Framing::Length(n) => Some(n),

@@ -13,6 +13,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Args, ValueEnum};
+use fastwaf_dataplane::live;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams};
 use serde::Deserialize;
@@ -123,6 +124,8 @@ fn encode(v: &str) -> String {
 /// What a pod sent, or what happened to its connection.
 #[derive(Debug, PartialEq, Eq)]
 enum Item {
+    /// The pod streams from now on.
+    Started,
     Line(String),
     Ended(String),
 }
@@ -167,6 +170,9 @@ async fn follow<S: AsyncRead + AsyncWrite + Unpin>(
                 status = Some(());
             } else if line.is_empty() {
                 in_head = false;
+                if out.send((pod.to_owned(), Item::Started)).await.is_err() {
+                    return String::new();
+                }
             }
             continue;
         }
@@ -204,7 +210,8 @@ async fn follow_pod(
 struct Shown {
     kind: String,
     at_ms: i64,
-    request_id: String,
+    request_id: Option<String>,
+    listener: Option<String>,
     binding: Option<String>,
     policy: Option<String>,
     client_ip: Option<String>,
@@ -223,7 +230,7 @@ struct Shown {
 
 fn text(pod: &str, line: &str, color: bool) -> Option<String> {
     let e: Shown = serde_json::from_str(line).ok()?;
-    if e.kind == fastwaf_dataplane::live::GAP {
+    if e.kind == live::GAP {
         return Some(format!(
             "-- {} events of {} not shown: more than the connection can carry; narrow the filter --",
             e.lost,
@@ -234,6 +241,7 @@ fn text(pod: &str, line: &str, color: bool) -> Option<String> {
         .map(|t| t.format("%H:%M:%S%.3f").to_string())
         .unwrap_or_default();
     let verdict = match e.status {
+        Some(s) if e.kind == live::RESPONSE && e.action == "allow" => format!("answer {s}"),
         Some(s) => format!("{} {s}", e.action),
         None => e.action.clone(),
     };
@@ -243,18 +251,29 @@ fn text(pod: &str, line: &str, color: bool) -> Option<String> {
         (true, _) => ("\x1b[32m", "\x1b[0m"),
         _ => ("", ""),
     };
+    let dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_owned()
+        } else {
+            printable(s).into_owned()
+        }
+    };
     let mut out = format!(
-        "{at} {on}{:<9}{off} {} {} {}{}",
+        "{at} {on}{:<10}{off} {} {} {}{}",
         printable(&verdict),
         printable(e.client_ip.as_deref().unwrap_or("-")),
-        printable(&e.method),
-        printable(&e.host),
+        dash(&e.method),
+        match &e.listener {
+            Some(l) => format!("listener={} ", printable(l)),
+            None => printable(&e.host).into_owned(),
+        },
         printable(&e.path),
     );
     if e.kind == "message" {
         out.push_str(" (message)");
     }
-    if e.action != "allow" {
+    let own = e.kind == live::RESPONSE && e.reason != "answered";
+    if e.action != "allow" || own {
         out.push_str(&format!(" {}", printable(&e.reason)));
         if let Some(w) = e.would_be.as_deref().filter(|w| *w != e.action) {
             out.push_str(&format!(" would={}", printable(w)));
@@ -272,11 +291,12 @@ fn text(pod: &str, line: &str, color: bool) -> Option<String> {
     if let Some(p) = &e.policy {
         out.push_str(&format!(" policy={}", printable(p)));
     }
-    out.push_str(&format!(
-        " {}us id={}",
-        e.waf_micros,
-        printable(&e.request_id)
-    ));
+    if e.kind == "request" || e.kind == "message" {
+        out.push_str(&format!(" {}us", e.waf_micros));
+    }
+    if let Some(id) = &e.request_id {
+        out.push_str(&format!(" id={}", printable(id)));
+    }
     Some(out)
 }
 
@@ -336,9 +356,6 @@ async fn watch(args: &WatchArgs) -> Result<(), String> {
                     if following.get(&pod).is_some_and(|t| !t.is_finished()) {
                         continue;
                     }
-                    if !told.contains_key(&pod) {
-                        eprintln!("watching {}", printable(&pod));
-                    }
                     let task = follow_pod(pods.clone(), pod.clone(), args.port, target.clone(), tx.clone());
                     following.insert(pod, tokio::spawn(task));
                 }
@@ -346,6 +363,13 @@ async fn watch(args: &WatchArgs) -> Result<(), String> {
             }
             item = rx.recv() => match item {
                 None => return Ok(()),
+                Some((pod, Item::Started)) => match told.remove(&pod) {
+                    None => eprintln!("watching {}", printable(&pod)),
+                    Some(_) => eprintln!(
+                        "watching {} again; its requests in between are not shown",
+                        printable(&pod)
+                    ),
+                },
                 Some((pod, Item::Ended(why))) => {
                     if told.get(&pod) != Some(&why) {
                         eprintln!("{}: {}", printable(&pod), printable(&why));
@@ -413,7 +437,8 @@ mod tests {
         LiveEvent {
             kind: "request",
             at_ms: 1_800_000_000_123,
-            request_id: fastwaf_core::RequestId::generate(),
+            request_id: Some(fastwaf_core::RequestId::generate()),
+            listener: None,
             gateway: "envoy-gateway",
             binding: Some("httproute/shop/orders/rule/0".into()),
             policy: Some("shop/base".into()),
@@ -424,7 +449,7 @@ mod tests {
             action: "block",
             would_be: None,
             status: Some(403),
-            reason: "signature_score",
+            reason: "signature_score".into(),
             score: 5,
             rules: vec!["942100".into()],
             waf_micros: 70,
@@ -497,6 +522,8 @@ mod tests {
         while !tap.active() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
+        let started = rx.recv().await.expect("item");
+        assert_eq!(started, ("pod-1".to_owned(), Item::Started));
         tap.send(event("/v2"));
         tap.send(event("/v1/orders"));
         let (pod, item) = tokio::time::timeout(Duration::from_secs(5), rx.recv())

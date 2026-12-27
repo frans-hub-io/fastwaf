@@ -807,9 +807,18 @@ pub(crate) struct Slotted {
     pub(crate) full: bool,
 }
 
+fn transport(protocol: L4Protocol) -> &'static str {
+    if protocol == L4Protocol::Tls {
+        "tls"
+    } else {
+        "tcp"
+    }
+}
+
 pub(crate) fn refuse(ctx: &Ctx, name: &str, ip: IpAddr, r: Refusal) {
     ctx.metrics.connection(name, r.label());
     ctx.audit.refused(name, ip, r.label());
+    ctx.audit.connection("tcp", name, ip, None, Some(r.label()));
     if r == Refusal::Admission {
         ctx.metrics
             .admission_refused
@@ -1001,6 +1010,12 @@ async fn run_conn(ctx: Arc<Ctx>, state: Arc<ListenerState>, adm: Admitted, strea
         _ => label,
     };
     ctx.metrics.close(&conn.listener_name(), label);
+    ctx.audit.connection_closed(
+        transport(conn.key.protocol),
+        &conn.listener_name(),
+        conn.source,
+        label,
+    );
     drop(adm);
 }
 
@@ -1386,6 +1401,13 @@ async fn accept_tls(
                     ctx.metrics.connection(&l.ir.name, Refusal::Denied.label());
                     ctx.audit
                         .refused(&l.ir.name, conn.client_ip(), Refusal::Denied.label());
+                    ctx.audit.connection(
+                        transport(conn.key.protocol),
+                        &l.ir.name,
+                        conn.client_ip(),
+                        None,
+                        Some(Refusal::Denied.label()),
+                    );
                     return Err("denied");
                 }
                 conn.set_listener(l.ir.id, &l.ir.name);
@@ -1559,6 +1581,13 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
         .get_or_create(&l2("listener", name.clone(), "direction", "down"))
         .clone();
     if let Some(limits) = mqtt {
+        ctx.audit.connection(
+            transport(conn.key.protocol),
+            &name,
+            conn.source,
+            Some(&route.ir),
+            None,
+        );
         drop(snap);
         conn.set_route(route_id, None);
         let judge = crate::mqtt::SnapshotJudge {
@@ -1638,6 +1667,15 @@ async fn forward_accepted(ctx: &Arc<Ctx>, a: Accepted, conn: &Arc<ConnInfo>) -> 
         )
         .await
     };
+    if dialed.is_ok() {
+        ctx.audit.connection(
+            transport(conn.key.protocol),
+            &name,
+            conn.source,
+            Some(&route.ir),
+            None,
+        );
+    }
     drop(snap);
     let (mut upstream, service) = match dialed {
         Ok(dialed) => dialed,

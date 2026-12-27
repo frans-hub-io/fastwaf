@@ -138,7 +138,10 @@ spec:
     .with_context(Arc::new(RouteContext::enforcing(policies)));
     Gateway {
         proxy: Proxy::new(
-            Arc::new(WafInspector::new(waf)),
+            Arc::new(WafInspector::new(
+                waf,
+                fastwaf_dataplane::live::LiveTap::default(),
+            )),
             Arc::new(Unlimited),
             Arc::new(TcpConnector),
             UpstreamOptions::default(),

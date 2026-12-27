@@ -16,7 +16,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fastwaf_core::AuditRequest;
+use fastwaf_dataplane::live::{self, LiveEvent, LiveTap};
 use fastwaf_gw_model::RouteId;
+use fastwaf_gw_model::ir::RouteKindIr;
 use serde::Serialize;
 
 use crate::metrics::{Metrics, l1};
@@ -98,10 +101,44 @@ pub fn queued(
     })
 }
 
+/// The gateway kind in the live view.
+pub const GATEWAY: &str = "fastwaf-gateway";
+
+/// Close reasons that mean the gateway did not serve the connection, or stopped to.
+const REFUSALS: [&str; 14] = [
+    "sni",
+    "no_route",
+    "no_backend",
+    "backend_invalid",
+    "upstream_unavailable",
+    "upstream_tls",
+    "tls",
+    "client_san",
+    "client_cert",
+    "client_cert_expired",
+    "protocol",
+    "timeout",
+    "budget",
+    "memory",
+];
+
+/// A route as the live view names it.
+pub fn route_reference(kind: RouteKindIr, namespace: &str, name: &str) -> String {
+    let kind = match kind {
+        RouteKindIr::Tcp => "tcproute",
+        RouteKindIr::Tls => "tlsroute",
+        RouteKindIr::Udp => "udproute",
+        RouteKindIr::Http => "httproute",
+        RouteKindIr::Grpc => "grpcroute",
+    };
+    format!("{kind}/{namespace}/{name}")
+}
+
 /// The audit output.
 #[derive(Clone)]
 pub struct Audit {
     out: AuditFn,
+    live: LiveTap,
     metrics: Arc<Metrics>,
 }
 
@@ -121,12 +158,91 @@ impl Audit {
                 let _ = writeln!(out, "{line}");
             }
         });
-        Audit { out, metrics }
+        Audit::with(out, metrics)
     }
 
     /// Events go to `out`.
     pub fn with(out: AuditFn, metrics: Arc<Metrics>) -> Self {
-        Audit { out, metrics }
+        Audit {
+            out,
+            live: LiveTap::default(),
+            metrics,
+        }
+    }
+
+    /// Offers connections and MQTT operations to the watchers of `live`.
+    #[must_use]
+    pub fn with_live(mut self, live: LiveTap) -> Self {
+        self.live = live;
+        self
+    }
+
+    /// The live view, while somebody watches.
+    pub fn watched(&self) -> Option<&LiveTap> {
+        Some(&self.live).filter(|l| l.active())
+    }
+
+    /// A connection or UDP session in the live view; `route` is `None` when none was chosen.
+    pub fn connection(
+        &self,
+        transport: &str,
+        listener: &str,
+        source: IpAddr,
+        route: Option<&fastwaf_gw_model::ir::RouteIr>,
+        refused: Option<&str>,
+    ) {
+        if let Some(live) = self.watched() {
+            live.send(LiveEvent {
+                gateway: GATEWAY,
+                listener: Some(listener.to_owned()),
+                binding: route.map(|r| route_reference(r.kind, &r.namespace, &r.name)),
+                client_ip: Some(source),
+                method: transport.to_owned(),
+                action: if refused.is_some() { "block" } else { "allow" },
+                reason: refused.map_or("forwarded".into(), |r| r.to_owned().into()),
+                ..LiveEvent::now(live::CONNECTION)
+            });
+        }
+    }
+
+    /// The end of a connection in the live view, when it is a refusal.
+    pub fn connection_closed(&self, transport: &str, listener: &str, source: IpAddr, reason: &str) {
+        if REFUSALS.contains(&reason) {
+            self.connection(transport, listener, source, None, Some(reason));
+        }
+    }
+
+    /// An MQTT operation in the live view.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mqtt(
+        &self,
+        listener: &str,
+        source: IpAddr,
+        route: Option<&fastwaf_gw_model::ir::RouteIr>,
+        op: &str,
+        topic: &str,
+        decision: &'static str,
+        enforced: bool,
+    ) {
+        if let Some(live) = self.watched() {
+            let allowed = decision == "allow";
+            live.send(LiveEvent {
+                gateway: GATEWAY,
+                listener: Some(listener.to_owned()),
+                binding: route.map(|r| route_reference(r.kind, &r.namespace, &r.name)),
+                client_ip: Some(source),
+                method: op.to_owned(),
+                path: AuditRequest::truncate_path(topic),
+                action: match (allowed, enforced) {
+                    (true, _) => "allow",
+                    (false, true) => "block",
+                    (false, false) => "log",
+                },
+                would_be: (!allowed && !enforced).then_some("block"),
+                reason: decision.into(),
+                ..LiveEvent::now(live::MQTT)
+            });
+        }
     }
 
     /// Writes one event (the timestamp is set here).

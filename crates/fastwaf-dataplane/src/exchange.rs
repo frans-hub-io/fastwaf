@@ -1192,11 +1192,7 @@ impl Record {
             }
         };
         crate::live::LiveEvent {
-            kind: if self.message { "message" } else { "request" },
-            at_ms: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
-            request_id: self.request_id.clone(),
+            request_id: Some(self.request_id.clone()),
             gateway: self.gateway.as_str(),
             binding: self.binding.reference.clone(),
             policy: self.policy.is_some().then(|| policy_label.to_owned()),
@@ -1207,7 +1203,7 @@ impl Record {
             action: action.as_str(),
             would_be: would_be.map(Action::as_str),
             status,
-            reason: reason.as_str(),
+            reason: reason.as_str().into(),
             score,
             rules: crate::live::rule_ids(
                 tx.iter()
@@ -1216,6 +1212,7 @@ impl Record {
                     .filter_map(|f| f.rule.as_deref()),
             ),
             waf_micros: u64::try_from(self.waf_time.as_micros()).unwrap_or(u64::MAX),
+            ..crate::live::LiveEvent::now(if self.message { "message" } else { "request" })
         }
     }
 

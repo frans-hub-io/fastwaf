@@ -501,6 +501,7 @@ pub async fn serve(
                 ctx.metrics.connection(name, r);
                 count(r);
                 ctx.audit.refused(name, ip, r);
+                ctx.audit.connection("udp", name, ip, None, Some(r));
             };
             if let Some(r) = refused {
                 refuse(r);
@@ -508,6 +509,8 @@ pub async fn serve(
             }
             let Some(route) = snap.route_for(lid, None) else {
                 ctx.metrics.connection(name, "no_route");
+                ctx.audit
+                    .connection("udp", name, ip, None, Some("no_route"));
                 count("no_route");
                 continue;
             };
@@ -516,11 +519,15 @@ pub async fn serve(
                 crate::forward::FirstPick::Backend(_, addr, service, port) => (addr, service, port),
                 crate::forward::FirstPick::Invalid => {
                     ctx.metrics.connection(name, "backend_invalid");
+                    ctx.audit
+                        .connection("udp", name, ip, None, Some("backend_invalid"));
                     count("backend_invalid");
                     continue;
                 }
                 crate::forward::FirstPick::None => {
                     ctx.metrics.connection(name, "no_backend");
+                    ctx.audit
+                        .connection("udp", name, ip, None, Some("no_backend"));
                     count("no_backend");
                     continue;
                 }
@@ -555,6 +562,8 @@ pub async fn serve(
             let rcvbuf = listener.ir.limits.socket_buffer(&snap.settings.budget);
             let Ok(upstream) = upstream_socket(addr, rcvbuf).map(Arc::new) else {
                 ctx.metrics.connection(name, "upstream_unavailable");
+                ctx.audit
+                    .connection("udp", name, ip, None, Some("upstream_unavailable"));
                 count("upstream_unavailable");
                 continue;
             };
@@ -570,6 +579,7 @@ pub async fn serve(
                 });
             }
             ctx.metrics.connection(name, "accepted");
+            ctx.audit.connection("udp", name, ip, Some(&route.ir), None);
             let ratio = u64::from(udp.reply_ratio);
             let allowance = u64::from(udp.reply_allowance);
             table.next += 1;

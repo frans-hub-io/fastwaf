@@ -380,6 +380,15 @@ impl Judge for SnapshotJudge {
         let mut out = Vec::with_capacity(2);
         for msg in messages(subject) {
             let outcome = snapshot.decide(&conn, &msg, now_ms);
+            self.audit.mqtt(
+                &self.listener_name,
+                self.source,
+                snapshot.route(self.route).map(|r| &r.ir),
+                op_label(msg.op),
+                msg.topic,
+                decision_label(&outcome.decision),
+                outcome.enforced,
+            );
             if outcome.audit {
                 self.audit.emit(AuditEvent {
                     kind: "mqtt_decision",

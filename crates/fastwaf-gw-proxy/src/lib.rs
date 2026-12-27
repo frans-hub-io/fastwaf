@@ -253,12 +253,14 @@ impl Proxy {
             Some(f) => Audit::with(f, Arc::clone(&metrics)),
             None => Audit::stdout(Arc::clone(&metrics)),
         };
-        let seed = opts.seed.unwrap_or_else(drain::random_seed);
         let budget = Budget::new(pod_budget(None, opts.memory_limit));
+        let http = Arc::new(HttpRuntime::new(opts.waf, Arc::clone(&budget)));
+        let audit = audit.with_live(http.live().clone());
+        let seed = opts.seed.unwrap_or_else(drain::random_seed);
         let ctx = Arc::new(Ctx {
             store: Arc::new(GatewayStore::new()),
             keys: Arc::new(KeyStore::new()),
-            http: Arc::new(HttpRuntime::new(opts.waf, Arc::clone(&budget))),
+            http,
             budget,
             metrics,
             audit,

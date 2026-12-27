@@ -944,3 +944,40 @@ async fn a_backend_with_tls_is_verified_and_never_reached_without_it() {
     })
     .await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_watcher_sees_served_and_refused_connections() {
+    use fastwaf_dataplane::live::Received;
+    let (proxy, _) = start_proxy();
+    let be = backend(None).await;
+    let (port, port2) = (free_port(), free_port());
+    let mut w = World::new();
+    let e = w.endpoints("echo", be.addr);
+    w.listener(1, "tcp", port, L4Protocol::Tcp);
+    w.listener(2, "noroute", port2, L4Protocol::Tcp);
+    w.route(1, RouteKindIr::Tcp, &[1], &[(e, 1)], &[]);
+    assert!(w.apply(&proxy).await.is_empty());
+    let mut watcher = proxy.ctx.http.live().watch().expect("a watcher");
+    let mut next = async || {
+        let next = tokio::time::timeout(Duration::from_secs(5), watcher.next());
+        match next.await.expect("an event in time") {
+            Some(Received::Event(e)) => e,
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let mut s = connect(port).await;
+    assert!(echo_roundtrip(&mut s, b"hello").await);
+    let served = next().await;
+    assert_eq!((served.kind, served.action), ("connection", "allow"));
+    assert_eq!(served.listener.as_deref(), Some("tcp"));
+    let binding = served.binding.as_deref().expect("a route");
+    assert!(binding.starts_with("tcproute/"), "{binding}");
+
+    let _refused = connect(port2).await;
+    let refused = next().await;
+    assert_eq!((refused.kind, refused.action), ("connection", "block"));
+    assert_eq!(refused.reason, "no_route");
+    assert_eq!(refused.listener.as_deref(), Some("noroute"));
+    assert_eq!(refused.client_ip, Some(LOCAL));
+}

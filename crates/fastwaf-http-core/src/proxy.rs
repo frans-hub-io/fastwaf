@@ -27,6 +27,7 @@ use crate::inspect::{
 };
 use crate::jwt::{self, Authentication};
 use crate::mirror::{self, MirrorStats, Mirrors};
+use crate::observe::{self, Watch};
 use crate::path::PathOptions;
 use crate::response::{Inspecting, Reply};
 use crate::routes::{Auth, BackendTarget, BodyMode, Picker, RouteTable, Selected, WeightedBackend};
@@ -276,20 +277,55 @@ impl Proxy {
     }
 
     /// The answer to a request there is no memory for.
-    pub(crate) fn overloaded(&self, headers: &HeaderMap) -> Response<ReplyBody> {
+    pub(crate) fn overloaded(
+        &self,
+        conn: &ConnectionInfo,
+        request: (&Method, &http::Uri),
+        headers: &HeaderMap,
+    ) -> Response<ReplyBody> {
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        self.unread(conn, Some(request), status, "no_memory");
         let shape = Shape {
             grpc: is_grpc(headers),
             head_only: true,
         };
-        shape.status(StatusCode::SERVICE_UNAVAILABLE)
+        shape.status(status)
     }
 
     pub(crate) fn reject(&self, reject: Reject) -> Response<ReplyBody> {
         plain(reject.status())
     }
 
-    pub(crate) fn refuse(&self, status: StatusCode) -> Response<ReplyBody> {
+    /// [`Proxy::reject`] for a request that ends before [`Proxy::handle`].
+    pub(crate) fn reject_unread(
+        &self,
+        conn: &ConnectionInfo,
+        request: Option<(&Method, &http::Uri)>,
+        reject: Reject,
+    ) -> Response<ReplyBody> {
+        self.unread(conn, request, reject.status(), reject);
+        self.reject(reject)
+    }
+
+    pub(crate) fn refuse(
+        &self,
+        conn: &ConnectionInfo,
+        request: (&Method, &http::Uri),
+        status: StatusCode,
+        reason: &'static str,
+    ) -> Response<ReplyBody> {
+        self.unread(conn, Some(request), status, reason);
         plain(status)
+    }
+
+    fn unread(
+        &self,
+        conn: &ConnectionInfo,
+        request: Option<(&Method, &http::Uri)>,
+        status: StatusCode,
+        reason: impl std::fmt::Display,
+    ) {
+        observe::unread(self.0.inspector.observer(), conn, request, status, reason);
     }
 
     pub(crate) async fn handle(
@@ -301,7 +337,12 @@ impl Proxy {
     ) -> Outcome {
         let offer = listener.options.alt_svc.as_ref();
         let offer = offer.filter(|_| conn.tls && raw.version != Version::HTTP_3);
-        let mut outcome = self.route(listener, conn, raw, body).await;
+        let mut watch = Watch::new(self.0.inspector.observer(), conn, &raw);
+        let mut outcome = self.route(listener, conn, raw, body, &mut watch).await;
+        watch.answered(match &outcome {
+            Outcome::Reply(response) => response.status(),
+            Outcome::Tunnel(response, _) => response.status(),
+        });
         if let (Some(offer), Outcome::Reply(response)) = (offer, &mut outcome)
             && response.status() != StatusCode::MISDIRECTED_REQUEST
             && let Some(value) = offer.header()
@@ -318,42 +359,52 @@ impl Proxy {
         conn: &ConnectionInfo,
         raw: RawRequest,
         mut body: ClientBody,
+        watch: &mut Watch,
     ) -> Outcome {
         let started = Instant::now();
         let shape = Shape {
             grpc: is_grpc(&raw.headers),
             head_only: raw.method == Method::HEAD,
         };
-        let fail = |status| Outcome::Reply(shape.status(status));
+        let fail = |watch: &mut Watch, status, reason| {
+            watch.note(reason);
+            Outcome::Reply(shape.status(status))
+        };
         let request = match address(raw) {
             Ok(request) => request,
-            Err(reject) => return Outcome::Reply(self.reject(reject)),
+            Err(reject) => {
+                watch.note_with(|| reject.to_string());
+                return Outcome::Reply(self.reject(reject));
+            }
         };
         if let Some(allowed) = &conn.tls_scope
             && !allowed.allows(&request.host)
         {
-            return fail(StatusCode::MISDIRECTED_REQUEST);
+            return fail(watch, StatusCode::MISDIRECTED_REQUEST, "host_not_for_tls");
         }
         let Some(scope) = listener.scopes.load().find(&request.host) else {
-            return fail(StatusCode::NOT_FOUND);
+            return fail(watch, StatusCode::NOT_FOUND, "no_route");
         };
         let options = &*scope.options;
         if let Some(sources) = &options.sources
             && !sources.allows(conn.peer.ip())
         {
-            return fail(StatusCode::FORBIDDEN);
+            return fail(watch, StatusCode::FORBIDDEN, "source_denied");
         }
         let stream_idle = options.timeouts.stream_idle;
         body.set_idle(options.timeouts.body_idle.unwrap_or(stream_idle));
         let mut head = match canonicalize(request, conn, options.path, &options.client_addr) {
             Ok(head) => head,
-            Err(reject) => return Outcome::Reply(self.reject(reject)),
+            Err(reject) => {
+                watch.note_with(|| reject.to_string());
+                return Outcome::Reply(self.reject(reject));
+            }
         };
 
         let preflight = scope.routes.preflight(&head);
         let answered = preflight.is_some();
         let Some(selected) = preflight.or_else(|| scope.routes.select(&head)) else {
-            return fail(StatusCode::NOT_FOUND);
+            return fail(watch, StatusCode::NOT_FOUND, "no_route");
         };
         let rule = Arc::clone(&selected.rule);
         let mut guarded = Vec::new();
@@ -376,23 +427,26 @@ impl Proxy {
             if let Some(cors) = &rule.cors {
                 cors.apply(&head.headers, response.headers_mut());
             }
+            watch.note("redirect");
             return Outcome::Reply(response);
         }
         let target = if answered {
             None
         } else {
             let Some(reference) = selected.pick(self.0.picker.next()) else {
-                return fail(StatusCode::INTERNAL_SERVER_ERROR);
+                return fail(watch, StatusCode::INTERNAL_SERVER_ERROR, "backend_invalid");
             };
             let backend = match &reference.target {
-                BackendTarget::Invalid => return fail(StatusCode::INTERNAL_SERVER_ERROR),
+                BackendTarget::Invalid => {
+                    return fail(watch, StatusCode::INTERNAL_SERVER_ERROR, "backend_invalid");
+                }
                 BackendTarget::Backend(b) if !b.has_endpoints() => {
-                    return fail(StatusCode::SERVICE_UNAVAILABLE);
+                    return fail(watch, StatusCode::SERVICE_UNAVAILABLE, "no_backend");
                 }
                 BackendTarget::Backend(b) => b,
             };
             if head.websocket && backend.protocol() == BackendProtocol::Http2 {
-                return fail(StatusCode::BAD_GATEWAY);
+                return fail(watch, StatusCode::BAD_GATEWAY, "websocket_over_http2");
             }
             Some((reference, backend))
         };
@@ -409,6 +463,7 @@ impl Proxy {
                 Auth::Jwt(jwt) => {
                     let found = by(deadline, jwt.authenticate(&head.headers)).await;
                     let Some(found) = found else {
+                        watch.note("timeout");
                         return Outcome::Reply(shape.timeout());
                     };
                     (found, &jwt.claim_headers[..])
@@ -438,18 +493,27 @@ impl Proxy {
         );
         let (opened, mut ending) = match opened {
             Ok(v) => v,
-            Err(refused) => return Outcome::Reply(shape.refused(refused).0),
+            Err(refused) => {
+                watch.note("inspection_failed");
+                return Outcome::Reply(shape.refused(refused).0);
+            }
         };
+        watch.routed(head.client, || opened.observer());
         let state = body.state();
         let inspected = opened.run(body, body_mode, &*self.0.budget);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
             Some(Err(refused)) => {
+                match &refused {
+                    Refused::Deny(_) => watch.forget(),
+                    other => watch.note(other.reason()),
+                }
                 let (response, end) = shape.refused(refused);
                 ending.set(end);
                 return Outcome::Reply(finish(response, ending));
             }
             None => {
+                watch.note("timeout");
                 ending.set(RequestEnd::Timeout);
                 return Outcome::Reply(finish(shape.timeout(), ending));
             }
@@ -464,6 +528,7 @@ impl Proxy {
                 }
                 Some(Err(answer)) => Some(*answer),
                 None => {
+                    watch.note("timeout");
                     ending.set(RequestEnd::Timeout);
                     return Outcome::Reply(finish(shape.timeout(), ending));
                 }
@@ -472,6 +537,7 @@ impl Proxy {
             (None, _) => None,
         };
         if let Some(refusal) = refusal {
+            watch.note("authentication");
             let mut response = shape.respond(refusal, None);
             if let Some(cors) = &rule.cors {
                 cors.apply(&head.headers, response.headers_mut());
@@ -479,6 +545,7 @@ impl Proxy {
             return Outcome::Reply(finish(response, ending));
         }
         let Some((reference, backend)) = target else {
+            watch.note("cors");
             let answer = rule.cors.as_ref().map(|c| c.answer(&head.headers));
             let (status, headers) = answer.unwrap_or_default();
             let mut response = plain(status);
@@ -523,6 +590,7 @@ impl Proxy {
                     max_message_bytes: wanted.max_message_bytes,
                 }),
                 Err(refused) => {
+                    watch.note(refused.reason());
                     let (response, end) = shape.refused(refused);
                     ending.set(end);
                     return Outcome::Reply(finish(response, ending));
@@ -560,6 +628,7 @@ impl Proxy {
             Lookup::new(cache, rule, &selected, &head, &outgoing.headers)
         });
         if let Some(reply) = lookup.as_ref().and_then(|l| l.find(shape.head_only)) {
+            watch.note("cache");
             return way.deliver(self, reply, ending).await;
         }
         if !rule.mirrors.is_empty() {
@@ -575,11 +644,18 @@ impl Proxy {
         };
         let answer = match by(deadline, sent).await.flatten() {
             None => {
+                watch.note("backend_timeout");
                 ending.set(RequestEnd::Timeout);
                 return Outcome::Reply(finish(shape.timeout(), ending));
             }
             Some(Err(error)) => {
                 let refused = state.take_refused();
+                watch.note(match (&refused, &error) {
+                    (Some(refused), _) => refused.reason(),
+                    (None, SendError::Client(_)) => "request_body",
+                    (None, SendError::NoEndpoints | SendError::Connect) => "backend_unreachable",
+                    (None, SendError::Backend) => "backend_failed",
+                });
                 let (response, end) = match (refused, error) {
                     (Some(refused), _) => shape.refused(refused),
                     (None, SendError::Client(e)) => shape.refused(Refused::Body(e)),

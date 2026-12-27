@@ -21,6 +21,7 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 use crate::body::{BodyError, BodyState, ClientBody, ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::HeaderChanges;
+use crate::observe::Observer;
 use crate::response::{
     OnFailure, ResponseBodyDecision, ResponseDecision, ResponseHead, ResponseTrailersDecision,
 };
@@ -128,6 +129,12 @@ pub enum RequestEnd {
 pub trait Inspector: Send + Sync + 'static {
     /// Called once for each routed request, with [`RequestHead::matched`] set.
     fn start(&self, head: Arc<RequestHead>) -> Box<dyn Inspection>;
+
+    /// Who gets the answers to requests that end before their inspection starts. Asked for
+    /// each request; `None`, the default, while nobody watches.
+    fn observer(&self) -> Option<Arc<dyn Observer>> {
+        None
+    }
 }
 
 /// The inspection of one request.
@@ -141,6 +148,12 @@ pub trait Inspection: Send {
 
     /// Decides on the trailers, in place of a last body part when the body is streamed.
     fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision>;
+
+    /// Who gets the answer to this request, in place of [`Inspector::observer`]. Asked once,
+    /// before [`Inspection::head`], and only while somebody watches.
+    fn observer(&self) -> Option<Arc<dyn Observer>> {
+        None
+    }
 
     /// Whether the backend's response is inspected, and what a failure of that means. Asked
     /// once, when the response arrives; with `None`, the default, the methods below are never
@@ -209,6 +222,20 @@ pub(crate) enum Refused {
     Body(BodyError),
     /// The backend's response failed before its head was sent.
     Backend(BodyError),
+}
+
+impl Refused {
+    /// The reason for [`Answered`](crate::Answered).
+    pub(crate) fn reason(&self) -> &'static str {
+        match self {
+            Refused::Deny(_) => "denied",
+            Refused::Hook(_) => "inspection_failed",
+            Refused::TooLarge => "body_too_large",
+            Refused::NoMemory => "no_memory",
+            Refused::Body(_) => "request_body",
+            Refused::Backend(_) => "backend_failed",
+        }
+    }
 }
 
 #[derive(Default)]
@@ -425,6 +452,12 @@ pub(crate) fn open(
 }
 
 impl Opened {
+    /// Who gets the answer ([`Inspection::observer`]).
+    pub(crate) fn observer(&self) -> Option<Arc<dyn Observer>> {
+        let slot = self.session.lock();
+        slot.inspection.as_ref().and_then(|i| i.observer())
+    }
+
     /// Asks for the decisions that must come before the backend gets anything. The body is
     /// first polled after the decision on the head, which is also when a waiting client gets
     /// `100 Continue`.

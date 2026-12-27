@@ -9,6 +9,7 @@
 //! Kubernetes RBAC on `pods/portforward` decides who may watch. An event holds the fields of an
 //! audit event that identify a request and its decision: no query, no header, no body.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -41,18 +42,30 @@ const MAX_RULES: usize = 16;
 /// `kind` of the line that reports lost events.
 pub const GAP: &str = "gap";
 
+/// `kind` of an answer to a client.
+pub const RESPONSE: &str = "response";
+/// `kind` of a TCP or TLS connection, or a UDP session.
+pub const CONNECTION: &str = "connection";
+/// `kind` of an MQTT operation.
+pub const MQTT: &str = "mqtt";
+
 /// One decision.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveEvent {
-    /// `request`, or `message` for a message of an upgraded connection.
+    /// `request`, `message` for a message of an upgraded connection, or [`RESPONSE`],
+    /// [`CONNECTION`] or [`MQTT`].
     pub kind: &'static str,
     /// Unix time in milliseconds.
     pub at_ms: u64,
-    /// Request id, the search key of the audit log.
-    pub request_id: RequestId,
+    /// Request id, the search key of the audit log; none before the inspection starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<RequestId>,
     /// Gateway kind.
     pub gateway: &'static str,
+    /// Listener of a connection or MQTT operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener: Option<String>,
     /// What the request was bound to, such as `httproute/<ns>/<name>/<rule>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub binding: Option<String>,
@@ -62,22 +75,23 @@ pub struct LiveEvent {
     /// Client address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_ip: Option<IpAddr>,
-    /// Method.
+    /// Method, the transport of a connection, or the MQTT operation.
     pub method: String,
-    /// Host.
+    /// Host, or the server name of a TLS connection.
     pub host: String,
-    /// Normalized path without the query, at most 256 bytes.
+    /// Path without the query, or the MQTT topic; at most 256 bytes. Normalized once the
+    /// request is inspected, as received before.
     pub path: String,
     /// `allow`, `tag`, `log` or `block`.
     pub action: &'static str,
     /// What a monitoring policy would have done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub would_be: Option<&'static str>,
-    /// Status of a block.
+    /// Status of a block or of a response.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<u16>,
     /// Reason of the decision.
-    pub reason: &'static str,
+    pub reason: Cow<'static, str>,
     /// Anomaly score.
     pub score: u32,
     /// Rules that counted, at most 16.
@@ -85,6 +99,19 @@ pub struct LiveEvent {
     pub rules: Vec<String>,
     /// Inspection time in microseconds.
     pub waf_micros: u64,
+}
+
+impl LiveEvent {
+    /// An event of `kind` that happens now.
+    pub fn now(kind: &'static str) -> Self {
+        LiveEvent {
+            kind,
+            at_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+            ..LiveEvent::default()
+        }
+    }
 }
 
 /// Where decisions are offered to watchers.
@@ -208,7 +235,7 @@ impl Filter {
             && self
                 .request_id
                 .as_deref()
-                .is_none_or(|r| r == e.request_id.as_str())
+                .is_none_or(|r| e.request_id.as_ref().is_some_and(|id| r == id.as_str()))
     }
 }
 
@@ -371,7 +398,7 @@ mod tests {
         LiveEvent {
             kind: "request",
             at_ms: 1,
-            request_id: RequestId::generate(),
+            request_id: Some(RequestId::generate()),
             gateway: "envoy-gateway",
             binding: Some("httproute/shop/orders/rule/0".into()),
             policy: Some("shop/base".into()),
@@ -380,12 +407,9 @@ mod tests {
             host: host.into(),
             path: path.into(),
             action,
-            would_be: None,
-            status: None,
-            reason: "allowed",
-            score: 0,
-            rules: Vec::new(),
+            reason: "allowed".into(),
             waf_micros: 10,
+            ..LiveEvent::default()
         }
     }
 

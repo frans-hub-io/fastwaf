@@ -6,27 +6,29 @@
 //! of a WebSocket handshake). Any error means no decision, and the core refuses the request, or
 //! the response when it is inspected. The failure mode of a policy is the engine's matter.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use fastwaf_core::names::REQUEST_ID_HEADER;
 use fastwaf_core::{
-    BindingKey, BlockResponse, ClientIpSource, HeaderList, HeaderPair, MessageDirection,
-    MessageKind, RouteKind, StreamEnd,
+    AuditRequest, BindingKey, BlockResponse, ClientIpSource, HeaderList, HeaderPair,
+    MessageDirection, MessageKind, RequestId, RouteKind, StreamEnd,
 };
 use fastwaf_dataplane::embedded::{
     self, EmbeddedError, EmbeddedHead, EmbeddedWaf, HeadChanges, ResponseEdit,
 };
 use fastwaf_dataplane::exchange::{self, MessageStream};
+use fastwaf_dataplane::live::{self, LiveEvent, LiveTap};
 use fastwaf_http_core::{
-    BodyDecision, BodyDelivery, ClientSource, DenyResponse, HeadDecision, HeaderChanges,
-    HookFuture, Inspection, Inspector, MessageDecision, MessageInspection, OnFailure, RequestEnd,
-    RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery, ResponseHead,
-    ResponseTrailersDecision, WebSocketMessage,
+    Answered, BodyDecision, BodyDelivery, ClientSource, DenyResponse, HeadDecision, HeaderChanges,
+    HookFuture, Inspection, Inspector, MessageDecision, MessageInspection, Observer, OnFailure,
+    RequestEnd, RequestHead, ResponseBodyDecision, ResponseDecision, ResponseDelivery,
+    ResponseHead, ResponseTrailersDecision, WebSocketMessage,
 };
 use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 
+use crate::audit::GATEWAY;
 use crate::http::RouteContext;
 
 /// The id of a route in the HTTP core's route table.
@@ -67,12 +69,49 @@ fn bindings(id: &str, rule: usize) -> Option<Vec<BindingKey>> {
 /// Inspects every routed request with the in-process WAF.
 pub struct WafInspector {
     waf: Arc<EmbeddedWaf>,
+    live: LiveTap,
+}
+
+/// Reports answers to the live view, with the id and the route of an inspected request.
+struct LiveAnswers {
+    live: LiveTap,
+    inspected: Option<(Arc<RequestHead>, Arc<OnceLock<RequestId>>)>,
+}
+
+impl Observer for LiveAnswers {
+    fn answered(&self, answer: Answered) {
+        let matched = self
+            .inspected
+            .as_ref()
+            .and_then(|(h, _)| h.matched.as_ref());
+        let refused = answer.reason.is_some()
+            && (answer.status.is_client_error() || answer.status.is_server_error());
+        self.live.send(LiveEvent {
+            request_id: self
+                .inspected
+                .as_ref()
+                .and_then(|(_, id)| id.get().cloned()),
+            gateway: GATEWAY,
+            binding: matched.map(|m| match m.route.split_once('/') {
+                Some((kind, rest)) => format!("{}/{rest}/rule/{}", kind.to_lowercase(), m.rule),
+                None => m.route.to_string(),
+            }),
+            client_ip: Some(answer.client),
+            method: answer.method,
+            host: answer.host,
+            path: AuditRequest::truncate_path(&answer.path),
+            action: if refused { "block" } else { "allow" },
+            status: Some(answer.status.as_u16()),
+            reason: answer.reason.unwrap_or("answered".into()),
+            ..LiveEvent::now(live::RESPONSE)
+        });
+    }
 }
 
 impl WafInspector {
-    /// An inspector on `waf`.
-    pub fn new(waf: Arc<EmbeddedWaf>) -> Self {
-        WafInspector { waf }
+    /// An inspector on `waf` that reports answers to `live`.
+    pub fn new(waf: Arc<EmbeddedWaf>, live: LiveTap) -> Self {
+        WafInspector { waf, live }
     }
 }
 
@@ -80,16 +119,30 @@ impl Inspector for WafInspector {
     fn start(&self, head: Arc<RequestHead>) -> Box<dyn Inspection> {
         Box::new(WafInspection {
             waf: Arc::clone(&self.waf),
+            live: self.live.clone(),
+            id: Arc::default(),
             head,
             running: None,
             response: false,
             messages: None,
         })
     }
+
+    fn observer(&self) -> Option<Arc<dyn Observer>> {
+        self.live.active().then(|| {
+            Arc::new(LiveAnswers {
+                live: self.live.clone(),
+                inspected: None,
+            }) as Arc<dyn Observer>
+        })
+    }
 }
 
 struct WafInspection {
     waf: Arc<EmbeddedWaf>,
+    live: LiveTap,
+    /// The request id, once the engine has given one.
+    id: Arc<OnceLock<RequestId>>,
     head: Arc<RequestHead>,
     running: Option<embedded::Inspection>,
     /// The policy inspects the response.
@@ -251,6 +304,7 @@ impl Inspection for WafInspection {
                     engine_head(&self.head, context.proxied),
                 )
                 .await?;
+            let _ = self.id.set(running.request_id().clone());
             let id = running.request_id().as_str().to_owned();
             if let embedded::HeadDecision::Allow(c) | embedded::HeadDecision::NeedBody(c, _) =
                 &decision
@@ -403,6 +457,13 @@ impl Inspection for WafInspection {
                 },
             })
         })
+    }
+
+    fn observer(&self) -> Option<Arc<dyn Observer>> {
+        Some(Arc::new(LiveAnswers {
+            live: self.live.clone(),
+            inspected: Some((Arc::clone(&self.head), Arc::clone(&self.id))),
+        }))
     }
 
     fn finish(self: Box<Self>, end: RequestEnd) {

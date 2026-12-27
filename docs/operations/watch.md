@@ -9,9 +9,26 @@ fastwaf watch
 ```
 
 ```text
-12:03:04.120 allow     192.0.2.7 GET shop.example.com/api/orders route=httproute/shop/orders/rule/0 policy=shop/base 210us id=k3vq7m2h5xw4n6p7r2t5y7z3ab
-12:03:04.355 block 403 192.0.2.9 GET shop.example.com/api/orders signature_score score=10 rules=942100,942190 route=httproute/shop/orders/rule/0 policy=shop/base 390us id=q8d2m4x6c7v3b5n7k2j4h6g3fa
+12:03:04.120 allow      192.0.2.7 GET shop.example.com/api/orders route=httproute/shop/orders/rule/0 policy=shop/base 210us id=k3vq7m2h5xw4n6p7r2t5y7z3ab
+12:03:04.355 block 403  192.0.2.9 GET shop.example.com/api/orders signature_score score=10 rules=942100,942190 route=httproute/shop/orders/rule/0 policy=shop/base 390us id=q8d2m4x6c7v3b5n7k2j4h6g3fa
 ```
+
+Lines of FastWAF's own gateway show more, because it also answers the client:
+
+```text
+12:03:04.131 answer 200 192.0.2.7 GET shop.example.com/api/orders route=httproute/shop/orders/rule/0 id=k3vq7m2h5xw4n6p7r2t5y7z3ab
+12:03:05.007 block 404  192.0.2.9 GET old.example.com/ no_route
+12:03:05.420 block 400  192.0.2.9 - - white space before the colon
+12:03:06.018 allow      192.0.2.7 tls listener=db forwarded route=tlsroute/shop/db
+12:03:06.250 block      192.0.2.8 publish listener=mqtt plant/1/cmd deny route=tcproute/plant/broker
+```
+
+- `answer` is the status the client got, with the id of the request it belongs to. A blocked request has no such line,
+  its status is in the `block` line.
+- A request that ends before the inspection, such as a malformed one or one without a route, has a `block` line with the
+  reason and no id.
+- TCP and TLS connections and UDP sessions have a line when they are forwarded or refused, and MQTT a line per
+  operation. Their contents are not shown.
 
 The id at the end of a line is the request id. The client of a blocked request gets the same id in the response, and it
 finds the event in the [audit log](../reference/audit-log.md); [`fastwaf explain`](../reference/cli.md#fastwaf-explain)
@@ -55,11 +72,11 @@ to people who may also read the audit log. One pod serves up to four watchers.
 
 ## What is shown
 
-An event holds the time, request id, client address, method, host, path without the query, route, policy, decision,
+An event of a request holds the time, request id, client address, method, host, path without the query, route, policy, decision,
 reason, score, rule ids and inspection time. It never holds query values, headers, cookies or bodies.
 
-Not shown yet:
+An MQTT event holds the topic.
 
-- requests that end before the inspection, such as malformed ones or those without a matching route
-- the response status of the backend
-- TCP, TLS and MQTT traffic of FastWAF's own gateway
+With another gateway in front of the data plane, only that gateway knows some things, and its access log shows them:
+requests it answers without asking FastWAF, requests on routes without a FastWAF policy, and the status of the
+backend's answer.

@@ -255,7 +255,7 @@ impl HttpRuntime {
         );
         let waf = Arc::new(waf.map_err(|e| format_error(format!("WAF: {e:#}")))?);
         let proxy = Proxy::new(
-            Arc::new(WafInspector::new(Arc::clone(&waf))),
+            Arc::new(WafInspector::new(Arc::clone(&waf), self.live.clone())),
             Arc::new(PodMemory(Arc::clone(&self.budget))),
             Arc::clone(&self.dial) as Arc<dyn Connector>,
             UpstreamOptions {

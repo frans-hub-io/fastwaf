@@ -1043,3 +1043,61 @@ async fn http3_checks_client_certificates_and_ends_with_the_proxy() {
     let closed = tokio::time::timeout(Duration::from_secs(5), c.closed());
     closed.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_watcher_sees_every_request_and_its_answer() {
+    let (proxy, _) = start_proxy();
+    let port = free_port();
+    let (one, _) = web("one").await;
+    shop(port, one).await.apply(&proxy).await;
+    let mut watcher = proxy.ctx.http.live().watch().expect("a watcher");
+
+    let mut c = connect(port).await;
+    assert_eq!(ask(&mut c, "shop.example.com", "/a?token=s").await.0, 200);
+    assert_eq!(ask(&mut c, "other.example.com", "/b?token=s").await.0, 404);
+    let mut attacker = connect(port).await;
+    assert_eq!(ask(&mut attacker, "shop.example.com", ATTACK).await.0, 403);
+    let mut broken = connect(port).await;
+    broken
+        .write_all(b"GET / HTTP/1.1\r\nHost : shop.example.com\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(answer(&mut broken).await.0, 400);
+
+    let mut seen = Vec::new();
+    while seen.len() < 5 {
+        let next = tokio::time::timeout(Duration::from_secs(5), watcher.next());
+        match next.await.expect("an event in time").expect("open") {
+            fastwaf_dataplane::live::Received::Event(e) => seen.push(e),
+            fastwaf_dataplane::live::Received::Gap(n) => panic!("{n} events lost"),
+        }
+    }
+    let find = |kind: &str, path: &str| {
+        let mut found = seen.iter().filter(|e| e.kind == kind && e.path == path);
+        let e = found
+            .next()
+            .unwrap_or_else(|| panic!("{kind} {path}: {seen:?}"));
+        assert!(found.next().is_none(), "twice: {kind} {path}");
+        e
+    };
+    let request = find("request", "/a");
+    let response = find("response", "/a");
+    assert_eq!((request.action, response.action), ("allow", "allow"));
+    assert_eq!(response.status, Some(200));
+    assert!(request.request_id.is_some());
+    assert_eq!(request.request_id, response.request_id);
+    assert_eq!(request.binding, response.binding);
+
+    let unrouted = find("response", "/b");
+    assert_eq!((unrouted.action, unrouted.status), ("block", Some(404)));
+    assert_eq!(unrouted.reason, "no_route");
+    assert_eq!(unrouted.host, "other.example.com");
+
+    let blocked = find("request", "/orders");
+    assert_eq!((blocked.action, blocked.status), ("block", Some(403)));
+
+    let malformed = find("response", "");
+    assert_eq!((malformed.action, malformed.status), ("block", Some(400)));
+    assert_eq!(malformed.reason, "white space before the colon");
+    assert_eq!(malformed.client_ip, Some(LOCAL));
+}

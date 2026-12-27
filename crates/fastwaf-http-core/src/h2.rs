@@ -164,7 +164,9 @@ where
                 }
                 let share = stream_reserve(&request, limits.max_send_buffer);
                 let Some(held) = proxy.budget().try_reserve(share) else {
-                    let response = proxy.overloaded(request.headers()).map(|_| ());
+                    let seen = (request.method(), request.uri());
+                    let response = proxy.overloaded(&conn, seen, request.headers());
+                    let response = response.map(|_| ());
                     let _ = respond.send_response(response, true);
                     continue;
                 };
@@ -315,14 +317,18 @@ async fn exchange(
         && request.method() == Method::CONNECT
         && request.extensions().get::<h2::ext::Protocol>().is_some();
     if websocket && let Err(reject) = into_handshake(&mut request) {
-        return Exchange::Reply(proxy.reject(reject));
+        let seen = Some((request.method(), request.uri()));
+        return Exchange::Reply(proxy.reject_unread(conn, seen, reject));
     }
     let checked = check(&request, &listener.options.limits)
         .and_then(|()| content_length(request.headers(), false))
         .and_then(|length| Ok((length, expects_continue(request.headers())?)));
     let (length, expects) = match checked {
         Ok(v) => v,
-        Err(reject) => return Exchange::Reply(proxy.reject(reject)),
+        Err(reject) => {
+            let seen = Some((request.method(), request.uri()));
+            return Exchange::Reply(proxy.reject_unread(conn, seen, reject));
+        }
     };
     let (parts, body) = request.into_parts();
     let has_body = !websocket && !body.is_end_stream();

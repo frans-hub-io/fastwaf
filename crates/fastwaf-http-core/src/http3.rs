@@ -567,7 +567,8 @@ impl Serving {
         let head_only = request.method() == Method::HEAD;
         let (mut send, recv) = stream.split();
         let Some(_held) = held else {
-            let response = self.proxy.overloaded(request.headers());
+            let seen = (request.method(), request.uri());
+            let response = self.proxy.overloaded(&conn, seen, request.headers());
             return match answer(&mut send, response, true, timeouts.write_stall()).await {
                 Ok(()) => StreamEnd::Answered,
                 Err(_) => StreamEnd::Reset,
@@ -627,12 +628,13 @@ impl Serving {
         go: oneshot::Sender<()>,
     ) -> Response<ReplyBody> {
         let options = &self.listener.options;
+        let seen = (request.method(), request.uri());
         let checked = crate::h2::check(&request, &options.limits)
             .and_then(|()| content_length(request.headers(), false))
             .and_then(|length| Ok((length, expects_continue(request.headers())?)));
         let (length, expects) = match checked {
             Ok(v) => v,
-            Err(reject) => return self.proxy.reject(reject),
+            Err(reject) => return self.proxy.reject_unread(conn, Some(seen), reject),
         };
         let mut body = RequestBody::new(recv, allowance);
         // The end of the stream may come in a later packet than the head. Only a request that
@@ -643,17 +645,26 @@ impl Serving {
             let peek = tokio::time::timeout(options.timeouts.head, body.peek()).await;
             match peek {
                 Ok(peeked) => peeked,
-                Err(_) => return self.proxy.refuse(StatusCode::REQUEST_TIMEOUT),
+                Err(_) => {
+                    let status = StatusCode::REQUEST_TIMEOUT;
+                    return self.proxy.refuse(conn, seen, status, "timeout");
+                }
             }
         } else {
             body.peek_now().await
         };
         let has_body = match peeked {
             Ok(has_body) => has_body,
-            Err(_) => return self.proxy.reject(Reject::LengthMismatch),
+            Err(_) => {
+                return self
+                    .proxy
+                    .reject_unread(conn, Some(seen), Reject::LengthMismatch);
+            }
         };
         if !has_body && length.is_some_and(|n| n > 0) {
-            return self.proxy.reject(Reject::LengthMismatch);
+            return self
+                .proxy
+                .reject_unread(conn, Some(seen), Reject::LengthMismatch);
         }
         let source = if has_body {
             Source::H3(Box::new(body))

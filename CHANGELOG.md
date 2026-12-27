@@ -9,7 +9,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 ### Added
 
 - `fastwaf watch` prints requests as they are decided, allowed ones included, from every data-plane and gateway proxy pod,
-  with filters by decision, route, host, path, client and request id. See
+  with filters by decision, route, host, path, client and request id. FastWAF's own gateway also shows the status of each
+  answer, requests it refuses before the inspection, TCP, TLS and UDP connections, and MQTT operations. See
   [Watch traffic live](docs/operations/watch.md).
 
 ### Changed
