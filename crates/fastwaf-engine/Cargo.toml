@@ -23,6 +23,7 @@ regex-syntax.workspace = true
 smallvec.workspace = true
 memchr.workspace = true
 quick-xml.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [features]

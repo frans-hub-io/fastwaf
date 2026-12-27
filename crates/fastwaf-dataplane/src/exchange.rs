@@ -795,10 +795,12 @@ impl Exchange {
 
     /// Request trailers; `deadline` bounds the wait for an evaluation slot.
     pub async fn trailers(&mut self, trailers: &HeaderList, deadline: Instant) -> Step {
-        self.run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
-            tx.on_request_trailers(trailers)
-        })
-        .await
+        let step = self
+            .run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
+                tx.on_request_trailers(trailers)
+            })
+            .await;
+        self.settle(step, deadline).await
     }
 
     /// Resolves `Step::Pending` by awaiting the work (bounded by its own deadline and the

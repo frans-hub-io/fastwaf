@@ -85,7 +85,8 @@ impl Compiled {
                 })
             }),
         };
-        !own && !origin.is_some_and(|o| self.trusts(o)) && !self.0.exempt_paths.iter().any(exempt)
+        !own && !origin.is_some_and(|o| self.trusts(o))
+            && !(tx.path_resolved && self.0.exempt_paths.iter().any(exempt))
     }
 }
 

@@ -33,6 +33,9 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 | `exclusions` | concatenated; keyed by attachment level and position |
 | `signatures.disabledRules`, `signatures.families` | union, and key by key (a Gateway policy cannot turn back on a signature rule that a route policy turned off) |
 
+In `loginProtection.endpoints` and `botProtection.rules` the first match decides, so items of `overrides` come before all
+others. A protection with an `enabled` field that `overrides` configures is on, unless they say `enabled: false`.
+
 ## Conflicts
 
 Several policies at the same level and target: the oldest `creationTimestamp` wins (ties by `namespace/name`); the

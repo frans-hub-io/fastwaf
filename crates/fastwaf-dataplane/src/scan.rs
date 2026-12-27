@@ -1,7 +1,9 @@
 //! The scanner of uploaded files (`fileScan`): ClamAV's `INSTREAM` command or an ICAP service
 //! (RFC 3507, `REQMOD`). Each file gets its own connection.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -79,10 +81,59 @@ impl FileScanConfig {
     }
 }
 
+/// The clients with files at the scanner: each has at most a quarter of the places.
+struct Clients {
+    most: usize,
+    waiting: Mutex<HashMap<IpAddr, Arc<Semaphore>>>,
+}
+
+/// The places of one client; its entry goes with the last of them.
+struct Turn {
+    clients: Arc<Clients>,
+    client: IpAddr,
+    places: Arc<Semaphore>,
+}
+
+impl Clients {
+    fn turn(self: &Arc<Self>, client: Option<IpAddr>) -> Turn {
+        let client = match client.map(|ip| ip.to_canonical()) {
+            Some(IpAddr::V6(ip)) => {
+                IpAddr::V6(Ipv6Addr::from_bits(ip.to_bits() & !u128::from(u64::MAX)))
+            }
+            Some(ip) => ip,
+            None => IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        };
+        let mut waiting = self.waiting.lock().unwrap_or_else(PoisonError::into_inner);
+        let places = waiting
+            .entry(client)
+            .or_insert_with(|| Arc::new(Semaphore::new(self.most)));
+        Turn {
+            places: Arc::clone(places),
+            clients: Arc::clone(self),
+            client,
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut waiting = self
+            .clients
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // The map and this turn hold one each.
+        if Arc::strong_count(&self.places) <= 2 {
+            waiting.remove(&self.client);
+        }
+    }
+}
+
 /// The scanner of the installation.
 pub struct Scanner {
     cfg: Arc<FileScanConfig>,
     places: Arc<Semaphore>,
+    clients: Arc<Clients>,
     metrics: Arc<Metrics>,
 }
 
@@ -97,6 +148,10 @@ impl Scanner {
     pub fn new(cfg: &FileScanConfig, metrics: Arc<Metrics>) -> Self {
         Scanner {
             places: Arc::new(Semaphore::new(cfg.max_concurrent)),
+            clients: Arc::new(Clients {
+                most: (cfg.max_concurrent / 4).max(1),
+                waiting: Mutex::default(),
+            }),
             cfg: Arc::new(cfg.clone()),
             metrics,
         }
@@ -104,11 +159,15 @@ impl Scanner {
 }
 
 impl FileScanner for Scanner {
-    fn scan(&self, files: Vec<Bytes>) -> BoxFut<'static, ScanOutcome> {
+    fn scan(&self, client: Option<IpAddr>, files: Vec<Bytes>) -> BoxFut<'static, ScanOutcome> {
         let (cfg, places) = (Arc::clone(&self.cfg), Arc::clone(&self.places));
         let metrics = Arc::clone(&self.metrics);
+        let clients = Arc::clone(&self.clients);
         Box::pin(async move {
             let work = async {
+                // First the client's own queue, so that it cannot fill the common one.
+                let turn = clients.turn(client);
+                let _own = turn.places.acquire().await.ok()?;
                 let _place = places.acquire_owned().await.ok()?;
                 for f in files {
                     match scan_one(&cfg, &f).await? {
@@ -329,12 +388,29 @@ mod tests {
             assert!(c.problem().is_none());
             let s = Scanner::new(&c, Arc::new(Metrics::new("community")));
             assert_eq!(
-                s.scan(vec![Bytes::from_static(b"x")]).await,
+                s.scan(None, vec![Bytes::from_static(b"x")]).await,
                 ScanOutcome::Failed
             );
         }
         for bad in ["clamav", "clamav:0", "a b:1", "a:99999"] {
             assert!(cfg(bad.into()).problem().is_some(), "{bad}");
         }
+    }
+    #[tokio::test]
+    async fn one_client_gets_a_part_of_the_places() {
+        let ip = |s: &str| s.parse::<IpAddr>().ok();
+        let clients = Arc::new(Clients {
+            most: 1,
+            waiting: Mutex::default(),
+        });
+        let a = clients.turn(ip("2001:db8::1"));
+        let held = a.places.try_acquire().unwrap();
+        let same = clients.turn(ip("2001:db8::2"));
+        assert!(same.places.try_acquire().is_err());
+        assert!(clients.turn(ip("203.0.113.1")).places.try_acquire().is_ok());
+        drop(held);
+        assert!(same.places.try_acquire().is_ok());
+        drop((a, same));
+        assert!(clients.waiting.lock().unwrap().is_empty());
     }
 }

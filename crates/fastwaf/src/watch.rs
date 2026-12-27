@@ -316,7 +316,9 @@ fn text(pod: &str, line: &str, color: bool) -> Option<String> {
 fn json(pod: &str, line: &str) -> Option<String> {
     let mut v: serde_json::Value = serde_json::from_str(line).ok()?;
     v.as_object_mut()?.insert("pod".into(), pod.into());
-    serde_json::to_string(&v).ok()
+    serde_json::to_string(&v)
+        .ok()
+        .map(crate::tooling::printable_json)
 }
 
 pub(crate) fn running(pod: &Pod) -> Option<String> {

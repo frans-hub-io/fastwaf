@@ -648,10 +648,12 @@ mod tests {
                 Layer {
                     level: Level::Route,
                     settings: route,
+                    overrides: false,
                 },
                 Layer {
                     level: Level::Gateway,
                     settings: &gateway_overrides,
+                    overrides: true,
                 },
             ]);
             for (packs, defaults) in [(vec![], vec![strapi()]), (vec![strapi()], vec![])] {
@@ -673,6 +675,7 @@ mod tests {
         let alone = merge_chain(&[Layer {
             level: Level::Route,
             settings: &route_off[0],
+            overrides: false,
         }]);
         let (ir, _, _) = run_defaults(&alone, &[], &[strapi()]);
         assert!(

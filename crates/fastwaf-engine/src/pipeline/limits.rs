@@ -11,6 +11,7 @@ use fastwaf_core::{
 };
 
 use super::{RateLimitHit, Transaction};
+use crate::normalize::PathIssues;
 use crate::policy::CompiledPolicy;
 
 /// Where step 3 stands.
@@ -77,6 +78,10 @@ impl Transaction {
             .iter()
             .map(|a| (&a.name[..], &a.value[..]))
             .collect();
+        let alternate = self
+            .path
+            .as_ref()
+            .and_then(crate::normalize::alternate_path);
         f(&HeadFacts {
             tx: TxView {
                 request_id: &self.meta.request_id,
@@ -85,6 +90,8 @@ impl Transaction {
                     .path
                     .as_ref()
                     .map_or(&b"/"[..], |p| p.canonical.as_bytes()),
+                alternate_path: alternate.as_deref().map(str::as_bytes),
+                path_resolved: self.path_resolved(),
                 authority: head.authority,
                 headers: head.headers,
                 client_ip: head.client_ip,
@@ -136,11 +143,18 @@ impl Transaction {
             .any(|v| v.wants_shape())
             .then(fastwaf_core::shape::ShapeBuilder::default);
         self.keep_files = visits.iter().any(|v| v.wants_files());
+        self.keep_field = visits.iter().any(|v| v.wants_field().is_some());
         self.visits = visits;
         self.take_guard_decisions(policy, decisions)
     }
 
-    /// Passes the text fields of the body to the visits that want them.
+    pub(super) fn path_resolved(&self) -> bool {
+        self.path
+            .as_ref()
+            .is_none_or(|p| !p.issues.intersects(PathIssues::UNRESOLVED))
+    }
+
+    /// Passes the shape and the wanted field of the body to the visits.
     pub(super) fn guard_body(&mut self, policy: &CompiledPolicy) {
         if self.hard.is_some() || self.failure.is_some() {
             return;
@@ -149,6 +163,12 @@ impl Transaction {
             for v in self.visits.iter_mut().filter(|v| v.wants_shape()) {
                 v.on_shape(&shape);
             }
+        }
+        if self.keep_field {
+            self.guard_field(policy);
+        }
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
         }
         if !self.visits.iter().any(|v| v.wants_body()) {
             return;
@@ -182,9 +202,51 @@ impl Transaction {
         self.take_guard_decisions(policy, decisions);
     }
 
+    /// Passes the wanted field of the request to the visits.
+    fn guard_field(&mut self, policy: &CompiledPolicy) {
+        let mut visits = std::mem::take(&mut self.visits);
+        let mut decisions = Vec::new();
+        for v in &mut visits {
+            if let Some(field) = v.wants_field() {
+                let values = self.field_values(field);
+                decisions.push(v.on_field(values));
+            }
+        }
+        self.visits = visits;
+        self.take_guard_decisions(policy, decisions);
+    }
+
+    /// The values of one field of the request, as any backend could read them.
+    fn field_values(&self, field: &str) -> Option<Vec<String>> {
+        let names = crate::field::Names::new(field);
+        let mut out: Vec<String> = self
+            .query
+            .iter()
+            .filter(|a| names.has(&a.name))
+            .map(|a| String::from_utf8_lossy(&a.value).into_owned())
+            .collect();
+        if self.uninspected_body || self.oversize_allowed {
+            return None;
+        }
+        if let Some(parts) = &self.part_values {
+            let found = parts.iter().filter(|(n, _)| names.has(n.as_bytes()));
+            out.extend(found.map(|(_, v)| v.clone()));
+        } else if let Some(raw) = self.raw_body.as_deref().filter(|b| !b.is_empty()) {
+            out.extend(names.values(raw)?);
+        }
+        Some(out)
+    }
+
     /// Hands the uploaded files to the visit that wants them.
     pub(super) fn guard_files(&mut self) -> Option<Pending> {
-        let files = std::mem::take(&mut self.files);
+        let mut files = std::mem::take(&mut self.files);
+        if self.raw_is_file
+            && let Some(raw) = self.raw_body.take()
+            && !raw.is_empty()
+            && !self.is_data(&raw)
+        {
+            files.push(raw.into());
+        }
         if files.is_empty() || self.hard.is_some() || self.failure.is_some() {
             return None;
         }

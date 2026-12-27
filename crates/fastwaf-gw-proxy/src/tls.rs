@@ -166,8 +166,9 @@ pub async fn first_byte(
     }
 }
 
-/// Bytes of a handshake kept for the fingerprint of the client. A longer ClientHello has none.
-pub const MAX_SEEN: usize = 8 * 1024;
+/// Bytes of a handshake kept for the fingerprint of the client: more than the longest message
+/// rustls accepts (64 KiB) with its record headers.
+pub const MAX_SEEN: usize = 72 * 1024;
 
 /// A stream that first returns bytes already read from it (a peeked ClientHello), then reads
 /// on. The replayed bytes are freed once they have been read.

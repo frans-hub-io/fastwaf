@@ -115,9 +115,24 @@ pub trait CompiledGuard: Send + Sync {
 /// [`GuardVisit::on_refused`] ends it; neither is called when the backend gives no answer.
 pub trait GuardVisit: Send + Sync {
     /// True when the visit reads fields of the body.
-    fn wants_body(&self) -> bool;
+    fn wants_body(&self) -> bool {
+        false
+    }
     /// The text fields of a parsed body with their JSON pointers or form names.
-    fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision;
+    fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision {
+        let _ = fields;
+        GuardDecision::Pass
+    }
+    /// The JSON pointer or form name of the one field the visit reads from the request.
+    fn wants_field(&self) -> Option<&str> {
+        None
+    }
+    /// Every value of that field, from the query and the body whatever its media type says;
+    /// `None` when a body came that could not be read.
+    fn on_field(&mut self, values: Option<Vec<String>>) -> GuardDecision {
+        let _ = values;
+        GuardDecision::Pass
+    }
     /// True when the visit wants the uploaded files.
     fn wants_files(&self) -> bool {
         false

@@ -23,9 +23,9 @@ spec:
 
 | Field | Meaning |
 |---|---|
-| `path` | the whole path that takes the credentials, after [normalization](../concepts/pipeline.md) and without the query |
+| `path` | the whole path that takes the credentials, after [normalization](../concepts/pipeline.md) and without the query; letter case and a slash at the end make no difference |
 | `methods` | default `[POST]` |
-| `accountField` | where the body has the account: a JSON pointer such as `/user/email`, or `/` and the name of a form field |
+| `accountField` | where the body has the account: a JSON pointer such as `/user/email`, or `/` and the name of a form field. It is read from the query and the body, whatever the `Content-Type` says |
 | `failureStatuses` | statuses of the backend that say the login failed; default `[401, 403]` |
 | `failureLocations` | for an application that answers with a redirect: values of `Location` that say it failed, such as `/login?error*` |
 
@@ -55,6 +55,9 @@ failing on purpose. The backend reads the tag from `X-Fastwaf-Tags` and can ask 
 
 The gateway must pass responses to FastWAF: FastWAF's own gateway, Envoy Gateway, kgateway and Istio do. Every pod counts
 on its own. The check uses the client address that FastWAF resolved; see [Client IP](../concepts/client-ip.md).
+
+A static `allow` rule does not switch the limits off. A login that names several accounts counts for each of them, and one
+that names more than eight counts as over the limit; bodies that FastWAF cannot read share one count.
 
 Account names are trimmed, compared without case and kept only as keyed hashes in memory. The audit log names the limit,
 such as `login-protection.web.account`, and never the account.

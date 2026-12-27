@@ -115,6 +115,13 @@ fn valid_input_gives_only_glue_documents() {
 #[test]
 fn printable_escapes_line_breaks_and_terminal_controls() {
     assert_eq!(printable("plain text"), "plain text");
+    let json = serde_json::to_string("a\u{9b}2J\u{202e}\u{1b}\u{457}").unwrap();
+    let safe = fastwaf::tooling::printable_json(json.clone());
+    assert_eq!(safe, "\"a\\u009b2J\\u202e\\u001b\u{457}\"");
+    assert_eq!(
+        serde_json::from_str::<String>(&safe).unwrap(),
+        serde_json::from_str::<String>(&json).unwrap()
+    );
     let s = printable("a\nb\r\u{1b}[2Jc\u{2028}d");
     assert!(!s.contains(['\n', '\r', '\u{1b}', '\u{2028}']), "{s}");
     assert!(s.contains("\\n") && s.contains("\\u{1b}"), "{s}");

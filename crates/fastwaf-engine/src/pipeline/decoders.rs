@@ -97,6 +97,8 @@ impl Transaction {
                 .path
                 .as_ref()
                 .map_or(&b"/"[..], |p| p.canonical.as_bytes()),
+            alternate_path: None,
+            path_resolved: self.path_resolved(),
             authority: &view.authority,
             headers: &view.headers,
             client_ip: view.client_ip,

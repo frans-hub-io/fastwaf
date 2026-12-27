@@ -208,6 +208,10 @@ struct BodyState {
     decoded: u64,
     limit: u64,
     tee: Option<Vec<u8>>,
+    /// See [`Transaction::raw_body`].
+    raw: Option<Vec<u8>>,
+    /// The body is a file for the scanner.
+    is_file: bool,
     raw_text: bool,
 }
 
@@ -629,6 +633,17 @@ pub struct Transaction {
     file_scanner: Option<Arc<dyn fastwaf_core::FileScanner>>,
     /// A visit wants the uploaded files; the complete ones; they are being scanned.
     keep_files: bool,
+    /// A visit reads a field of the body.
+    keep_field: bool,
+    /// The operation declares the media type of the body.
+    declared_media: bool,
+    /// A line of an NDJSON body is not JSON.
+    ndjson_invalid: bool,
+    /// The decoded body, for that field or for the scan of the file it is.
+    raw_body: Option<Vec<u8>>,
+    raw_is_file: bool,
+    /// Names and values of the parts of a multipart body.
+    part_values: Option<Vec<(String, String)>>,
     files: Vec<bytes::Bytes>,
     scanning: bool,
     /// Page of a guard's challenge.
@@ -744,6 +759,12 @@ impl Transaction {
             challenge_keys: None,
             file_scanner: None,
             keep_files: false,
+            keep_field: false,
+            declared_media: false,
+            ndjson_invalid: false,
+            raw_body: None,
+            raw_is_file: false,
+            part_values: None,
             files: Vec::new(),
             scanning: false,
             challenge: None,
@@ -1687,6 +1708,8 @@ impl Transaction {
                 request_id: &self.meta.request_id,
                 method: &view.method,
                 path,
+                alternate_path: None,
+                path_resolved: self.path_resolved(),
                 authority: &view.authority,
                 headers: &view.headers,
                 client_ip: view.client_ip,
@@ -1958,6 +1981,10 @@ impl Transaction {
                 self.uninspected_body = true;
                 self.detail.get_or_insert(BODY_NOT_DELIVERED);
             }
+            self.guard_body(policy);
+            if self.hard.is_some() {
+                return self.done();
+            }
             if let Some((_, op)) = op_ref
                 && op.body.as_ref().is_some_and(|b| b.required)
             {
@@ -2019,6 +2046,8 @@ impl Transaction {
             decoded: 0,
             limit,
             tee: None,
+            raw: None,
+            is_file: false,
             raw_text: false,
         });
     }
@@ -2127,6 +2156,10 @@ impl Transaction {
             Ok(None) => None,
             Ok(Some(coding)) => match dec.mode {
                 DecompressionMode::PassThrough => {
+                    if self.keep_files {
+                        self.set_failure(Reason::InternalError, "fileScan.encoded");
+                        return Some(self.done());
+                    }
                     self.skip_body(limit, "body.encodingPassThrough");
                     return None;
                 }
@@ -2144,6 +2177,10 @@ impl Transaction {
             },
             Err(_) => match dec.mode {
                 DecompressionMode::PassThrough => {
+                    if self.keep_files {
+                        self.set_failure(Reason::InternalError, "fileScan.encoded");
+                        return Some(self.done());
+                    }
                     self.skip_body(limit, "body.encodingPassThrough");
                     return None;
                 }
@@ -2172,6 +2209,12 @@ impl Transaction {
             type_aware: ir.signatures.type_aware,
         };
         let mut raw_text = false;
+        // Bodies that are data by their type keep it: what is no such data after all is found
+        // out at the end ([`Transaction::is_data`]).
+        let is_file = self.keep_files
+            && !self.message_stream
+            && (opaque || !matches!(kind, BodyKind::Json | BodyKind::Multipart));
+        self.declared_media = schema.is_some() && !open_range;
         let parser = match kind {
             _ if opaque || self.message_stream => BodyParser::Count,
             // Framed messages (`application/grpc+json`): their decoder reads the JSON.
@@ -2258,6 +2301,8 @@ impl Transaction {
             decoded: 0,
             limit,
             tee: wants_tee.then(Vec::new),
+            raw: (is_file || self.keep_field && kind != BodyKind::Multipart).then(Vec::new),
+            is_file,
             raw_text,
         });
         None
@@ -2535,6 +2580,9 @@ impl Transaction {
         if let Some(t) = body.tee.as_mut() {
             t.extend_from_slice(data);
         }
+        if let Some(t) = body.raw.as_mut() {
+            t.extend_from_slice(data);
+        }
         if !self.decoders.is_empty() && !self.feed_decoders(data, false) {
             return false;
         }
@@ -2655,6 +2703,7 @@ impl Transaction {
                     self.ndjson_text(index, line);
                     return true;
                 }
+                self.ndjson_invalid = true;
                 if !nd.invalid_reported {
                     nd.invalid_reported = true;
                     if self.parse_issues(
@@ -2771,6 +2820,10 @@ impl Transaction {
         let decoded = body.decoded;
         let raw_text = body.raw_text;
         let tee = body.tee.take();
+        if let Some(raw) = body.raw.take() {
+            self.raw_body = Some(raw);
+            self.raw_is_file = body.is_file && !truncated;
+        }
         match body.parser {
             BodyParser::Json {
                 mut tok,
@@ -2806,17 +2859,6 @@ impl Transaction {
                         self.empty_body();
                     }
                     return;
-                }
-                // XML of an API is data; an SVG image is a file.
-                let data = |m: &MediaType| {
-                    is_xml_media(&m.main, &m.sub) && !m.sub.eq_ignore_ascii_case("svg+xml")
-                };
-                if self.keep_files
-                    && !truncated
-                    && kind == BodyKind::Other
-                    && !self.body_media.as_ref().is_some_and(data)
-                {
-                    self.files.push(bytes::Bytes::copy_from_slice(&buf));
                 }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
@@ -2864,6 +2906,24 @@ impl Transaction {
         }
         if !truncated {
             self.body_copy = tee;
+        }
+    }
+
+    /// Whether a complete body is data that a program reads and not a file: a form as browsers
+    /// and libraries write it, lines of JSON, or XML of an operation that declares it.
+    /// The client picks the media type, so the type alone does not keep a file from the scanner.
+    pub(super) fn is_data(&self, raw: &[u8]) -> bool {
+        let Some(m) = self.body_media.as_ref() else {
+            return false;
+        };
+        match m.kind() {
+            BodyKind::Form => crate::field::is_form(raw),
+            BodyKind::Ndjson => !self.ndjson_invalid,
+            _ => {
+                self.declared_media
+                    && is_xml_media(&m.main, &m.sub)
+                    && !m.sub.eq_ignore_ascii_case("svg+xml")
+            }
         }
     }
 
@@ -3249,9 +3309,22 @@ impl Transaction {
         mut parts: Vec<Part>,
         schema: Option<(usize, u32)>,
     ) {
+        if self.keep_field {
+            let fields = parts.iter().filter(|p| !p.data.is_empty());
+            self.part_values = Some(
+                fields
+                    .map(|p| {
+                        (
+                            p.name.clone(),
+                            String::from_utf8_lossy(&p.data).into_owned(),
+                        )
+                    })
+                    .collect(),
+            );
+        }
         if self.keep_files {
-            for p in parts.iter_mut().filter(|p| p.kind == PartKind::File) {
-                let data = if p.field_like {
+            for p in parts.iter_mut().filter(|p| p.may_be_file()) {
+                let data = if p.field_like || p.kind != PartKind::File {
                     p.data.clone()
                 } else {
                     std::mem::take(&mut p.data)

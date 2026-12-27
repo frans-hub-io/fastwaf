@@ -50,6 +50,33 @@ fn valid_tag(t: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
 }
 
+/// Whether `path` is `pattern`, or begins with it when it ends in `*`.
+fn path_matches(pattern: &str, path: &[u8]) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(p) => path.starts_with(p.as_bytes()),
+        None => path == pattern.as_bytes(),
+    }
+}
+
+/// [`path_matches`] for a rule that restricts: also for the path as other servers resolve it,
+/// in any letter case and with a slash at the end.
+fn restricts(pattern: &str, tx: &fastwaf_core::TxView<'_>) -> bool {
+    let same = |path: &[u8]| {
+        let (p, prefix) = match pattern.strip_suffix('*') {
+            Some(p) => (p.as_bytes(), true),
+            None => (pattern.as_bytes(), false),
+        };
+        let bare = |s: &'_ [u8]| s.len() - usize::from(s.len() > 1 && s.ends_with(b"/"));
+        if prefix {
+            path.get(..p.len())
+                .is_some_and(|s| s.eq_ignore_ascii_case(p))
+        } else {
+            path[..bare(path)].eq_ignore_ascii_case(&p[..bare(p)])
+        }
+    };
+    same(tx.path) || tx.alternate_path.is_some_and(same)
+}
+
 fn invalid_rule(plugin: &str, m: impl std::fmt::Display) -> CompileError {
     CompileError::from_diagnostic(Diagnostic::error(
         codes::POLICY_INVALID,

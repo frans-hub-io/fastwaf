@@ -34,6 +34,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 - The HTTP requests of one client may hold at most 25 % of the memory budget of a gateway proxy
   (`limits.maxMemoryPercentPerSource` of a `FastWafListenerPolicy`).
+- `enabled` of a protection in `overrides` counts as `true` when it is not written, so a policy below cannot turn the
+  protection off. See [Merging](docs/concepts/merging.md).
 - Port 9091 is reserved in the proxies of FastWAF's own Gateways. A listener on it gets `PortUnavailable`.
 
 ## [0.2.0] - 2026-12-27

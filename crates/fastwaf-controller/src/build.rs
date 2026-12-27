@@ -2584,6 +2584,7 @@ impl Resolver {
             .map(|settings| Layer {
                 level: Level::Route,
                 settings,
+                overrides: false,
             })
             .collect();
         let merged = merge_chain(&layers);
@@ -2700,6 +2701,7 @@ impl Resolver {
                 layers.push(Layer {
                     level: *level,
                     settings: d,
+                    overrides: false,
                 });
             }
         }
@@ -2708,6 +2710,7 @@ impl Resolver {
                 layers.push(Layer {
                     level: *level,
                     settings: o,
+                    overrides: true,
                 });
             }
         }
@@ -2715,6 +2718,7 @@ impl Resolver {
             layers.push(Layer {
                 level: Level::Gateway,
                 settings,
+                overrides: false,
             });
         }
         let merged = merge_chain(&layers);

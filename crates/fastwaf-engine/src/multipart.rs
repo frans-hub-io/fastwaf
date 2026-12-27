@@ -130,6 +130,21 @@ pub struct Part {
     pub size: u64,
 }
 
+impl Part {
+    /// True for a file, and for a part without a file name whose media type is not one of a
+    /// form field: some servers store it as a file.
+    pub fn may_be_file(&self) -> bool {
+        self.kind == PartKind::File
+            || self.kind == PartKind::Field
+                && self.headers.iter().any(|h| {
+                    h.strip_prefix("content-type:").is_some_and(|v| {
+                        let main = v.split(';').next().unwrap_or_default().trim();
+                        !main.is_empty() && !main.eq_ignore_ascii_case("text/plain")
+                    })
+                })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Preamble,

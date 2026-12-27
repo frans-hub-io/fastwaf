@@ -1071,6 +1071,7 @@ fn unkept_overrides(
             layers.push(Layer {
                 level: *level,
                 settings: d,
+                overrides: false,
             });
         }
     }
@@ -1079,6 +1080,7 @@ fn unkept_overrides(
             layers.push(Layer {
                 level: *level,
                 settings: o,
+                overrides: true,
             });
         }
     }
@@ -1088,10 +1090,13 @@ fn unkept_overrides(
         let mut l = vec![Layer {
             level: Level::Gateway,
             settings: &merged,
+            overrides: false,
         }];
         l.extend(extra.iter().map(|(level, settings)| Layer {
             level: *level,
             settings,
+            // Compares contents; the order among several owners is no conflict.
+            overrides: false,
         }));
         let mut out = merge_chain(&l);
         out.exclusions = None;

@@ -765,6 +765,7 @@ async fn on_trailers(st: &mut StreamState, t: &HttpTrailers, at: Instant) -> Out
                 None,
             )
         }
+        Step::Pending(_) => Outcome::Error(Status::internal("trailers without a decision")),
         _ => done,
     }
 }

@@ -14,7 +14,7 @@ use fastwaf_core::{
 };
 use fastwaf_ir::plugins::{BotActionIr, BotProtectionIr, BotRuleIr, BotSign, ids};
 
-use crate::guard::{invalid_rule, valid_tag};
+use crate::guard::{invalid_rule, path_matches, restricts, valid_tag};
 
 /// The `bot-protection` plugin.
 pub struct BotProtection;
@@ -142,9 +142,14 @@ impl Client<'_> {
 impl Rule {
     fn matches(&self, c: &Client<'_>) -> bool {
         let (r, tx) = (&self.ir, &c.head.tx);
-        let path = |p: &String| match p.strip_suffix('*') {
-            Some(p) => tx.path.starts_with(p.as_bytes()),
-            None => tx.path == p.as_bytes(),
+        // An exemption needs the path to be certain; the other actions take every reading of it.
+        let exempts = r.action == BotActionIr::Allow;
+        let path = |p: &String| {
+            if exempts {
+                tx.path_resolved && path_matches(p, tx.path)
+            } else {
+                restricts(p, tx)
+            }
         };
         (r.paths.is_empty() || r.paths.iter().any(path))
             && (r.methods.is_empty() || r.methods.iter().any(|m| m.as_bytes() == tx.method))

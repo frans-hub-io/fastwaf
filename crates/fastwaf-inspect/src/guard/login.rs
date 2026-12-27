@@ -10,7 +10,7 @@
 //! [`MAX_COUNTERS`] entries, and survive snapshot updates. Keys are hashes with a secret of the
 //! process; an account name is never kept or logged.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -23,7 +23,7 @@ use fastwaf_ir::plugins::{
     LoginEndpointIr, LoginLimitIr, LoginProtectionIr, ReputationActionIr, ids,
 };
 
-use crate::guard::{Acting, invalid_rule, react, valid_tag};
+use crate::guard::{Acting, invalid_rule, react, restricts, valid_tag};
 
 /// The `login-protection` plugin.
 pub struct LoginProtection;
@@ -32,14 +32,32 @@ const SHARDS: usize = 16;
 const PER_SHARD: usize = 14_000;
 /// Counters of the process.
 pub const MAX_COUNTERS: usize = SHARDS * PER_SHARD;
-/// Longest account name that counts, in bytes.
-const MAX_ACCOUNT: usize = 256;
+/// Most accounts one login may name.
+const MAX_ACCOUNTS: usize = 8;
 
-/// When each counter will have drained, in nanoseconds of the process clock.
+/// One counter.
+#[derive(Clone, Copy, Debug)]
+struct Count {
+    /// When it will have drained, in nanoseconds of the process clock.
+    until: u64,
+    period: u64,
+    /// Hash of the limit and the route it belongs to.
+    owner: u64,
+}
+
+impl Count {
+    /// How much of its limit is used, in thousandths.
+    fn used(&self, now: u64) -> u64 {
+        self.until.saturating_sub(now) / (self.period / 1000).max(1)
+    }
+}
+
+type Shard = HashMap<u64, Count>;
+
 struct Table {
     start: Instant,
     keys: RandomState,
-    shards: [Mutex<HashMap<u64, u64>>; SHARDS],
+    shards: [Mutex<Shard>; SHARDS],
 }
 
 static TABLE: LazyLock<Table> = LazyLock::new(|| Table {
@@ -48,13 +66,29 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| Table {
     shards: std::array::from_fn(|_| Mutex::default()),
 });
 
-/// Makes room: drops what has drained, else the half that drains first.
-fn prune(shard: &mut HashMap<u64, u64>, now: u64) {
-    shard.retain(|_, until| *until > now);
-    if shard.len() >= PER_SHARD {
-        let sum: u128 = shard.values().map(|v| u128::from(*v)).sum();
-        let mean = u64::try_from(sum / shard.len() as u128).unwrap_or(u64::MAX);
-        shard.retain(|_, until| *until > mean);
+/// Makes room: drops what has drained, else the emptier half of the counters of the owner that
+/// has the most, so that a flood on one route leaves the counters of the others.
+fn prune(shard: &mut Shard, now: u64) {
+    shard.retain(|_, c| c.until > now);
+    if shard.len() < PER_SHARD {
+        return;
+    }
+    let mut owners: HashMap<u64, usize> = HashMap::new();
+    for c in shard.values() {
+        *owners.entry(c.owner).or_default() += 1;
+    }
+    let Some((&most, _)) = owners.iter().max_by_key(|(_, n)| **n) else {
+        return;
+    };
+    let mut used: Vec<(u64, u64)> = shard
+        .iter()
+        .filter(|(_, c)| c.owner == most)
+        .map(|(k, c)| (c.used(now), *k))
+        .collect();
+    let half = used.len() / 2;
+    used.select_nth_unstable(half);
+    for (_, k) in &used[..=half] {
+        shard.remove(k);
     }
 }
 
@@ -63,30 +97,38 @@ impl Table {
         u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX)
     }
 
-    fn with<T>(&self, key: u64, f: impl FnOnce(&mut HashMap<u64, u64>) -> T) -> T {
+    fn with<T>(&self, key: u64, f: impl FnOnce(&mut Shard) -> T) -> T {
         let shard = &self.shards[key as usize % SHARDS];
         f(&mut shard.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Charges one failure at `now`, or says how long until there is room for one.
-    fn charge(&self, key: u64, limit: Limit, now: u64) -> Result<(), Duration> {
+    fn charge(&self, key: u64, owner: u64, limit: Limit, now: u64) -> Result<(), Duration> {
         self.with(key, |shard| {
-            let until = shard.get(&key).copied().unwrap_or(0).max(now) + limit.step;
+            let until = shard.get(&key).map_or(0, |c| c.until).max(now) + limit.step;
             if until > now + limit.period {
                 return Err(Duration::from_nanos(until - now - limit.period));
             }
             if shard.len() >= PER_SHARD && !shard.contains_key(&key) {
                 prune(shard, now);
             }
-            shard.insert(key, until);
+            let period = limit.period;
+            shard.insert(
+                key,
+                Count {
+                    until,
+                    period,
+                    owner,
+                },
+            );
             Ok(())
         })
     }
 
     fn give_back(&self, key: u64, limit: Limit) {
         self.with(key, |shard| {
-            if let Some(until) = shard.get_mut(&key) {
-                *until = until.saturating_sub(limit.step);
+            if let Some(c) = shard.get_mut(&key) {
+                c.until = c.until.saturating_sub(limit.step);
             }
         });
     }
@@ -196,27 +238,13 @@ impl Attempt {
         };
         let table = &*TABLE;
         let key = table.keys.hash_one((&counter.id, &self.route, who));
-        match table.charge(key, counter.limit, table.now()) {
+        let owner = table.keys.hash_one((&counter.id, &self.route));
+        match table.charge(key, owner, counter.limit, table.now()) {
             Ok(()) => {
                 self.charged.push((key, counter.limit));
                 GuardDecision::Pass
             }
-            Err(wait) => match react(
-                std::iter::once(counter),
-                ids::LOGIN_PROTECTION,
-                Reason::LoginProtection,
-                "login-protection.block",
-            ) {
-                GuardDecision::Deny {
-                    hit, reason, code, ..
-                } => GuardDecision::Deny {
-                    hit,
-                    reason,
-                    code,
-                    retry_after: Some(wait),
-                },
-                other => other,
-            },
+            Err(wait) => over(counter, wait),
         }
     }
 
@@ -224,6 +252,26 @@ impl Attempt {
         for (key, limit) in self.charged.drain(..) {
             TABLE.give_back(key, limit);
         }
+    }
+}
+
+/// What happens to an attempt over the limit of `counter`.
+fn over(counter: &Counter, wait: Duration) -> GuardDecision {
+    match react(
+        std::iter::once(counter),
+        ids::LOGIN_PROTECTION,
+        Reason::LoginProtection,
+        "login-protection.block",
+    ) {
+        GuardDecision::Deny {
+            hit, reason, code, ..
+        } => GuardDecision::Deny {
+            hit,
+            reason,
+            code,
+            retry_after: Some(wait),
+        },
+        other => other,
     }
 }
 
@@ -242,13 +290,17 @@ fn join(a: GuardDecision, b: GuardDecision) -> GuardDecision {
 }
 
 impl CompiledGuard for Compiled {
+    fn honours_allow(&self) -> bool {
+        false
+    }
+
     fn visits(&self) -> bool {
         true
     }
 
     fn visit(&self, head: &HeadFacts<'_>) -> (GuardDecision, Option<Box<dyn GuardVisit>>) {
         let found = self.0.iter().position(|e| {
-            e.ir.path.as_bytes() == head.tx.path
+            restricts(&e.ir.path, &head.tx)
                 && e.ir.methods.iter().any(|m| m.as_bytes() == head.tx.method)
         });
         let Some(endpoint) = found else {
@@ -277,38 +329,33 @@ impl CompiledGuard for Compiled {
 }
 
 /// How an account is counted: without the differences most logins ignore.
-fn account(name: &[u8]) -> Option<String> {
-    let name = String::from_utf8_lossy(name);
+fn account(name: &str) -> Option<String> {
     let name = name.trim();
-    (!name.is_empty() && name.len() <= MAX_ACCOUNT).then(|| name.to_lowercase())
+    (!name.is_empty()).then(|| name.to_lowercase())
 }
 
 impl GuardVisit for Attempt {
-    fn wants_body(&self) -> bool {
-        self.endpoint()
-            .is_some_and(|e| e.account.is_some() && e.ir.account_field.is_some())
+    fn wants_field(&self) -> Option<&str> {
+        let e = self.endpoint()?;
+        e.account.as_ref().and(e.ir.account_field.as_deref())
     }
 
-    fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision {
+    fn on_field(&mut self, values: Option<Vec<String>>) -> GuardDecision {
         let endpoints = Arc::clone(&self.endpoints);
         let Some(e) = endpoints.get(self.endpoint) else {
             return GuardDecision::Pass;
         };
-        let Some(field) = &e.ir.account_field else {
-            return GuardDecision::Pass;
+        let Some(values) = values else {
+            // The backend may read what FastWAF cannot: such attempts share one count.
+            return self.charge(e.account.as_ref(), b"");
         };
-        let bare = |n: &[u8]| {
-            n.strip_prefix(b"/").unwrap_or(n) == field.trim_start_matches('/').as_bytes()
-        };
-        // A repeated field may be read either way by the backend, so each name counts.
-        let mut names: Vec<String> = fields
-            .iter()
-            .filter(|(n, _)| bare(n))
-            .filter_map(|(_, v)| account(v))
-            .take(4)
-            .collect();
-        names.sort_unstable();
-        names.dedup();
+        // The backend may read any of several names, so each counts.
+        let names: BTreeSet<String> = values.iter().filter_map(|v| account(v)).collect();
+        if names.len() > MAX_ACCOUNTS {
+            return e.account.as_ref().map_or(GuardDecision::Pass, |c| {
+                over(c, Duration::from_nanos(c.limit.period))
+            });
+        }
         let mut decision = GuardDecision::Pass;
         for name in names {
             decision = join(decision, self.charge(e.account.as_ref(), name.as_bytes()));
@@ -362,17 +409,17 @@ mod tests {
             },
         );
         for _ in 0..3 {
-            t.charge(1, l, 100 * S).unwrap();
+            t.charge(1, 7, l, 100 * S).unwrap();
         }
-        assert_eq!(t.charge(1, l, 100 * S), Err(Duration::from_secs(10)));
-        assert_eq!(t.charge(1, l, 105 * S), Err(Duration::from_secs(5)));
-        t.charge(1, l, 110 * S).unwrap();
-        assert!(t.charge(1, l, 110 * S).is_err());
+        assert_eq!(t.charge(1, 7, l, 100 * S), Err(Duration::from_secs(10)));
+        assert_eq!(t.charge(1, 7, l, 105 * S), Err(Duration::from_secs(5)));
+        t.charge(1, 7, l, 110 * S).unwrap();
+        assert!(t.charge(1, 7, l, 110 * S).is_err());
         t.give_back(1, l);
-        t.charge(1, l, 110 * S).unwrap();
-        t.charge(17, l, 110 * S).unwrap();
+        t.charge(1, 7, l, 110 * S).unwrap();
+        t.charge(17, 7, l, 110 * S).unwrap();
         for _ in 0..3 {
-            t.charge(1, l, 500 * S).unwrap();
+            t.charge(1, 7, l, 500 * S).unwrap();
         }
     }
 
@@ -384,13 +431,34 @@ mod tests {
             period: 100 * S,
         };
         for _ in 0..90 {
-            t.charge(0, once, 1).unwrap();
+            t.charge(0, 7, once, 1).unwrap();
         }
         for k in 1..=2 * PER_SHARD as u64 {
-            t.charge(k * SHARDS as u64, once, 1).unwrap();
+            t.charge(k * SHARDS as u64, 7, once, 1).unwrap();
         }
         let size = t.with(0, |s| s.len());
         assert!(size <= PER_SHARD, "{size}");
-        assert_eq!(t.with(0, |s| s.get(&0).copied()), Some(90 * S + 1));
+        assert_eq!(t.with(0, |s| s.get(&0).map(|c| c.until)), Some(90 * S + 1));
+    }
+    #[test]
+    fn a_flood_on_one_route_leaves_the_counters_of_others() {
+        let t = table();
+        let short = Limit {
+            step: S,
+            period: 100 * S,
+        };
+        let long = Limit {
+            step: 1000 * S,
+            period: 86_400 * S,
+        };
+        for k in 0..100 {
+            t.charge(k * SHARDS as u64, 1, short, 1).unwrap();
+        }
+        for k in 100..3 * PER_SHARD as u64 {
+            t.charge(k * SHARDS as u64, 2, long, 1).unwrap();
+        }
+        let left = t.with(0, |s| s.values().filter(|c| c.owner == 1).count());
+        assert_eq!(left, 100);
+        assert!(t.with(0, |s| s.len()) <= PER_SHARD);
     }
 }

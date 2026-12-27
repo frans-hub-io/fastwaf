@@ -225,6 +225,11 @@ pub struct TxView<'a> {
     pub method: &'a [u8],
     /// Normalized path without the query.
     pub path: &'a [u8],
+    /// The path as some servers resolve it instead, when it is ambiguous (path parameters,
+    /// encoded slashes). A rule that restricts should match it as well.
+    pub alternate_path: Option<&'a [u8]>,
+    /// False when servers disagree about the path: a rule that exempts must not apply.
+    pub path_resolved: bool,
     /// Authority.
     pub authority: &'a [u8],
     /// Request headers.

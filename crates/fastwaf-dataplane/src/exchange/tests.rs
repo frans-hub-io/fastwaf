@@ -54,6 +54,13 @@ impl Phases for FakeTx {
         Step::Done(Verdict::allow())
     }
     fn on_request_trailers(&mut self, _t: &HeaderList) -> Step {
+        if let Behaviour::Scan(_) = self.behaviour {
+            return Step::Pending(fastwaf_core::Pending {
+                work: Box::pin(async { PendingOutcome::Guard(fastwaf_core::GuardDecision::Pass) }),
+                deadline: far(),
+                extends: true,
+            });
+        }
         Step::Continue
     }
     fn on_response_headers(&mut self, _h: &ResponseHead<'_>) -> Step {

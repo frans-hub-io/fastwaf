@@ -594,15 +594,34 @@ pub fn print_notes(result: &OfflineResult) {
     }
 }
 
+/// Characters that change how a terminal shows a text.
+fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// JSON text with the characters [`printable`] escapes that JSON itself allows in strings.
+pub fn printable_json(json: String) -> String {
+    let bad = |c: char| (c == '\u{7f}' || !c.is_ascii()) && unsafe_char(c);
+    if !json.contains(bad) {
+        return json;
+    }
+    let mut out = String::with_capacity(json.len() + 16);
+    for c in json.chars() {
+        if bad(c) {
+            out.push_str(&format!("\\u{:04x}", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// `s` for human-readable output: control characters (terminal escapes, line breaks) and
 /// Unicode line, paragraph and text direction marks are written as escapes, so text from the input can
 /// neither rewrite the terminal nor start a new line (or a new YAML document after a `#`).
 pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
-    let unsafe_char = |c: char| {
-        c.is_control()
-            || matches!(c,
-        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    };
     if !s.chars().any(unsafe_char) {
         return std::borrow::Cow::Borrowed(s);
     }

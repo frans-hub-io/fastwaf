@@ -266,6 +266,64 @@ fn failed_logins_for_an_account_are_limited() {
 }
 
 #[test]
+fn an_account_counts_however_it_is_sent() {
+    let limit = serde_json::json!({
+        "perAccount": {"failures": 8, "periodMs": 600_000, "action": "block"}
+    });
+    let p = login_policy(limit);
+    let json = "application/json";
+    for (kind, body) in [
+        (FORM, "user=ann&user=x1"),
+        (FORM, "user=x2&user=ann"),
+        (json, r#"{"user": ["ann"]}"#),
+        (json, r#"{"User": "ann"}"#),
+        ("text/plain", r#"{"user": "ann"}"#),
+        ("text/plain", "user=ann"),
+        ("application/octet-stream", r#"{"user": "ann"}"#),
+        (
+            "multipart/form-data; boundary=b",
+            "--b\r\nContent-Disposition: form-data; name=\"user\"\r\n\r\nann\r\n--b--\r\n",
+        ),
+    ] {
+        assert_ne!(login(&p, (kind, body), FAILED).0, Action::Block, "{body}");
+    }
+    let (action, status, _) = login(&p, (json, r#"{"user": "ann"}"#), FAILED);
+    assert_eq!((action, status), (Action::Block, Some(429)));
+    for _ in 0..8 {
+        assert_eq!(
+            login(&p, (json, r#"{"user": 380501}"#), FAILED).0,
+            Action::Allow
+        );
+    }
+    let number = login(&p, (json, r#"{"user": "380501"}"#), FAILED);
+    assert_eq!(number.0, Action::Block);
+    let many: Vec<String> = (0..9).map(|i| format!("user=m{i}")).collect();
+    assert_eq!(login(&p, (FORM, &many.join("&")), FAILED).0, Action::Block);
+}
+
+#[test]
+fn a_login_path_counts_in_every_reading() {
+    let p = login_policy(serde_json::json!({
+        "endpoints": [{
+            "name": "readings", "path": "/login", "methods": ["POST"],
+            "failureStatuses": [401], "failureLocations": []
+        }],
+        "perClient": {"failures": 3, "periodMs": 600_000, "action": "block"}
+    }));
+    let send = |path: &str| {
+        let (mut tx, v) = request(&p, "POST", path, &[("content-type", FORM)], Some(b"user=a"));
+        if tx.wants_response() {
+            respond(&mut tx, 401, &[], &[b""]);
+        }
+        v
+    };
+    for path in ["/login;a=1", "/LOGIN", "/login/"] {
+        assert_ne!(send(path).action, Action::Block, "{path}");
+    }
+    assert_eq!(send("/login").status, 429);
+}
+
+#[test]
 fn an_endpoint_under_attack_tags_its_logins() {
     let p = login_policy(serde_json::json!({
         "perEndpoint": {"failures": 1, "periodMs": 600_000, "action": {"tag": "stuffing"}}
@@ -521,6 +579,17 @@ fn the_first_rule_for_a_bot_acts() {
         "Mozilla/5.0 (compatible; Examplebot/2.1) Chrome/146.0 Safari/537.36",
     )];
     assert_eq!(ask("/", &bot), (Action::Allow, vec![]));
+    // Every reading of the path restricts, only a certain one exempts.
+    let p = bot_policy(serde_json::json!([
+        {"name": "open", "paths": ["/health*"], "action": "allow"},
+        {"name": "shut", "paths": ["/login"], "signs": ["tool"], "action": "block"}
+    ]));
+    for path in ["/login", "/login;a", "/Login/"] {
+        let v = request(&p, "GET", path, &curl, None).1;
+        assert_eq!(v.reason, Reason::BotProtection, "{path}");
+    }
+    let v = request(&p, "GET", "/health/..;/login", &curl, None).1;
+    assert_eq!(v.action, Action::Block);
 }
 
 #[test]
@@ -621,6 +690,7 @@ struct FakeScanner(std::sync::Mutex<Vec<Vec<u8>>>);
 impl fastwaf_core::FileScanner for FakeScanner {
     fn scan(
         &self,
+        _client: Option<std::net::IpAddr>,
         files: Vec<bytes::Bytes>,
     ) -> fastwaf_core::BoxFut<'static, fastwaf_core::ScanOutcome> {
         use fastwaf_core::ScanOutcome as O;
@@ -672,7 +742,7 @@ async fn uploaded_files_are_scanned_before_the_request_goes_on() {
     for (kind, body) in [
         ("application/json", r#"{"a": "virus"}"#),
         ("application/x-www-form-urlencoded", "a=virus"),
-        ("application/xml", "<a>virus</a>"),
+        ("application/x-ndjson", "{\"a\": \"virus\"}\n"),
     ] {
         assert_eq!(
             send(kind, body.into()).await.1.action,
@@ -681,6 +751,18 @@ async fn uploaded_files_are_scanned_before_the_request_goes_on() {
         );
     }
     assert!(scanner.0.lock().unwrap().is_empty(), "data is no file");
+    for (kind, body) in [
+        ("application/x-www-form-urlencoded", "<?php virus ?>"),
+        ("application/xml", "\u{1}a virus"),
+        ("application/xml", "<a>virus</a>"),
+        ("application/x-ndjson", "a virus without a line end"),
+    ] {
+        let v = send(kind, body.into()).await.1;
+        assert_eq!(v.action, Action::Block, "{kind}: {:?}", v.reason);
+    }
+    let unnamed = "--b\r\nContent-Disposition: form-data; name=\"f\"\r\nContent-Type: application/pdf\r\n\r\na virus\r\n--b--\r\n";
+    let v = send(multipart, unnamed.into()).await.1;
+    assert_eq!(v.reason, Reason::FileScan);
     let v = send("application/pdf", "broken".into()).await.1;
     assert_eq!((v.action, v.reason), (Action::Block, Reason::InternalError));
     let (tx, v) = upload(&with(false), scanner, "application/pdf", b"a virus").await;
@@ -729,6 +811,7 @@ fn requests_of_other_sites_are_refused() {
         assert_eq!(ask("DELETE", "/", h), Reason::Csrf, "{h:?}");
         assert_eq!(ask("GET", "/", h), Reason::Allowed, "{h:?}");
         assert_eq!(ask("POST", "/pay/return", h), Reason::Allowed, "{h:?}");
+        assert_ne!(ask("POST", "/pay/..;/orders", h), Reason::Allowed);
     }
 }
 

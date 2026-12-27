@@ -1,6 +1,7 @@
 //! Uploaded files through an external scanner (`file-scan`). The scanner belongs to the
 //! installation ([`fastwaf_core::FileScanner`]); a policy only turns it on.
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -23,6 +24,7 @@ struct Compiled {
 }
 
 struct Visit {
+    client: Option<IpAddr>,
     scanner: Arc<dyn FileScanner>,
     block: bool,
 }
@@ -48,6 +50,7 @@ impl CompiledGuard for Compiled {
         // Offline tools have no scanner.
         let visit = head.tx.file_scanner.map(|s| {
             Box::new(Visit {
+                client: head.tx.client_ip,
                 scanner: Arc::clone(s),
                 block: self.block,
             }) as Box<dyn GuardVisit>
@@ -98,20 +101,12 @@ fn decide(outcome: ScanOutcome, block: bool) -> GuardDecision {
 }
 
 impl GuardVisit for Visit {
-    fn wants_body(&self) -> bool {
-        false
-    }
-
-    fn on_body(&mut self, _fields: &[(&[u8], &[u8])]) -> GuardDecision {
-        GuardDecision::Pass
-    }
-
     fn wants_files(&self) -> bool {
         true
     }
 
     fn on_files(&mut self, files: Vec<Bytes>) -> Option<BoxFut<'static, GuardDecision>> {
-        let (work, block) = (self.scanner.scan(files), self.block);
+        let (work, block) = (self.scanner.scan(self.client, files), self.block);
         Some(Box::pin(async move { decide(work.await, block) }))
     }
 

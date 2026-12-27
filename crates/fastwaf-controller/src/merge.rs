@@ -16,6 +16,8 @@
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
 //! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
+//! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
@@ -58,7 +60,7 @@ use crate::crd::{
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "4";
+pub const MERGE_CODE_VERSION: &str = "5";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +69,8 @@ pub struct Layer<'a> {
     pub level: Level,
     /// Its `defaults` or `overrides`.
     pub settings: &'a PolicySettings,
+    /// They are `overrides`.
+    pub overrides: bool,
 }
 
 /// Merges layers left to right (the right side wins) per the table in the module docs.
@@ -74,7 +78,7 @@ pub fn merge_chain(layers: &[Layer<'_>]) -> PolicySettings {
     let mut out = PolicySettings::default();
     let mut exclusions: Vec<((Level, usize), ExclusionSpec)> = Vec::new();
     for layer in layers {
-        merge_into(&mut out, layer.settings);
+        merge_into(&mut out, layer.settings, layer.overrides);
         if let Some(list) = &layer.settings.exclusions {
             for (i, e) in list.iter().enumerate() {
                 let key = (layer.level, i);
@@ -120,8 +124,34 @@ fn keyed<T: Clone, K: PartialEq>(
     }
 }
 
+/// [`keyed`] for a list whose first match decides: items of `overrides` go before the others, or
+/// a policy below could put an item of its own in front of them.
+fn ordered<T: Clone, K: PartialEq>(
+    dst: &mut Option<Vec<T>>,
+    src: &Option<Vec<T>>,
+    overrides: bool,
+    key: impl Fn(&T) -> K,
+) {
+    let (true, Some(items)) = (overrides, src) else {
+        return keyed(dst, src, key);
+    };
+    let mut list = items.clone();
+    let rest = dst.take().unwrap_or_default();
+    list.extend(
+        rest.into_iter()
+            .filter(|x| !items.iter().any(|i| key(i) == key(x))),
+    );
+    *dst = Some(list);
+}
+
+/// `enabled` of a block. A block in `overrides` is on unless it says otherwise: a policy below
+/// cannot turn it off.
+fn switch(dst: &mut Option<bool>, src: &Option<bool>, overrides: bool) {
+    set(dst, &src.or(overrides.then_some(true)));
+}
+
 /// Merges `src` over `dst` (everything except `exclusions`, which [`merge_chain`] handles).
-fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
+fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
     set(&mut dst.mode, &src.mode);
     set(&mut dst.shadow, &src.shadow);
     set(&mut dst.failure_mode, &src.failure_mode);
@@ -174,20 +204,20 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         &mut dst.ip_reputation,
         &src.ip_reputation,
         |d: &mut IpReputationSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             keyed(&mut d.rule_set_refs, &s.rule_set_refs, |r| r.clone());
             by_key(&mut d.categories, &s.categories);
         },
     );
     deep(&mut dst.geo, &src.geo, |d: &mut GeoSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         keyed(&mut d.rules, &s.rules, |r| r.name.clone());
     });
     deep(
         &mut dst.tls_fingerprint,
         &src.tls_fingerprint,
         |d: &mut TlsFingerprintSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             keyed(&mut d.rules, &s.rules, |r| r.name.clone());
         },
     );
@@ -195,8 +225,10 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         &mut dst.login_protection,
         &src.login_protection,
         |d: &mut LoginProtectionSpec, s| {
-            set(&mut d.enabled, &s.enabled);
-            keyed(&mut d.endpoints, &s.endpoints, |e| e.name.clone());
+            switch(&mut d.enabled, &s.enabled, overrides);
+            ordered(&mut d.endpoints, &s.endpoints, overrides, |e| {
+                e.name.clone()
+            });
             set(&mut d.per_client, &s.per_client);
             set(&mut d.per_account, &s.per_account);
             set(&mut d.per_endpoint, &s.per_endpoint);
@@ -205,18 +237,18 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
     deep(
         &mut dst.api_discovery,
         &src.api_discovery,
-        |d: &mut ApiDiscoverySpec, s| set(&mut d.enabled, &s.enabled),
+        |d: &mut ApiDiscoverySpec, s| switch(&mut d.enabled, &s.enabled, overrides),
     );
     deep(
         &mut dst.file_scan,
         &src.file_scan,
         |d: &mut FileScanSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.action, &s.action);
         },
     );
     deep(&mut dst.csrf, &src.csrf, |d: &mut CsrfSpec, s| {
-        set(&mut d.enabled, &s.enabled);
+        switch(&mut d.enabled, &s.enabled, overrides);
         set(&mut d.trusted_origins, &s.trusted_origins);
         set(&mut d.exempt_paths, &s.exempt_paths);
         set(&mut d.action, &s.action);
@@ -225,7 +257,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         &mut dst.security_headers,
         &src.security_headers,
         |d: &mut SecurityHeadersSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             set(
                 &mut d.strict_transport_security,
                 &s.strict_transport_security,
@@ -247,7 +279,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         &mut dst.bot_protection,
         &src.bot_protection,
         |d: &mut BotProtectionSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             deep(
                 &mut d.challenge,
                 &s.challenge,
@@ -256,14 +288,14 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
                     set(&mut d.validity, &s.validity);
                 },
             );
-            keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+            ordered(&mut d.rules, &s.rules, overrides, |r| r.name.clone());
         },
     );
     deep(
         &mut dst.ddos_protection,
         &src.ddos_protection,
         |d: &mut DdosProtectionSpec, s| {
-            set(&mut d.enabled, &s.enabled);
+            switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.mode, &s.mode);
             set(&mut d.min_requests_per_second, &s.min_requests_per_second);
             set(&mut d.rate_percent, &s.rate_percent);
@@ -510,6 +542,7 @@ mod tests {
             .map(|(level, settings)| Layer {
                 level: *level,
                 settings,
+                overrides: false,
             })
             .collect();
         merge_chain(&l)
@@ -912,5 +945,32 @@ mod tests {
                 "ddosProtection": {"mode": "monitor", "ratePercent": 500}
             })
         );
+    }
+    #[test]
+    fn a_route_cannot_get_in_front_of_ordered_overrides_or_turn_them_off() {
+        let s = |v: serde_json::Value| serde_json::from_value::<PolicySettings>(v).unwrap();
+        let rule = |name: &str, action: &str| serde_json::json!({"name": name, "action": action});
+        let route = s(serde_json::json!({
+            "botProtection": {"enabled": false, "rules": [rule("all", "allow"), rule("bad", "allow")]}
+        }));
+        let gateway = s(serde_json::json!({
+            "botProtection": {"rules": [rule("bad", "block"), rule("worse", "block")]}
+        }));
+        let merged = merge_chain(&[
+            Layer {
+                level: Level::Route,
+                settings: &route,
+                overrides: false,
+            },
+            Layer {
+                level: Level::Gateway,
+                settings: &gateway,
+                overrides: true,
+            },
+        ]);
+        let bots = merged.bot_protection.unwrap();
+        assert_eq!(bots.enabled, Some(true));
+        let names: Vec<_> = bots.rules.unwrap().into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["bad", "worse", "all"]);
     }
 }

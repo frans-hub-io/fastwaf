@@ -26,7 +26,11 @@ networkPolicy:
 For ICAP set `engine: icap`, the port (usually 1344) and the name of the service in `service`. The connection is not
 encrypted, so keep the scanner in the cluster or on a trusted network.
 
-ClamAV refuses files above its `StreamMaxLength`; set it at least as high as the largest `maxBodyBytes` of your policies.
+Set the limits of ClamAV (`clamd.conf`) at least as high as the largest `maxBodyBytes` of your policies. It refuses files
+above `StreamMaxLength`, but reports files above `MaxFileSize` and archives that unpack to more than `MaxScanSize` as
+clean unless `AlertExceedsMax yes` is set.
+
+One client address uses at most a quarter of the simultaneous scans, so that its uploads do not hold up those of others.
 
 ## Turn it on
 
@@ -50,11 +54,14 @@ the finding. With `action: log` it is only recorded. To try it, upload the harml
 
 ## What is scanned
 
-- every file part of a `multipart/form-data` body;
-- a body that is a file itself, such as `application/pdf` or `image/png`, SVG images included.
+- every file part of a `multipart/form-data` body, and parts without a file name that have a media type of their own;
+- a body that is a file itself, such as `application/pdf` or `image/png`, SVG images included;
+- a body that is called a form or lines of JSON and is not;
+- XML that no [OpenAPI document](../getting-started/first-policy.md) of the route declares.
 
-JSON, form and XML bodies are data, not files; a file inside them, such as Base64 text, is not scanned. A request that
-another rule refuses is not sent to the scanner. A compressed body is unpacked first; archives are the scanner's job.
+JSON and form bodies are data, not files; a file inside them, such as Base64 text, is not scanned. A request that
+another rule refuses is not sent to the scanner. A compressed body is unpacked first; archives are the scanner's job. With
+`decompression` set to `passThrough` a compressed body cannot be scanned and counts as one without an answer.
 
 ## When there is no answer
 

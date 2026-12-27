@@ -19,6 +19,8 @@ const MAX_QUERY: usize = 64;
 const MAX_MEDIA: usize = 8;
 /// Endpoints, parameters and body members of a process.
 const ROOM: usize = 50_000;
+/// Of these, what one route may take.
+const ROUTE_ROOM: usize = 10_000;
 
 /// Place of an identifier in a path.
 pub const ID: &str = "{id}";
@@ -201,6 +203,7 @@ impl Node {
 struct Route {
     hosts: BTreeSet<String>,
     root: Node,
+    used: usize,
 }
 
 /// The endpoints of a process or of several.
@@ -273,12 +276,15 @@ impl Inventory {
     fn add(&mut self, o: Observation) {
         let path = segments(&o.path);
         let known = self.knows(&o);
-        if !known && (self.room < path.len() + 1 || path.len() > MAX_SEGMENTS) {
+        let used = self.routes.get(&o.route).map_or(0, |r| r.used);
+        let start = self.room.min(ROUTE_ROOM.saturating_sub(used));
+        if !known && (start < path.len() + 1 || path.len() > MAX_SEGMENTS) {
             self.dropped = self.dropped.saturating_add(o.endpoint.requests);
             return;
         }
+        let mut room = start;
         if !known {
-            self.room -= path.len() + 1;
+            room -= path.len() + 1;
         }
         let route = self.routes.entry(o.route).or_default();
         if !o.host.is_empty() && route.hosts.len() < MAX_HOSTS {
@@ -286,12 +292,14 @@ impl Inventory {
         }
         let mut node = &mut route.root;
         for s in path {
-            node = node.child(s, &mut self.room);
+            node = node.child(s, &mut room);
         }
         node.methods
             .entry(o.method)
             .or_default()
-            .merge(o.endpoint, &mut self.room);
+            .merge(o.endpoint, &mut room);
+        route.used += start - room;
+        self.room -= start - room;
     }
 
     /// Adds the endpoints of another process.
@@ -464,5 +472,18 @@ mod tests {
         let mut i = Inventory::default();
         i.record(seen(&"/a".repeat(17), 200));
         assert_eq!((paths(&i).len(), i.listing().dropped), (0, 1));
+    }
+    #[test]
+    fn one_route_leaves_room_for_the_others() {
+        let mut i = Inventory::default();
+        for n in 0..ROUTE_ROOM {
+            i.record(seen(&format!("/x{}/y{}", n % 40, n), 200));
+        }
+        let used = i.routes["httproute/shop/api"].used;
+        assert!(used <= ROUTE_ROOM, "{used}");
+        let mut other = seen("/a", 200);
+        other.route = "httproute/shop/other".into();
+        i.record(other);
+        assert!(i.routes.contains_key("httproute/shop/other"));
     }
 }

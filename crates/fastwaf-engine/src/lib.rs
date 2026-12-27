@@ -31,6 +31,7 @@ pub mod api;
 pub mod decimal;
 pub mod decompress;
 pub mod exclusions;
+mod field;
 pub mod json;
 pub mod multipart;
 pub mod normalize;

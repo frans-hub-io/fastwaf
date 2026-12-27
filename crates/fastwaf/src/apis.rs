@@ -404,7 +404,9 @@ async fn run(args: &ApisArgs) -> Result<String, String> {
             l.dropped
         );
     }
-    let pretty = |v: &Value| serde_json::to_string_pretty(v).map(|t| t + "\n");
+    let pretty = |v: &Value| {
+        serde_json::to_string_pretty(v).map(|t| crate::tooling::printable_json(t) + "\n")
+    };
     match args.output {
         Output::Table if l.endpoints.is_empty() => {
             eprintln!(

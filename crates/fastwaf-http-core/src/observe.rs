@@ -47,7 +47,7 @@ impl Watch {
             let answer = Answered {
                 client: conn.peer.ip(),
                 method: raw.method.as_str().to_owned(),
-                host: raw.authority.clone().or(host).unwrap_or_default(),
+                host: without_user(raw.authority.clone().or(host).unwrap_or_default()),
                 path: path(&raw.target),
                 status: StatusCode::OK,
                 reason: None,
@@ -97,6 +97,14 @@ impl Watch {
     }
 }
 
+/// An authority without `user:password@`.
+fn without_user(authority: String) -> String {
+    match authority.rsplit_once('@') {
+        Some((_, host)) => host.to_owned(),
+        None => authority,
+    }
+}
+
 /// A request that ended before it could be routed.
 pub(crate) fn unread(
     observer: Option<Arc<dyn Observer>>,
@@ -111,7 +119,7 @@ pub(crate) fn unread(
             method: request.map_or_else(String::new, |(m, _)| m.as_str().to_owned()),
             host: request
                 .and_then(|(_, u)| u.authority())
-                .map_or_else(String::new, |a| a.as_str().to_owned()),
+                .map_or_else(String::new, |a| without_user(a.as_str().to_owned())),
             path: request.map_or_else(String::new, |(_, u)| u.path().to_owned()),
             status,
             reason: Some(reason.to_string().into()),

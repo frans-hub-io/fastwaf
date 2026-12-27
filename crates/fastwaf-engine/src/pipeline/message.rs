@@ -91,6 +91,8 @@ impl Transaction {
             request_id: &self.meta.request_id,
             method: &view.method,
             path: path.as_bytes(),
+            alternate_path: None,
+            path_resolved: self.path_resolved(),
             authority: &view.authority,
             headers: &view.headers,
             client_ip: view.client_ip,
