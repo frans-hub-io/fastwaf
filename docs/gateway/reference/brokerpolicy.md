@@ -2,7 +2,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafBrokerPolicy` (plural `fastwafbrokerpolicies`, short name `fwbp`) |
 | Scope | Namespaced |
 | Categories | `gateway-api`, `fastwaf` |
@@ -176,7 +176,7 @@ FastWAF Gateway: `True` (`Attached`), or `False` with `AppProtocol` (parsed only
 ## Example
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafBrokerPolicy
 metadata:
   name: telemetry

@@ -31,7 +31,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: Auto-generated derived type for FastWafApiSpecSpec via `CustomResource`
@@ -148,5 +148,25 @@ spec:
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}
+  - deprecated: true
+    deprecationWarning: fastwaf.franshub.io/v1alpha1 can only be read; use fastwaf.franshub.io/v1beta1
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            x-kubernetes-validations:
+            - message: "v1alpha1 is no longer accepted; convert the manifest with: fastwaf migrate v1beta1"
+              rule: "false"
+        required:
+        - spec
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: false
     subresources:
       status: {}

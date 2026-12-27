@@ -4,7 +4,7 @@ FastWAF learns the normal request rate and response time of each route. When the
 shows distress at the same time (slow, failing or missing responses), FastWAF sheds the excess.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

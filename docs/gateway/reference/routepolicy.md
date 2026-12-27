@@ -2,7 +2,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafRoutePolicy` (plural `fastwafroutepolicies`, short name `fwrp`) |
 | Scope | Namespaced |
 | Categories | `fastwaf` |
@@ -175,7 +175,7 @@ spec:
         - name: oauth2-proxy
           port: 4180
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRoutePolicy
 metadata:
   name: shop-login
@@ -228,7 +228,7 @@ While keys cannot be fetched and none are known yet, requests with a token get 5
 ## Example
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRoutePolicy
 metadata:
   name: shop-api

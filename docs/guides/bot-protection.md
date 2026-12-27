@@ -5,7 +5,7 @@ later rules are not looked at. A browser can be asked to prove itself with a sho
 part in it and nobody has to solve a picture.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: bot-protection

@@ -289,7 +289,7 @@ async fn filter(
     }
     if !settings.fail_open {
         for c in contributions.iter().filter(|c| c.settings.fail_open) {
-            pl.warn(&c.blame, format!("failureMode failOpen does not hold on Istio Gateway {}/{} when the data plane cannot be reached: one filter serves all its routes and another policy there fails closed", g.0, g.1));
+            pl.warn(&c.blame, format!("failureMode FailOpen does not hold on Istio Gateway {}/{} when the data plane cannot be reached: one filter serves all its routes and another policy there fails closed", g.0, g.1));
         }
     }
     let binding = match (port, own) {

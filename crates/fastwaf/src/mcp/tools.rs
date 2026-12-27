@@ -851,7 +851,7 @@ async fn validate_policy(a: ValidateArgs) -> ToolResult {
     let policies: Vec<&Value> = docs.iter().filter(|d| is_policy(d)).collect();
     if policies.is_empty() {
         return Err(ToolError::Invalid(
-            "the YAML holds no FastWafPolicy (apiVersion fastwaf.franshub.io/v1alpha1)".to_owned(),
+            "the YAML holds no FastWafPolicy (apiVersion fastwaf.franshub.io/v1beta1)".to_owned(),
         ));
     }
     let mut schema: BTreeMap<String, super::schema::SchemaReport> = BTreeMap::new();
@@ -948,7 +948,7 @@ spec:
     - backendRefs: [{name: orders, port: 8080}]
     - backendRefs: [{name: search, port: 8080}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: shop-baseline, namespace: shop}
 spec:
@@ -959,7 +959,7 @@ spec:
   overrides:
     failureMode: FailClosed
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:
@@ -1112,7 +1112,7 @@ spec:
             .unwrap();
         assert_eq!(p["schemaErrors"][0]["path"], "spec.defaults.mode", "{v}");
         let missing_spec = r#"
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:

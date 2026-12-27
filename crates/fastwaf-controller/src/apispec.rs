@@ -1,4 +1,4 @@
-//! `FastWafApiSpec` (`fastwaf.franshub.io/v1alpha1`): one API description. An OpenAPI document
+//! `FastWafApiSpec` (`fastwaf.franshub.io/v1beta1`): one API description. An OpenAPI document
 //! is referenced by `openapi.sources[].apiSpecRef` of a `FastWafPolicy`, a protobuf descriptor
 //! set by `protocols.grpc.descriptorSetRef`, a GraphQL schema by `protocols.graphql.schemaRef`.
 //!
@@ -32,7 +32,7 @@ pub const MAX_GZIP_CHARS: usize = 1_400_000;
 #[derive(CustomResource, Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "fastwaf.franshub.io",
-    version = "v1alpha1",
+    version = "v1beta1",
     kind = "FastWafApiSpec",
     plural = "fastwafapispecs",
     shortname = "fwas",

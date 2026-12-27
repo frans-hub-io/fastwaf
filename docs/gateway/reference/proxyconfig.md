@@ -2,7 +2,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafProxyConfig` (plural `fastwafproxyconfigs`, short name `fwpc`) |
 | Scope | Namespaced |
 | Categories | `fastwaf` |
@@ -51,7 +51,7 @@ fixed, nothing about the data planes behind it changes: running proxies keep the
 ## Example
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafProxyConfig
 metadata:
   name: edge

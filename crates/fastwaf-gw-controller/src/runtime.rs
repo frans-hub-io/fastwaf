@@ -1320,7 +1320,7 @@ impl Ctl {
                 let api_version = if e.kind == "Gateway" {
                     format!("{GATEWAY_GROUP}/v1")
                 } else {
-                    "fastwaf.franshub.io/v1alpha1".to_owned()
+                    "fastwaf.franshub.io/v1beta1".to_owned()
                 };
                 let reference = ObjectReference {
                     api_version: Some(api_version),

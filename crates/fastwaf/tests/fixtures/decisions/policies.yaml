@@ -1,4 +1,4 @@
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: signatures, namespace: shop}
 spec:
@@ -8,7 +8,7 @@ spec:
     mode: EnforceKnown
     signatures: {ruleSet: crs-v4}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: paranoid, namespace: shop}
 spec:
@@ -18,7 +18,7 @@ spec:
     mode: EnforceKnown
     signatures: {ruleSet: crs-v4, detectionParanoia: 3, blockingParanoia: 3}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: monitor, namespace: shop}
 spec:
@@ -28,7 +28,7 @@ spec:
     mode: Monitor
     signatures: {ruleSet: crs-v4}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: strict, namespace: shop}
 spec:
@@ -42,7 +42,7 @@ spec:
         - name: orders
           apiSpecRef: {name: orders}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: tuned, namespace: shop}
 spec:
@@ -58,7 +58,7 @@ spec:
       - {name: admin, action: Block, comment: not public, match: {paths: [{type: PathPrefix, value: /admin}]}}
       - {name: health, action: Allow, comment: probes, match: {paths: [{type: Exact, value: /healthz}]}}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: custom, namespace: shop}
 spec:
@@ -70,7 +70,7 @@ spec:
       ruleSetRefs: [{name: shop-rules}]
     virtualPatchRefs: [{name: shop-pack}]
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRuleSet
 metadata: {name: shop-rules, namespace: shop}
 spec:
@@ -78,7 +78,7 @@ spec:
   rules:
     - {id: shop.0001, severity: critical, paranoia: 1, family: custom, targets: [query.values], match: {contains: forbidden-word}}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafRuleSet
 metadata: {name: shop-pack, namespace: shop}
 spec:
@@ -88,7 +88,7 @@ spec:
   rules:
     - {id: shop-pack-0001, severity: critical, advisories: [CVE-2026-0001], reviewBy: "2999-12-31", targets: [path.raw], match: {contains: /legacy-export}}
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata: {name: orders, namespace: shop}
 spec:

@@ -27,7 +27,7 @@ pub const LABEL_GATEWAY: &str = "fastwaf.franshub.io/gateway";
 /// every glue object it applies and deletes orphaned glue only when the value is its own id.
 pub const LABEL_INSTALLATION: &str = "fastwaf.franshub.io/installation";
 /// FastWafPolicy `apiVersion`.
-pub const POLICY_API_VERSION: &str = "fastwaf.franshub.io/v1alpha1";
+pub const POLICY_API_VERSION: &str = "fastwaf.franshub.io/v1beta1";
 /// FastWafPolicy kind.
 pub const POLICY_KIND: &str = "FastWafPolicy";
 

@@ -4,7 +4,7 @@ FastWAF understands requests to Model Context Protocol (MCP) servers and to LLM 
 and models a client may use, and how large a request may be.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

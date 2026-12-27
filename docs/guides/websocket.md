@@ -7,7 +7,7 @@ This works on FastWAF's own gateway. Other gateways do not pass WebSocket messag
 `Programmed=False` with reason `FieldUnsupported`, and its other settings keep working.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

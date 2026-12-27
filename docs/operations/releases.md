@@ -219,5 +219,5 @@ at that tag. Do not run it. Report it as described in [`SECURITY.md`](https://gi
 ## Versions and the changelog
 
 Releases follow semantic versioning; the changelog (`CHANGELOG.md`) lists user-visible changes per version, and the
-GitHub release notes are taken from it. The `FastWafPolicy` API is `v1alpha1`: read the notes before upgrading across
-minors, and see [Upgrades](upgrades.md) for the upgrade procedure.
+GitHub release notes are taken from it. The API of the objects is `v1beta1`: fields may be added in a minor
+version; what needs new manifests gets a new API version. See [Upgrades](upgrades.md) for the upgrade procedure.

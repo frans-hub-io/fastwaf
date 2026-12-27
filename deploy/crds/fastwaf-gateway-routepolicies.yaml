@@ -9,6 +9,7 @@ spec:
   group: fastwaf.franshub.io
   names:
     categories:
+    - gateway-api
     - fastwaf
     kind: FastWafRoutePolicy
     listKind: FastWafRoutePolicyList
@@ -28,7 +29,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1beta1
     served: true
     storage: true
     subresources:
@@ -36,7 +37,7 @@ spec:
     schema:
       openAPIV3Schema:
         type: object
-        description: Optional features and authentication of the rules of HTTPRoutes and GRPCRoutes. Alpha; fields may change.
+        description: Optional features and authentication of the rules of HTTPRoutes and GRPCRoutes.
         required:
         - spec
         properties:
@@ -684,3 +685,23 @@ spec:
                             format: date-time
                       description: 'Accepted: whether the policy applies. ResolvedRefs: whether its Secret can be used.'
                 description: One entry per Gateway whose routes the policy targets.
+  - name: v1alpha1
+    served: true
+    storage: false
+    deprecated: true
+    deprecationWarning: fastwaf.franshub.io/v1alpha1 can only be read; use fastwaf.franshub.io/v1beta1
+    schema:
+      openAPIV3Schema:
+        type: object
+        required:
+        - spec
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            x-kubernetes-validations:
+            - rule: "false"
+              message: "v1alpha1 is no longer accepted; convert the manifest with: fastwaf migrate v1beta1"
+        x-kubernetes-preserve-unknown-fields: true
+    subresources:
+      status: {}

@@ -5,7 +5,7 @@ scripts such pages may carry, and reports or refuses a page with any other. This
 inventory of authorised scripts with a reason for each) and 11.6.1 (an alert when they change) of PCI DSS 4.0.1.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: checkout, namespace: shop}
 spec:

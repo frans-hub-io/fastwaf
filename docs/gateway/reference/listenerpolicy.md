@@ -2,7 +2,7 @@
 
 | Property | Value |
 |---|---|
-| API group and version | `fastwaf.franshub.io/v1alpha1` |
+| API group and version | `fastwaf.franshub.io/v1beta1` |
 | Kind | `FastWafListenerPolicy` (plural `fastwaflistenerpolicies`, short name `fwlp`) |
 | Scope | Namespaced |
 | Categories | `gateway-api`, `fastwaf` |
@@ -71,7 +71,7 @@ allow more.
 | `targetRefs[].sectionName` | string | | DNS subdomain, maxLength 253 | Listener name; without it, every listener. |
 | `limits` | object | one of `limits`, `udp`, `http` | at least one field | Connection limits. |
 | `udp` | object | one of `limits`, `udp`, `http` | at least one field | UDP session limits; applied to `UDP` listeners only. |
-| `http` | object | one of `limits`, `udp`, `http` | | HTTP settings (alpha); applied to `HTTP` and `HTTPS` listeners only. On other listeners they have no effect, and the message of the policy says so. |
+| `http` | object | one of `limits`, `udp`, `http` | | HTTP settings; applied to `HTTP` and `HTTPS` listeners only. On other listeners they have no effect, and the message of the policy says so. |
 
 ## spec.limits
 
@@ -135,8 +135,6 @@ limits:
 | `replyAllowanceBytes` | integer | `4096` | 0 to 1 048 576 | Extra bytes a confirmed session may receive beyond `replyRatio`. |
 
 ## spec.http
-
-These fields are alpha and may change. Timeouts are in milliseconds.
 
 | Field | Type | Default | Constraints | Description |
 |---|---|---|---|---|
@@ -224,7 +222,7 @@ the lowest identifier, not the first in the Gateway. A policy on another listene
 Tighter caps for an internet-facing MQTT listener, and smaller UDP sessions for every UDP listener of the Gateway:
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafListenerPolicy
 metadata:
   name: edge-defaults
@@ -239,7 +237,7 @@ spec:
     maxSessionsPerSource: 16
     idleTimeout: 10s
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafListenerPolicy
 metadata:
   name: edge-mqtts

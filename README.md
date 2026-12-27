@@ -85,7 +85,7 @@ helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 -
 
 # 5. A policy for the Gateway (monitor mode first)
 kubectl apply -f - <<'YAML'
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: shop-baseline

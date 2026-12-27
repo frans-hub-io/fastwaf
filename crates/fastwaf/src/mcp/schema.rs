@@ -282,7 +282,7 @@ mod tests {
     use serde_json::json;
 
     fn policy(spec: Value) -> Value {
-        json!({"apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafPolicy",
+        json!({"apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafPolicy",
                "metadata": {"name": "p", "namespace": "shop"}, "spec": spec})
     }
 

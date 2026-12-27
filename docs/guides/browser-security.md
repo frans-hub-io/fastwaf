@@ -4,7 +4,7 @@ Two policy blocks protect the users of a web page: `csrf` refuses requests that 
 and `securityHeaders` adds the headers with which a browser protects a page.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: web, namespace: shop}
 spec:

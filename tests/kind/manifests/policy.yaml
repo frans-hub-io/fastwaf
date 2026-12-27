@@ -1,4 +1,4 @@
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata:
   name: orders-openapi
@@ -44,7 +44,7 @@ spec:
             "200":
               description: ok
 ---
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: web

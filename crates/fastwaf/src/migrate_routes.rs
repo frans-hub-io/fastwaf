@@ -448,7 +448,7 @@ pub fn translate_routes(
                 host_route_name(name, &(i + 1).to_string())
             };
             policies.push(json!({
-                "apiVersion": "fastwaf.franshub.io/v1alpha1",
+                "apiVersion": "fastwaf.franshub.io/v1beta1",
                 "kind": "FastWafRoutePolicy",
                 "metadata": {
                     "name": name,

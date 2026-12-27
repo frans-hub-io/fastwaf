@@ -66,7 +66,7 @@ Gateways leaves the data plane out with `dataplane.enabled: false`, see [FastWAF
 
    ```sh
    kubectl apply -f - <<'EOF'
-   apiVersion: fastwaf.franshub.io/v1alpha1
+   apiVersion: fastwaf.franshub.io/v1beta1
    kind: FastWafPolicy
    metadata:
      name: shop-baseline
@@ -123,7 +123,7 @@ controller install and update its own packs.
 Turn packs off for one policy (a more specific level replaces the value, Gateway `overrides` win):
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: shop-api

@@ -289,7 +289,7 @@ impl FailOpenExtension {
         let scope = if !policies.is_empty() {
             if self.extension.fail_open.is_some() {
                 format!(
-                    "the effective policy is failClosed for FastWafPolicy {}",
+                    "the effective policy is FailClosed for FastWafPolicy {}",
                     names(&policies)
                 )
             } else {
@@ -300,7 +300,7 @@ impl FailOpenExtension {
         } else if self.traffic_policies.is_empty() {
             "no TrafficPolicy that FastWAF reads attaches it".to_owned()
         } else {
-            "no FastWafPolicy covers its TrafficPolicy targets, so the default failClosed is not kept".to_owned()
+            "no FastWafPolicy covers its TrafficPolicy targets, so the default FailClosed is not kept".to_owned()
         };
         format!(
             "GatewayExtension {} sends {} to the FastWAF data plane {}/{} with {}: requests pass uninspected while the data plane is unreachable or a data-plane pod has no snapshot; {scope}. Set {}.failOpen: false, or attach a FastWafPolicy and let FastWAF write the glue",

@@ -4,7 +4,7 @@ By default each data-plane pod counts on its own. With `distributed: true` a lim
 (or Redis) server that you run. The license feature is `ratelimit.distributed`.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

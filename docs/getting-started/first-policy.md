@@ -61,7 +61,7 @@ kubectl -n shop rollout status deployment/orders
 
 ```sh
 kubectl apply -f - <<'YAML'
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: shop-baseline
@@ -147,7 +147,7 @@ Store the OpenAPI document in a [`FastWafApiSpec`](../reference/configuration-ob
 
 ```sh
 { cat <<'YAML'; sed 's/^/    /' openapi.yaml; } | kubectl apply --server-side -f -
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafApiSpec
 metadata:
   name: orders-openapi
@@ -158,7 +158,7 @@ YAML
 kubectl -n shop get fastwafapispec orders-openapi
 
 kubectl apply -f - <<'YAML'
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata:
   name: orders-api

@@ -24,7 +24,7 @@ if [ "${OVERRIDE_CHECK:-1}" = 1 ]; then
   ov_until=$(( $(date +%s) + ${OVERRIDE_EXPIRE_AFTER:-180} ))
   ov_at=$(date -u -d "@$ov_until" +%FT%TZ)
   echo "override_until $(( ov_until * 1000 ))" >> "$tl"
-  printf '%s\n' "apiVersion: fastwaf.franshub.io/v1alpha1" "kind: FastWafListenerOverride" "metadata:" "  name: cl-observe" "  namespace: $GNS" "spec:" "  targetRef:" "    kind: Gateway" "    name: gates" "    sectionName: mqtt" "  mode: Observe" "  expiresAt: \"$ov_at\"" "  reason: controller-loss gate, override that ends during the outage" | k apply -f - > /dev/null
+  printf '%s\n' "apiVersion: fastwaf.franshub.io/v1beta1" "kind: FastWafListenerOverride" "metadata:" "  name: cl-observe" "  namespace: $GNS" "spec:" "  targetRef:" "    kind: Gateway" "    name: gates" "    sectionName: mqtt" "  mode: Observe" "  expiresAt: \"$ov_at\"" "  reason: controller-loss gate, override that ends during the outage" | k apply -f - > /dev/null
   k -n "$GNS" exec harness -- python3 -u /h/publisher.py "$svc" 1883 cl-ov ov/x 0.5 "$total" > "$GOUT/override-publisher.jsonl" 2> "$GOUT/override-publisher.err" &
   ovpub=$!
 fi

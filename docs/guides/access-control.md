@@ -5,7 +5,7 @@ somebody else. `accessControl` compares what a request asks for with the token o
 the application.
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders, namespace: shop}
 spec:

@@ -32,7 +32,7 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
-    name: v1alpha1
+    name: v1beta1
     schema:
       openAPIV3Schema:
         description: Auto-generated derived type for FastWafPolicySpec via `CustomResource`
@@ -2671,7 +2671,7 @@ spec:
                         type: object
                     type: object
                     x-kubernetes-validations:
-                    - message: "bodyMode is required: buffered or streamed"
+                    - message: "bodyMode is required: Buffered or Streamed"
                       rule: has(self.bodyMode)
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
@@ -6080,7 +6080,7 @@ spec:
                         type: object
                     type: object
                     x-kubernetes-validations:
-                    - message: "bodyMode is required: buffered or streamed"
+                    - message: "bodyMode is required: Buffered or Streamed"
                       rule: has(self.bodyMode)
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
@@ -7109,5 +7109,25 @@ spec:
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}
+  - deprecated: true
+    deprecationWarning: fastwaf.franshub.io/v1alpha1 can only be read; use fastwaf.franshub.io/v1beta1
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            x-kubernetes-validations:
+            - message: "v1alpha1 is no longer accepted; convert the manifest with: fastwaf migrate v1beta1"
+              rule: "false"
+        required:
+        - spec
+        type: object
+        x-kubernetes-preserve-unknown-fields: true
+    served: true
+    storage: false
     subresources:
       status: {}

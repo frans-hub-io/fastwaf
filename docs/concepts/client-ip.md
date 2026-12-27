@@ -97,7 +97,7 @@ The same in the `FastWafInstallation`, where the kinds are spelled `envoyGateway
 `externalAuth`, and the values of `header` are `XForwardedFor`, `Forwarded`, `XRealIP` and `Custom`:
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafInstallation
 metadata:
   name: default
@@ -115,7 +115,7 @@ spec:
 Two Istio Gateways, one of them behind a CDN:
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafInstallation
 metadata:
   name: default

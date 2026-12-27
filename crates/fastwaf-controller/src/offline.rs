@@ -1418,7 +1418,7 @@ mod tests {
     }
 
     const POLICY: &str = r#"
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:
@@ -1643,7 +1643,7 @@ metadata:
     async fn an_installation_object_applies_over_the_configuration() {
         let with = |spec: &str| {
             input(&format!(
-                "{POLICY}---\napiVersion: fastwaf.franshub.io/v1alpha1\nkind: FastWafInstallation\nmetadata: {{name: default}}\nspec: {spec}\n"
+                "{POLICY}---\napiVersion: fastwaf.franshub.io/v1beta1\nkind: FastWafInstallation\nmetadata: {{name: default}}\nspec: {spec}\n"
             ))
         };
         let r = run(with(
@@ -1696,7 +1696,7 @@ metadata:
     #[test]
     fn documents_lists_and_unknown_kinds() {
         let docs = read_documents(
-            "kind: List\napiVersion: v1\nitems:\n  - {apiVersion: v1, kind: Namespace, metadata: {name: a}}\n  - {apiVersion: fastwaf.franshub.io/v1alpha1, kind: FastWafApiSpec, metadata: {name: a}, spec: {document: x}}\n---\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: x}\n",
+            "kind: List\napiVersion: v1\nitems:\n  - {apiVersion: v1, kind: Namespace, metadata: {name: a}}\n  - {apiVersion: fastwaf.franshub.io/v1beta1, kind: FastWafApiSpec, metadata: {name: a}, spec: {document: x}}\n---\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata: {name: x}\n",
         )
         .unwrap();
         assert_eq!(docs.len(), 3);

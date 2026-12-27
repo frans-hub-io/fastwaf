@@ -322,7 +322,7 @@ fn route(rules: Value) -> Value {
 
 fn policy(name: &str, target: Value, mode: &str) -> Value {
     json!({
-        "apiVersion": "fastwaf.franshub.io/v1alpha1", "kind": "FastWafPolicy",
+        "apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafPolicy",
         "metadata": {"namespace": "shop", "name": name},
         "spec": {"targetRefs": [target], "defaults": {"mode": mode}}
     })

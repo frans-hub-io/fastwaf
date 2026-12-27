@@ -59,7 +59,7 @@ more than the policy allows.
 ## x-fastwaf-rate-limit
 
 ```yaml
-apiVersion: fastwaf.franshub.io/v1alpha1
+apiVersion: fastwaf.franshub.io/v1beta1
 kind: FastWafPolicy
 spec:
   defaults:
