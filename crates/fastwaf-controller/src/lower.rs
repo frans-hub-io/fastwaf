@@ -22,7 +22,7 @@ use fastwaf_ir::plugins::ids;
 use crate::crd::{
     BlockContentTypeSpec, BodyModeSpec, CaseVariantKeysSpec, DecompressionModeSpec,
     FailureModeSpec, FallbackKeySpec, ModeSpec, OversizeActionSpec, PatchStageSpec, PolicySettings,
-    Quantity, SeveritySpec, StaticActionSpec, parse_duration_ms,
+    Quantity, SeveritySpec, StaticActionSpec, StaticMatchSpec, parse_duration_ms,
 };
 use crate::packs::{ResolvedPack, lower_packs};
 
@@ -409,6 +409,12 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
     for (i, r) in s.static_rules.iter().flatten().enumerate() {
         let p = format!("/staticRules/{i}");
         let mut m = StaticMatchIr::default();
+        if r.action != StaticActionSpec::Deny && r.r#match == StaticMatchSpec::default() {
+            cx.errors.push(bad(
+                &format!("{p}/match"),
+                "actions allow and tag require at least one condition",
+            ));
+        }
         for (j, c) in r.r#match.source_cidrs.iter().enumerate() {
             match c.parse::<ipnet::IpNet>() {
                 Ok(net) => m.source_cidrs.push(net),
@@ -969,6 +975,31 @@ mod tests {
         )]));
         let e = lower(&input(&s)).unwrap_err();
         assert!(e[0].message.contains("unknown violation class"), "{e:?}");
+    }
+
+    #[test]
+    fn only_a_deny_rule_may_have_no_condition() {
+        for (action, ok) in [
+            (StaticActionSpec::Deny, true),
+            (StaticActionSpec::Allow, false),
+            (StaticActionSpec::Tag, false),
+        ] {
+            let s = PolicySettings {
+                static_rules: Some(vec![crate::crd::StaticRuleSpec {
+                    name: "all".into(),
+                    comment: "test".into(),
+                    tags: (action == StaticActionSpec::Tag).then(|| vec!["a".into()]),
+                    action,
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            };
+            let r = lower(&input(&s));
+            assert_eq!(r.is_ok(), ok, "{action:?}");
+            if let Err(e) = r {
+                assert_eq!(e[0].pointer.as_deref(), Some("/staticRules/0/match"));
+            }
+        }
     }
 
     #[test]

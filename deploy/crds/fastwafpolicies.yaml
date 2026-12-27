@@ -248,9 +248,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: accessControl rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   apiDiscovery:
                     description: Records the endpoints of the API from its traffic.
@@ -513,9 +513,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: botProtection rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   callerIdentity:
                     description: How FastWAF knows who sends a request.
@@ -920,9 +920,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: geo rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
@@ -1171,9 +1171,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: login endpoints must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       perAccount:
                         description: Failures for one account at an endpoint, from any address. Needs `accountField`.
                         nullable: true
@@ -1634,9 +1634,9 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: source names must be unique
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       violationActions:
                         additionalProperties:
                           type: string
@@ -1788,9 +1788,9 @@ spec:
                         maxItems: 128
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: scripts must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   payloadCapture:
                     description: |-
@@ -1977,9 +1977,9 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
-                                x-kubernetes-validations:
-                                - message: tokenBudgets must be unique by name
-                                  rule: self.all(a, self.exists_one(b, a.name == b.name))
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
                             type: object
                             x-kubernetes-validations:
                             - message: maxBodyBytes must be between 1 and 16Mi
@@ -2092,9 +2092,9 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
-                                x-kubernetes-validations:
-                                - message: toolRules must be unique by name
-                                  rule: self.all(a, self.exists_one(b, a.name == b.name))
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
                               tools:
                                 description: Tools a `tools/call` may name; same form (default every tool).
                                 items:
@@ -2568,6 +2568,9 @@ spec:
                     maxItems: 16
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   responseInspection:
                     description: |-
                       Response inspection: validation against the OpenAPI documents, data-loss
@@ -2692,9 +2695,9 @@ spec:
                             maxItems: 64
                             nullable: true
                             type: array
-                            x-kubernetes-validations:
-                            - message: dlp rules must be unique by name
-                              rule: self.all(a, self.exists_one(b, a.name == b.name))
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
                         type: object
                       maxBodyBytes:
                         description: |-
@@ -2961,7 +2964,7 @@ spec:
                           type: string
                         match:
                           default: {}
-                          description: Conditions (all must hold).
+                          description: "Conditions; all must hold. Only a `deny` rule may have none: it refuses every request."
                           properties:
                             headers:
                               description: Header matches.
@@ -3052,9 +3055,18 @@ spec:
                       x-kubernetes-validations:
                       - message: action tag requires tags, and tags require action tag
                         rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
+                      - message: actions allow and tag require at least one condition in match
+                        rule: >-
+                          self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
+                          size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) &&
+                          size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) ||
+                          (has(self.match.headers) && size(self.match.headers) > 0)))
                     maxItems: 256
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   timeouts:
                     description: Timeouts.
                     nullable: true
@@ -3152,9 +3164,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: tlsFingerprint rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   virtualPatchDefaults:
                     description: |-
@@ -3224,9 +3236,9 @@ spec:
                     maxItems: 16
                     nullable: true
                     type: array
-                    x-kubernetes-validations:
-                    - message: virtualPatchRefs must be unique by name
-                      rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   virtualPatches:
                     description: Virtual patches.
                     items:
@@ -3349,6 +3361,9 @@ spec:
                     maxItems: 256
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - id
+                    x-kubernetes-list-type: map
                   webhooks:
                     description: Endpoints that take only requests signed by their sender.
                     nullable: true
@@ -3499,9 +3514,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: webhook endpoints must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                 type: object
                 x-kubernetes-validations:
@@ -3715,9 +3730,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: accessControl rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   apiDiscovery:
                     description: Records the endpoints of the API from its traffic.
@@ -3980,9 +3995,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: botProtection rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   callerIdentity:
                     description: How FastWAF knows who sends a request.
@@ -4387,9 +4402,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: geo rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   ipReputation:
                     description: Actions for client addresses on reputation lists.
@@ -4638,9 +4653,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: login endpoints must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       perAccount:
                         description: Failures for one account at an endpoint, from any address. Needs `accountField`.
                         nullable: true
@@ -5101,9 +5116,9 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: source names must be unique
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                       violationActions:
                         additionalProperties:
                           type: string
@@ -5255,9 +5270,9 @@ spec:
                         maxItems: 128
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: scripts must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   payloadCapture:
                     description: |-
@@ -5444,9 +5459,9 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
-                                x-kubernetes-validations:
-                                - message: tokenBudgets must be unique by name
-                                  rule: self.all(a, self.exists_one(b, a.name == b.name))
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
                             type: object
                             x-kubernetes-validations:
                             - message: maxBodyBytes must be between 1 and 16Mi
@@ -5559,9 +5574,9 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
-                                x-kubernetes-validations:
-                                - message: toolRules must be unique by name
-                                  rule: self.all(a, self.exists_one(b, a.name == b.name))
+                                x-kubernetes-list-map-keys:
+                                - name
+                                x-kubernetes-list-type: map
                               tools:
                                 description: Tools a `tools/call` may name; same form (default every tool).
                                 items:
@@ -6035,6 +6050,9 @@ spec:
                     maxItems: 16
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   responseInspection:
                     description: |-
                       Response inspection: validation against the OpenAPI documents, data-loss
@@ -6159,9 +6177,9 @@ spec:
                             maxItems: 64
                             nullable: true
                             type: array
-                            x-kubernetes-validations:
-                            - message: dlp rules must be unique by name
-                              rule: self.all(a, self.exists_one(b, a.name == b.name))
+                            x-kubernetes-list-map-keys:
+                            - name
+                            x-kubernetes-list-type: map
                         type: object
                       maxBodyBytes:
                         description: |-
@@ -6428,7 +6446,7 @@ spec:
                           type: string
                         match:
                           default: {}
-                          description: Conditions (all must hold).
+                          description: "Conditions; all must hold. Only a `deny` rule may have none: it refuses every request."
                           properties:
                             headers:
                               description: Header matches.
@@ -6519,9 +6537,18 @@ spec:
                       x-kubernetes-validations:
                       - message: action tag requires tags, and tags require action tag
                         rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
+                      - message: actions allow and tag require at least one condition in match
+                        rule: >-
+                          self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
+                          size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) &&
+                          size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) ||
+                          (has(self.match.headers) && size(self.match.headers) > 0)))
                     maxItems: 256
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   timeouts:
                     description: Timeouts.
                     nullable: true
@@ -6619,9 +6646,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: tlsFingerprint rules must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                   virtualPatchDefaults:
                     description: |-
@@ -6691,9 +6718,9 @@ spec:
                     maxItems: 16
                     nullable: true
                     type: array
-                    x-kubernetes-validations:
-                    - message: virtualPatchRefs must be unique by name
-                      rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
                   virtualPatches:
                     description: Virtual patches.
                     items:
@@ -6816,6 +6843,9 @@ spec:
                     maxItems: 256
                     nullable: true
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - id
+                    x-kubernetes-list-type: map
                   webhooks:
                     description: Endpoints that take only requests signed by their sender.
                     nullable: true
@@ -6966,9 +6996,9 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
-                        x-kubernetes-validations:
-                        - message: webhook endpoints must be unique by name
-                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
                     type: object
                 type: object
                 x-kubernetes-validations:

@@ -33,9 +33,9 @@ supported.
 | Field | Type | Default | Constraints | Description |
 |---|---|---|---|---|
 | `default` | string | `DENY` | `ALLOW` or `DENY` | Decision for a topic operation no rule matches. |
-| `clients.allowIds` | []string | `[]` | maxItems 256; each maxLength 256, `*` only as the last character | When not empty, only these client ids may connect. |
+| `clients.allowIds` | []string | any | minItems 1; maxItems 256; each maxLength 256, `*` only as the last character | Only these client ids may connect. |
 | `clients.denyIds` | []string | `[]` | as above | Client ids that may not connect. |
-| `clients.allowUsernames` | []string | `[]` | as above | When not empty, only these usernames may connect. |
+| `clients.allowUsernames` | []string | any | as above | Only these usernames may connect. |
 | `clients.denyUsernames` | []string | `[]` | as above | Usernames that may not connect. |
 | `rules` | []object | `[]` | maxItems 1000; unique by `name` | Topic rules. |
 | `rules[].name` | string | | required; maxLength 128 | Written to audit events. |
@@ -65,7 +65,7 @@ usernames are whatever the client claims.
 | `source` | string | | required; `CN`, `DNS` or `URI` | The certificate field that names the client: the subject common name, a DNS subject alternative name, or a URI subject alternative name. |
 | `bindClientId` | boolean | `false` | | The CONNECT client id must equal a value of `source`. |
 | `bindUsername` | boolean | `false` | | The CONNECT username must equal a value of `source`. |
-| `allow` | []string | `[]` | maxItems 256; each maxLength 1024, `*` only as the last character | When not empty, a value of `source` must match one of these. |
+| `allow` | []string | any | minItems 1; maxItems 256; each maxLength 1024, `*` only as the last character | A value of `source` must match one of these. |
 | `deny` | []string | `[]` | as above | A client with a value of `source` that matches one is refused at CONNECT and closed at its next message. |
 
 Patterns are exact, or a prefix ending in `*`.
@@ -101,7 +101,7 @@ spec:
 ## How a decision is made
 
 1. CONNECT: with `identity`, the client must have a verified certificate identity that passes the binding, `allow`
-   and `deny`. The client id must not match `denyIds` and, when `allowIds` is not empty, must match it; the same for
+   and `deny`. The client id must not match `denyIds` and, when `allowIds` is set, must match it; the same for
    usernames. The Will topic is checked as a `WILL` operation.
 2. A topic operation: a matching `DENY` rule denies; otherwise a matching `ALLOW` rule allows; otherwise `default`.
 3. QoS above `maxQos`, or a retained message with `allowRetain: false`, is denied.

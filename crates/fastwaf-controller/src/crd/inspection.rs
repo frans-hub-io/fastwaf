@@ -97,7 +97,7 @@ pub struct DlpSpec {
     /// Data patterns, in order; where several match the same place, the first one acts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 64))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "dlp rules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rules: Option<Vec<DlpRuleSpec>>,
     /// Stack traces and database errors.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -503,7 +503,7 @@ pub struct McpSpec {
     /// `callerIdentity`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 64))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "toolRules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub tool_rules: Option<Vec<ToolRuleSpec>>,
 }
 
@@ -562,7 +562,7 @@ pub struct LlmSpec {
     /// request that uses up a budget is still answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 8))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "tokenBudgets must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub token_budgets: Option<Vec<TokenBudgetSpec>>,
 }
 
@@ -718,7 +718,7 @@ pub struct GeoSpec {
     /// Rules; every one that matches acts, and one with `block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "geo rules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rules: Option<Vec<GeoRuleSpec>>,
 }
 
@@ -785,7 +785,7 @@ pub struct TlsFingerprintSpec {
     /// Rules; every one that matches acts, and one with `block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "tlsFingerprint rules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rules: Option<Vec<TlsFingerprintRuleSpec>>,
 }
 
@@ -846,7 +846,7 @@ pub struct LoginProtectionSpec {
     /// Where clients log in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 16))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "login endpoints must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub endpoints: Option<Vec<LoginEndpointSpec>>,
     /// Failures of one client address (IPv6: one /64) at an endpoint.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -935,7 +935,7 @@ pub struct PageScriptsSpec {
     /// Scripts that may be there. Every other one is a finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 128))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "scripts must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub scripts: Option<Vec<PageScriptSpec>>,
     /// Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
     /// changed script (default false).
@@ -988,7 +988,7 @@ pub struct WebhooksSpec {
     /// Endpoints. A request must satisfy each one that has its path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "webhook endpoints must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub endpoints: Option<Vec<WebhookSpec>>,
 }
 
@@ -1177,7 +1177,7 @@ pub struct AccessControlSpec {
     /// `callerIdentity`, and a request without a valid token is answered with 401.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 64))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "accessControl rules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rules: Option<Vec<AccessRuleSpec>>,
     /// Limit of different objects for one caller.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1440,7 +1440,7 @@ pub struct BotProtectionSpec {
     /// Rules in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "botProtection rules must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rules: Option<Vec<BotRuleSpec>>,
 }
 

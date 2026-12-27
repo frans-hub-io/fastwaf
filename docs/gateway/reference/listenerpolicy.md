@@ -82,7 +82,7 @@ allow more.
 | `connectionRatePerSource.requests` | integer | none | required in the object; at least 1 | New connections (UDP: new sessions) per period and source address (`limited`). |
 | `connectionRatePerSource.periodMs` | integer | | required; 1 to 86 400 000 | |
 | `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
-| `allowCidrs` | []string | `[]` | maxItems 64; CIDRs | When not empty, only these sources are accepted. Checked right after accept, before the TLS handshake. |
+| `allowCidrs` | []string | any | minItems 1; maxItems 64; CIDRs | Only these sources are accepted. Checked right after accept, before the TLS handshake. |
 | `denyCidrs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCidrs`. |
 | `idleTimeoutMs` | integer | `600000` (10 min) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a [full listener](../operations/limits.md#full-listeners), a connection may make room for a new one after half of this time, at most 90 seconds, and after 10 seconds when the listener stays full. |
 | `writeStallTimeoutMs` | integer | `30000` | 1000 to 600 000 | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time. |
