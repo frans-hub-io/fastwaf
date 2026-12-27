@@ -17,7 +17,7 @@ use serde_json::{Map, Value};
 
 /// Longest token looked at.
 const MAX_TOKEN: usize = 16 * 1024;
-/// Keys per source.
+/// Keys per issuer.
 const MAX_KEYS: usize = 32;
 /// Signatures tried per token.
 const MAX_TRIES: usize = 4;
@@ -26,7 +26,13 @@ const LEEWAY: u64 = 60;
 
 /// Verifies tokens.
 pub(crate) struct Verifier {
-    ir: TokenIr,
+    header: String,
+    issuers: Vec<Issuer>,
+}
+
+struct Issuer {
+    name: String,
+    audiences: Vec<String>,
     keys: Vec<VerifyKey>,
 }
 
@@ -158,19 +164,40 @@ pub(crate) struct Repeated;
 
 impl Verifier {
     pub(crate) fn new(mut ir: TokenIr) -> Result<Self, String> {
-        if ir.keys.is_empty() || ir.keys.len() > MAX_KEYS {
-            return Err(format!("a token needs 1 to {MAX_KEYS} public keys"));
+        if ir.issuers.is_empty() {
+            return Err("a token needs an issuer".into());
         }
         ir.header.make_ascii_lowercase();
-        let keys = ir
-            .keys
-            .iter()
-            .map(|k| {
-                VerifyKey::parse(k)
-                    .ok_or("not a public RSA, P-256, P-384 or Ed25519 key".to_owned())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Verifier { ir, keys })
+        let mut issuers: Vec<Issuer> = Vec::with_capacity(ir.issuers.len());
+        for i in ir.issuers {
+            let bad = |m: &str| format!("issuer {}: {m}", i.issuer);
+            if i.issuer.is_empty() || issuers.iter().any(|o| o.name == i.issuer) {
+                return Err(bad("empty or there twice"));
+            }
+            if i.audiences.is_empty() || i.audiences.iter().any(String::is_empty) {
+                return Err(bad("needs audiences"));
+            }
+            if i.keys.is_empty() || i.keys.len() > MAX_KEYS {
+                return Err(bad(&format!("needs 1 to {MAX_KEYS} public keys")));
+            }
+            let keys = i
+                .keys
+                .iter()
+                .map(|k| {
+                    VerifyKey::parse(k)
+                        .ok_or_else(|| bad("not a public RSA, P-256, P-384 or Ed25519 key"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            issuers.push(Issuer {
+                name: i.issuer,
+                audiences: i.audiences,
+                keys,
+            });
+        }
+        Ok(Verifier {
+            header: ir.header,
+            issuers,
+        })
     }
 
     /// The token in the header.
@@ -178,12 +205,10 @@ impl Verifier {
         &'a self,
         headers: &'a HeaderList,
     ) -> Result<Option<&'a [u8]>, Repeated> {
-        if headers.first(self.ir.header.as_bytes()).is_none() {
+        if headers.first(self.header.as_bytes()).is_none() {
             return Ok(None);
         }
-        let raw = single(headers, &self.ir.header)
-            .ok_or(Repeated)?
-            .trim_ascii();
+        let raw = single(headers, &self.header).ok_or(Repeated)?.trim_ascii();
         Ok(Some(match raw.get(..7) {
             Some(p) if p.eq_ignore_ascii_case(b"bearer ") => raw[7..].trim_ascii(),
             _ => raw,
@@ -208,7 +233,13 @@ impl Verifier {
         let alg = head.get("alg")?.as_str()?;
         let kid = head.get("kid").and_then(Value::as_str);
         let sig = URL_SAFE_NO_PAD.decode(sig).ok()?;
-        self.keys
+        // Not trusted yet: it only chooses the keys that must have signed it.
+        let claims: Map<String, Value> =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+        let iss = claims.get("iss")?.as_str()?;
+        let issuer = self.issuers.iter().find(|i| i.name == iss)?;
+        issuer
+            .keys
             .iter()
             .filter(|k| match (kid, k.kid.as_deref()) {
                 (Some(a), Some(b)) => a == b,
@@ -216,27 +247,22 @@ impl Verifier {
             })
             .take(MAX_TRIES)
             .find(|k| k.verify(alg, message.as_bytes(), &sig))?;
-        let claims: Map<String, Value> =
-            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
         let time = |k: &str| claims.get(k).and_then(Value::as_f64);
         #[allow(clippy::cast_precision_loss)]
         let (now, leeway) = (now as f64, LEEWAY as f64);
         if time("exp")? + leeway < now || time("nbf").is_some_and(|t| t > now + leeway) {
             return None;
         }
-        let one_of =
-            |v: &Value, all: &[String]| v.as_str().is_some_and(|a| all.iter().any(|x| x == a));
-        if !self.ir.issuers.is_empty() && !one_of(claims.get("iss")?, &self.ir.issuers) {
+        let accepted = |v: &Value| {
+            v.as_str()
+                .is_some_and(|a| issuer.audiences.iter().any(|x| x == a))
+        };
+        let ok = match claims.get("aud")? {
+            Value::Array(all) => all.iter().any(accepted),
+            one => accepted(one),
+        };
+        if !ok {
             return None;
-        }
-        if !self.ir.audiences.is_empty() {
-            let ok = match claims.get("aud")? {
-                Value::Array(all) => all.iter().any(|v| one_of(v, &self.ir.audiences)),
-                one => one_of(one, &self.ir.audiences),
-            };
-            if !ok {
-                return None;
-            }
         }
         Some(claims)
     }

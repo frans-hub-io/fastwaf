@@ -3550,8 +3550,8 @@ async fn inspection_fields_are_validated(e: &Env) {
             "a detector and a pattern",
         ),
         (
-            limit(json!({"key": "jwtClaim"})),
-            "a claim key without identity",
+            limit(json!({"key": "apiKey"})),
+            "an API key without its place",
         ),
         (
             limit(json!({"key": "clientIP", "identity": {"apiKey": {"header": "X-Api-Key"}}})),
@@ -3562,8 +3562,12 @@ async fn inspection_fields_are_validated(e: &Env) {
             "a header and a query parameter",
         ),
         (
-            limit(json!({"key": "jwtClaim", "identity": {"jwt": {"jwks": {}}}})),
+            json!({"callerIdentity": {"jwt": {"issuers": [{"issuer": "a", "audiences": ["b"], "jwks": {}}]}}}),
             "a key set without a source",
+        ),
+        (
+            json!({"callerIdentity": {"jwt": {"issuers": [{"issuer": "a", "jwks": {"inline": "{}"}}]}}}),
+            "an issuer without audiences",
         ),
         (
             json!({"ipReputation": {"categories": {"a": {"action": "tag"}}}}),

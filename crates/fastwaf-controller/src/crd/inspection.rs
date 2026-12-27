@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{ObjectRef, OversizeActionSpec, Quantity, UrlSourceSpec};
+use super::{ObjectRef, OversizeActionSpec, Quantity, SourceSecretRef};
 
 /// What a failed check does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -203,13 +203,13 @@ pub enum LeakActionSpec {
 /// `rateLimits[].identity`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "has(self.jwt) != has(self.apiKey)", "message": "exactly one of jwt, apiKey is required"}
-]))]
 pub struct RateLimitIdentitySpec {
-    /// Key `jwtClaim`: a claim of a verified token.
+    /// Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+    /// string or an integer: its name, or a JSON pointer when it begins with `/` (default
+    /// `sub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jwt: Option<JwtClaimSpec>,
+    #[schemars(length(min = 1, max = 256))]
+    pub claim: Option<String>,
     /// Key `apiKey`: where the key is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<ApiKeySpec>,
@@ -233,49 +233,35 @@ pub enum FallbackKeySpec {
     ClientIpAndRoute,
 }
 
-/// `rateLimits[].identity.jwt`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct JwtClaimSpec {
-    /// Claim that identifies the caller, a string or an integer (default `sub`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 256))]
-    pub claim: Option<String>,
-    /// Header with the token, with or without `Bearer` (default `authorization`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 128))]
-    #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
-    pub header: Option<String>,
-    /// Accepted `iss` values (default any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 16))]
-    #[schemars(inner(length(min = 1, max = 512)))]
-    pub issuers: Option<Vec<String>>,
-    /// Accepted `aud` values (default any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(length(min = 1, max = 16))]
-    #[schemars(inner(length(min = 1, max = 512)))]
-    pub audiences: Option<Vec<String>>,
-    /// Public keys that verify the token.
-    pub jwks: JwksSpec,
-}
-
-/// A JSON Web Key Set.
+/// The public keys of an issuer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "has(self.inline) != has(self.url)", "message": "exactly one of inline, url is required"},
-    {"rule": "!has(self.refreshInterval) || has(self.url)", "message": "refreshInterval is only used with url"}
+    {"rule": "has(self.url) || !(has(self.refreshInterval) || has(self.caCertificates) || has(self.secretRef))", "message": "refreshInterval, caCertificates and secretRef need url"},
+    {"rule": "!(has(self.secretRef) && has(self.caCertificates))", "message": "caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret"}
 ]))]
 pub struct JwksSpec {
-    /// The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB.
+    /// The JSON Web Key Set (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 16384))]
     pub inline: Option<String>,
-    /// Address of the key set. The controller fetches it with the settings of remote
-    /// specification sources and keeps the last good set when a fetch fails.
+    /// Address of the key set: `https://` (`http://` only when the controller allows it). The
+    /// controller fetches it with the settings of remote specification sources and keeps the
+    /// last good set when a fetch fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub url: Option<UrlSourceSpec>,
+    #[schemars(length(min = 1, max = 2048))]
+    #[schemars(regex(pattern = r"^https?://[^\s]+$"))]
+    pub url: Option<String>,
+    /// CA certificates (PEM, at most 64 KiB) trusted instead of the public roots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 65536))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')", "message": "caCertificates must hold PEM certificates only"}]))]
+    pub ca_certificates: Option<String>,
+    /// Credentials for the address: a Secret with `token` (bearer) or `username` and `password`
+    /// (basic), and `ca.crt` for its CA certificates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_ref: Option<SourceSecretRef>,
     /// How often the address is read (default 5m, at least the controller's
     /// `sources.remote.minRefreshSeconds`, at most 24h).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1169,17 +1155,24 @@ pub struct CallerTokenSpec {
     #[schemars(length(min = 1, max = 128))]
     #[schemars(regex(pattern = r"^[A-Za-z0-9!#$%&'*+.^_`|~-]+$"))]
     pub header: Option<String>,
-    /// Accepted `iss` values (default any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The issuers whose tokens count. The claim `iss` chooses the keys and the audiences.
     #[schemars(length(min = 1, max = 16))]
-    #[schemars(inner(length(min = 1, max = 512)))]
-    pub issuers: Option<Vec<String>>,
-    /// Accepted `aud` values (default any).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["issuer"]))]
+    pub issuers: Vec<TokenIssuerSpec>,
+}
+
+/// `callerIdentity.jwt.issuers[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenIssuerSpec {
+    /// Exact value of the claim `iss`.
+    #[schemars(length(min = 1, max = 1024))]
+    pub issuer: String,
+    /// The claim `aud` must have one of these.
     #[schemars(length(min = 1, max = 16))]
-    #[schemars(inner(length(min = 1, max = 512)))]
-    pub audiences: Option<Vec<String>>,
-    /// Public keys that verify the token.
+    #[schemars(inner(length(min = 1, max = 1024)))]
+    pub audiences: Vec<String>,
+    /// Public keys that verify the tokens.
     pub jwks: JwksSpec,
 }
 

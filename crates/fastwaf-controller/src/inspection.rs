@@ -13,12 +13,12 @@ use fastwaf_ir::plugins::{
     AccessControlIr, AccessRuleIr, AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr,
     BotProtectionIr, BotRuleIr, BotSign, BudgetIr, BudgetKeyIr, CheckAction, ClaimConditionIr,
     ClaimTestIr, CsrfIr, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, EnumerationIr, FileScanIr,
-    GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
-    LeakActionIr, LeaksIr, LlmBudgetIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr,
-    McpIr, PageScriptIr, PageScriptsIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr,
+    GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, LeakActionIr,
+    LeaksIr, LlmBudgetIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr,
+    PageScriptIr, PageScriptsIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr,
     ResponseModelIr, ResponseValidationIr, SecurityHeadersIr, SignatureEncodingIr, SignatureHashIr,
-    TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, ToolRuleIr, WebSocketIr, WebhookIr,
-    WebhookSignatureIr, WebhooksIr, ids,
+    TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, TokenIssuerIr, ToolRuleIr, WebSocketIr,
+    WebhookIr, WebhookSignatureIr, WebhooksIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
@@ -28,20 +28,16 @@ use crate::crd::{
     AccessControlSpec, AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec,
     BudgetKeySpec, CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, ClaimValuesSpec,
     CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
-    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
-    LlmSpec, LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PageScriptsSpec,
-    PolicySettings, PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec,
-    ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec,
-    SignatureHashSpec, TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec,
-    WebhooksSpec,
+    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, LeakActionSpec, LlmSpec,
+    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PageScriptsSpec, PolicySettings,
+    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
+    ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec, SignatureHashSpec,
+    TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec, WebhooksSpec,
 };
 use crate::lower::{Ctx, bad};
 
 /// Most public keys of one `jwks`.
 const MAX_KEYS: usize = 32;
-
-/// Where [`Documents::keys`] has the keys of `callerIdentity`; no name of a limit.
-pub const CALLER_KEYS: &str = "/callerIdentity";
 
 fn llm_paths() -> Vec<String> {
     ["/v1/chat/completions", "/v1/messages", "/v1/completions"]
@@ -67,8 +63,7 @@ pub struct Documents {
     pub descriptor_set: Option<String>,
     /// `ipReputation.ruleSetRefs`, packed.
     pub addresses: Option<IpSetIr>,
-    /// Keys of `rateLimits[].identity.jwt.jwks`, by limit name, and of `callerIdentity` under
-    /// [`CALLER_KEYS`].
+    /// Keys of `callerIdentity.jwt.issuers[].jwks`, by issuer.
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
@@ -241,17 +236,6 @@ pub fn active_grpc(s: &PolicySettings) -> Option<&GrpcSpec> {
 /// `ipReputation` when it is on.
 pub fn active_reputation(s: &PolicySettings) -> Option<&IpReputationSpec> {
     s.ip_reputation.as_ref().filter(|v| on(v.enabled))
-}
-
-/// The key sets of the rate limits with key `jwtClaim`, by limit name, and of
-/// `callerIdentity` under [`CALLER_KEYS`].
-pub fn key_sets(s: &PolicySettings) -> impl Iterator<Item = (&str, &JwksSpec)> {
-    let caller = s.caller_identity.iter().map(|c| (CALLER_KEYS, &c.jwt.jwks));
-    let limits = s.rate_limits.iter().flatten().filter_map(|r| {
-        let jwt = r.identity.as_ref()?.jwt.as_ref()?;
-        (r.key == "jwtClaim").then_some((r.name.as_str(), &jwt.jwks))
-    });
-    limits.chain(caller)
 }
 
 /// The signature keys of a JSON Web Key Set. Keys for encryption and of types FastWAF does not
@@ -450,25 +434,29 @@ impl Builder {
         })
     }
 
-    fn identities(&mut self, s: &PolicySettings, docs: &Documents) {
+    fn identities(&mut self, s: &PolicySettings) {
         let mut limits = BTreeMap::new();
         for (i, r) in s.rate_limits.iter().flatten().enumerate() {
-            let Some(id) = &r.identity else { continue };
-            let at = format!("/rateLimits/{i}/identity");
-            let key = match (r.key.as_str(), &id.jwt, &id.api_key) {
-                ("jwtClaim", Some(j), None) => IdentityKeyIr::JwtClaim(JwtClaimIr {
-                    header: j.header.clone().unwrap_or_else(|| "authorization".into()),
-                    claim: j.claim.clone().unwrap_or_else(|| "sub".into()),
-                    issuers: j.issuers.clone().unwrap_or_default(),
-                    audiences: j.audiences.clone().unwrap_or_default(),
-                    keys: docs.keys.get(&r.name).cloned().unwrap_or_default(),
-                }),
-                ("apiKey", None, Some(k)) => match (&k.header, &k.query) {
+            let id = r.identity.as_ref();
+            let at = format!("/rateLimits/{i}");
+            let key = match (r.key.as_str(), id.and_then(|i| i.api_key.as_ref())) {
+                ("jwtClaim", _) if s.caller_identity.is_none() => {
+                    self.cx.errors.push(bad(
+                        &format!("{at}/key"),
+                        "key jwtClaim needs callerIdentity",
+                    ));
+                    continue;
+                }
+                ("jwtClaim", _) => IdentityKeyIr::JwtClaim(
+                    id.and_then(|i| i.claim.clone())
+                        .unwrap_or_else(|| "sub".into()),
+                ),
+                ("apiKey", Some(k)) => match (&k.header, &k.query) {
                     (Some(h), None) => IdentityKeyIr::ApiKey(ApiKeyIr::Header(h.clone())),
                     (None, Some(q)) => IdentityKeyIr::ApiKey(ApiKeyIr::Query(q.clone())),
                     _ => {
                         self.cx.errors.push(bad(
-                            &format!("{at}/apiKey"),
+                            &format!("{at}/identity/apiKey"),
                             "exactly one of header, query is required",
                         ));
                         continue;
@@ -813,9 +801,16 @@ impl Builder {
                 .header
                 .clone()
                 .unwrap_or_else(|| "authorization".into()),
-            issuers: c.jwt.issuers.clone().unwrap_or_default(),
-            audiences: c.jwt.audiences.clone().unwrap_or_default(),
-            keys: docs.keys.get(CALLER_KEYS).cloned().unwrap_or_default(),
+            issuers: c
+                .jwt
+                .issuers
+                .iter()
+                .map(|i| TokenIssuerIr {
+                    issuer: i.issuer.clone(),
+                    audiences: i.audiences.clone(),
+                    keys: docs.keys.get(&i.issuer).cloned().unwrap_or_default(),
+                })
+                .collect(),
         };
         self.push(ids::CALLER, &ir);
     }
@@ -1326,7 +1321,7 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(ri) = &s.response_inspection {
         b.response(ri, docs);
     }
-    b.identities(s, docs);
+    b.identities(s);
     if let Some(g) = active_graphql(s) {
         b.graphql(g, docs);
     }
@@ -1440,7 +1435,7 @@ mod tests {
             },
             "rateLimits": [
                 {"name": "per-user", "key": "jwtClaim", "requests": 5,
-                 "identity": {"jwt": {"jwks": {"inline": "{}"}, "issuers": ["https://id.example.com"]}}},
+                 "identity": {"claim": "sub"}},
                 {"name": "per-key", "key": "apiKey", "requests": 5, "identity": {"apiKey": {"header": "X-Api-Key"}}}
             ],
             "protocols": {
@@ -1473,7 +1468,7 @@ mod tests {
                 {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
             ]},
             "fileScan": {"action": "log"},
-            "callerIdentity": {"jwt": {"audiences": ["shop"], "jwks": {"inline": "{}"}}},
+            "callerIdentity": {"jwt": {"issuers": [{"issuer": "https://id.example.com", "audiences": ["shop"], "jwks": {"inline": "{}"}}]}},
             "accessControl": {
                 "rules": [{"name": "own", "path": "/users/{id}/*", "require": [
                     {"claim": "sub", "path": "id"}, {"claim": "tenant", "field": "/tenant", "optional": true}
@@ -1554,7 +1549,7 @@ mod tests {
             ], "leaks": {"stackTraces": true, "databaseErrors": true, "anyStatus": false, "action": "replace"}})
         );
         assert_eq!(
-            config(ids::RATE_LIMIT_IDENTITY)["limits"]["per-user"]["jwtClaim"]["claim"],
+            config(ids::RATE_LIMIT_IDENTITY)["limits"]["per-user"]["jwtClaim"],
             "sub"
         );
         assert_eq!(config(ids::GRAPHQL)["maxDepth"], 7);

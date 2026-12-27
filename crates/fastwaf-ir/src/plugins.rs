@@ -233,28 +233,10 @@ pub struct RateLimitIdentityIr {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum IdentityKeyIr {
-    /// A claim of a JWT whose signature, expiry and issuer were verified.
-    JwtClaim(JwtClaimIr),
+    /// A claim of the verified token of the caller (`caller`).
+    JwtClaim(String),
     /// An API key; only its hash is used.
     ApiKey(ApiKeyIr),
-}
-
-/// A JWT claim.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct JwtClaimIr {
-    /// Header with the token, with or without a `Bearer` prefix.
-    pub header: String,
-    /// Claim name (a string or an integer).
-    pub claim: String,
-    /// Accepted `iss`; empty accepts any.
-    #[serde(default)]
-    pub issuers: Vec<String>,
-    /// Accepted `aud`; empty accepts any.
-    #[serde(default)]
-    pub audiences: Vec<String>,
-    /// Public keys: the `keys` of a JSON Web Key Set.
-    pub keys: Vec<serde_json::Value>,
 }
 
 /// An API key.
@@ -541,11 +523,17 @@ pub struct LoginLimitIr {
 pub struct TokenIr {
     /// Header with the token, with or without a `Bearer` prefix.
     pub header: String,
-    /// Accepted `iss`; empty accepts any.
-    #[serde(default)]
-    pub issuers: Vec<String>,
-    /// Accepted `aud`; empty accepts any.
-    #[serde(default)]
+    /// Issuers; the claim `iss` chooses.
+    pub issuers: Vec<TokenIssuerIr>,
+}
+
+/// An issuer of tokens.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TokenIssuerIr {
+    /// Exact `iss`.
+    pub issuer: String,
+    /// Accepted `aud`, at least one.
     pub audiences: Vec<String>,
     /// Public keys: the `keys` of a JSON Web Key Set.
     pub keys: Vec<serde_json::Value>,

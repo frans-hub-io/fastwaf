@@ -611,21 +611,15 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             "route" => RateLimitKey::Route,
             "clientIPAndRoute" => RateLimitKey::ClientIpAndRoute,
             "jwtClaim" | "apiKey" => {
-                let named = r.identity.as_ref().filter(|i| {
-                    if r.key == "apiKey" {
-                        i.api_key.is_some()
-                    } else {
-                        i.jwt.is_some()
-                    }
-                });
-                let Some(identity) = named else {
+                let identity = r.identity.as_ref();
+                if r.key == "apiKey" && identity.is_none_or(|i| i.api_key.is_none()) {
                     cx.errors.push(bad(
                         &format!("{p}/identity"),
-                        "key jwtClaim requires identity.jwt, and key apiKey requires identity.apiKey",
+                        "key apiKey requires identity.apiKey",
                     ));
                     continue;
-                };
-                match identity.fallback_key {
+                }
+                match identity.and_then(|i| i.fallback_key) {
                     None | Some(FallbackKeySpec::ClientIp) => RateLimitKey::ClientIp,
                     Some(FallbackKeySpec::Route) => RateLimitKey::Route,
                     Some(FallbackKeySpec::ClientIpAndRoute) => RateLimitKey::ClientIpAndRoute,
@@ -1099,7 +1093,7 @@ mod tests {
 
     fn sub_claim() -> crate::crd::RateLimitIdentitySpec {
         serde_json::from_value(serde_json::json!({
-            "jwt": {"claim": "sub", "jwks": {"inline": "{\"keys\": []}"}},
+            "claim": "sub",
             "fallbackKey": "clientIPAndRoute"
         }))
         .unwrap()

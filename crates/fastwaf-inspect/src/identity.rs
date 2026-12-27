@@ -1,9 +1,9 @@
 //! Rate-limit keys from who sent the request.
 //!
-//! A JWT claim counts only when the token's signature verifies against the policy's keys and
-//! the token is valid now, for an accepted issuer and audience. Everything else (no token, a
-//! token that does not verify, a claim that is missing) gives no key, and the limit counts the
-//! request under its own key, so a made-up token never opens a new bucket. An API key cannot be
+//! A JWT claim counts only when the token of the caller was verified ([`crate::token`]).
+//! Everything else (no token, a token that does not verify, a claim that is missing) gives no
+//! key, and the limit counts the request under its own key, so a made-up token never opens a
+//! new bucket. An API key cannot be
 //! verified here: a limit per API key belongs next to a limit per client address.
 //!
 //! Only SHA-256 digests of identities leave this module.
@@ -13,14 +13,14 @@ use std::collections::BTreeMap;
 
 use fastwaf_core::diag::codes;
 use fastwaf_core::{
-    CompileError, CompiledLimitKeyer, Diagnostic, Feature, HeadFacts, IdentityKind, LimitKey,
-    LimitKeyer, PluginContext,
+    Caller, CompileError, CompiledLimitKeyer, Diagnostic, Feature, HeadFacts, IdentityKind,
+    LimitKey, LimitKeyer, PluginContext,
 };
-use fastwaf_ir::plugins::{ApiKeyIr, IdentityKeyIr, RateLimitIdentityIr, TokenIr, ids};
+use fastwaf_ir::plugins::{ApiKeyIr, IdentityKeyIr, RateLimitIdentityIr, ids};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::token::{Verifier, credential, now, single};
+use crate::token::{credential, single};
 
 /// Longest API key looked at.
 const MAX_API_KEY: usize = 4096;
@@ -29,13 +29,8 @@ const MAX_API_KEY: usize = 4096;
 pub struct RateLimitIdentity;
 
 enum Source {
-    Jwt(JwtSource),
+    Claim(String),
     ApiKey(ApiKeyIr),
-}
-
-struct JwtSource {
-    claim: String,
-    verifier: Verifier,
 }
 
 struct Keyer(BTreeMap<String, Source>);
@@ -63,16 +58,10 @@ impl LimitKeyer for RateLimitIdentity {
                     ApiKeyIr::Header(h) => ApiKeyIr::Header(h.to_ascii_lowercase()),
                     q => q,
                 }),
-                IdentityKeyIr::JwtClaim(ir) => Source::Jwt(JwtSource {
-                    claim: ir.claim,
-                    verifier: Verifier::new(TokenIr {
-                        header: ir.header,
-                        issuers: ir.issuers,
-                        audiences: ir.audiences,
-                        keys: ir.keys,
-                    })
-                    .map_err(|m| invalid(format!("rate limit {limit}: {m}")))?,
-                }),
+                IdentityKeyIr::JwtClaim(_) if cx.object(ids::CALLER).is_none() => {
+                    return Err(invalid(format!("rate limit {limit}: needs callerIdentity")));
+                }
+                IdentityKeyIr::JwtClaim(claim) => Source::Claim(claim),
             };
             out.insert(limit, source);
         }
@@ -80,18 +69,15 @@ impl LimitKeyer for RateLimitIdentity {
     }
 }
 
-impl JwtSource {
-    /// The verified claim value as text.
-    fn claim(&self, token: &[u8], now: u64) -> Option<String> {
-        let claims = self.verifier.claims(token, now)?;
-        let value = match claims.get(&self.claim)? {
-            Value::String(s) if !s.is_empty() => s.clone(),
-            Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
-            _ => return None,
-        };
-        let iss = claims.get("iss").and_then(Value::as_str);
-        Some(format!("{}\0{}\0{value}", iss.unwrap_or(""), self.claim))
-    }
+/// The value of `claim` in a verified token, with its issuer.
+fn verified(caller: &Caller, claim: &str) -> Option<String> {
+    let value = match caller.claim(claim)? {
+        Value::String(s) if !s.is_empty() => s.clone(),
+        Value::Number(n) if n.is_i64() || n.is_u64() => n.to_string(),
+        _ => return None,
+    };
+    let iss = caller.claim("iss").and_then(Value::as_str)?;
+    Some(format!("{iss}\0{claim}\0{value}"))
 }
 
 fn digest(label: &str, value: &[u8]) -> [u8; 32] {
@@ -105,9 +91,8 @@ fn digest(label: &str, value: &[u8]) -> [u8; 32] {
 impl CompiledLimitKeyer for Keyer {
     fn key(&self, limit: &str, head: &HeadFacts<'_>) -> Option<LimitKey> {
         match self.0.get(limit)? {
-            Source::Jwt(jwt) => {
-                let token = jwt.verifier.token(head.tx.headers).ok()??;
-                let id = jwt.claim(token, now())?;
+            Source::Claim(claim) => {
+                let id = verified(head.tx.caller?, claim)?;
                 Some(LimitKey::identity(
                     IdentityKind::JwtClaim,
                     &digest("jwt", id.as_bytes()),

@@ -79,8 +79,12 @@ async fn an_error_of_a_plugin_names_the_field() {
             "/responseInspection/dlp",
         ),
         (
-            r#"{rateLimits: [{name: a, key: jwtClaim, requests: 5, identity: {jwt: {claim: sub, jwks: {inline: '{"keys": [{"kty": "EC", "crv": "P-256", "x": "AA", "y": "AA"}]}'}}}}]}"#,
-            "/rateLimits",
+            r#"{callerIdentity: {jwt: {issuers: [{issuer: a, audiences: [b], jwks: {inline: '{"keys": [{"kty": "EC", "crv": "P-256", "x": "AA", "y": "AA"}]}'}}]}}}"#,
+            "/callerIdentity",
+        ),
+        (
+            "{rateLimits: [{name: a, key: jwtClaim, requests: 5}]}",
+            "/rateLimits/0/key",
         ),
     ] {
         let (status, message) = accepted(&run(&policy(defaults)).await);

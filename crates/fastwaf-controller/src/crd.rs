@@ -1259,7 +1259,7 @@ pub struct ExclusionSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))", "message": "key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim"},
+    {"rule": "self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)", "message": "identity.claim requires key jwtClaim"},
     {"rule": "(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))", "message": "key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey"}
 ]))]
 pub struct RateLimitSpec {
@@ -1267,7 +1267,7 @@ pub struct RateLimitSpec {
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
-    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`.
+    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`).
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
     #[schemars(length(min = 1, max = 32))]
     pub key: String,
