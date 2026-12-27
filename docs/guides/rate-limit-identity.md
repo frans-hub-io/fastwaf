@@ -11,21 +11,22 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
   defaults:
-    rateLimits:
-      - name: per-user
-        key: jwtClaim
-        requests: 100
-        period: 1m
-        identity:
-          jwt:
-            claim: sub
-            issuers: ["https://id.example.com"]
+    callerIdentity:
+      jwt:
+        issuers:
+          - issuer: https://id.example.com
             audiences: [orders]
             jwks:
               inline: |
                 {"keys": [{"kty": "EC", "crv": "P-256", "kid": "2026-1",
                   "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
                   "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}]}
+    rateLimits:
+      - name: per-user
+        key: jwtClaim
+        requests: 100
+        period: 1m
+        identity: {claim: sub}
       - name: per-key
         key: apiKey
         requests: 1000
@@ -37,29 +38,11 @@ spec:
 
 ## Tokens
 
-FastWAF verifies the signature, the validity period and, when they are set, the issuer and the audience before it uses
-the claim. A request without a valid token counts under `fallbackKey`: `clientIP` (default), `route` or
-`clientIPAndRoute`. FastWAF does not reject the request because of its token; your application still does that.
-
-Set `audiences` when your identity provider issues tokens for several applications with the same keys. Without it, a token
-for another application also counts towards the limit of its user, even when the application or a `FastWafRoutePolicy`
-refuses the request.
-
-Give the public keys in one of two forms:
-
-- `jwks.inline`: the key set as JSON;
-- `jwks.url`: the address of your identity provider's key set. The controller reads it every `refreshInterval`
-  (default 5 minutes) with the same settings as [remote specification sources](../concepts/remote-sources.md), and keeps
-  the last good set when the address does not answer.
-
-```yaml
-jwks:
-  url: {url: https://id.example.com/.well-known/jwks.json}
-  refreshInterval: 10m
-```
-
-Supported keys are RSA (2048 bits and more), P-256, P-384 and Ed25519. Encryption keys in the set are left out. A set
-with a private key is refused.
+The key `jwtClaim` counts per value of a claim (default `sub`) in the token that
+[`callerIdentity`](access-control.md#who-the-caller-is) verifies, so the policy needs `callerIdentity`. A nested claim is
+a JSON pointer, such as `/org/id`. A request without a valid token counts under `fallbackKey`: `clientIP` (default),
+`route` or `clientIPAndRoute`. FastWAF does not reject the request because of its token; your application, a
+`FastWafRoutePolicy` or `accessControl` does that.
 
 ## API keys
 

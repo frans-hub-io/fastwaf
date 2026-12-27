@@ -37,7 +37,7 @@ use crate::bounded::{Bounded, json_size};
 use crate::config::{CvePackSettings, DistributedRateLimits, GeoDatabases, OnOff};
 use crate::crd::{
     FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchStageSpec,
-    PolicySettings, VirtualPatchPackStatus,
+    PolicySettings, UrlSourceSpec, VirtualPatchPackStatus,
 };
 use crate::entitlements::{EnterpriseField, EntitlementState};
 use crate::freeze::{EnterpriseSubset, decide};
@@ -2184,12 +2184,10 @@ impl Resolver {
                 out.inspection.addresses = Some((*set).clone());
             }
         }
-        for (limit, jwks) in inspection::key_sets(settings) {
-            let field = if limit == inspection::CALLER_KEYS {
-                "callerIdentity.jwt.jwks".to_owned()
-            } else {
-                format!("rateLimits {limit}: identity.jwt.jwks")
-            };
+        let issuers = settings.caller_identity.iter().flat_map(|c| &c.jwt.issuers);
+        for (i, issuer) in issuers.enumerate() {
+            let (name, jwks) = (&issuer.issuer, &issuer.jwks);
+            let field = format!("callerIdentity.jwt.issuers[{i}].jwks");
             let keys = if let Some(text) = &jwks.inline {
                 inspection::read_key_set(text.as_bytes())
                     .map_err(|m| invalid(&field, "inline", m))?
@@ -2197,7 +2195,11 @@ impl Resolver {
                 let of = HeldRef::KeySet(Box::new(jwks.clone()));
                 let source = OpenApiSourceSpec {
                     name: "jwks".to_owned(),
-                    url: jwks.url.clone(),
+                    url: jwks.url.clone().map(|url| UrlSourceSpec {
+                        url,
+                        secret_ref: jwks.secret_ref.clone(),
+                        ca_certificates: jwks.ca_certificates.clone(),
+                    }),
                     refresh_interval: jwks.refresh_interval.clone(),
                     ..OpenApiSourceSpec::default()
                 };
@@ -2232,7 +2234,7 @@ impl Resolver {
                 out.held.push(HeldDoc { of, doc });
                 keys
             };
-            out.inspection.keys.insert(limit.to_owned(), keys);
+            out.inspection.keys.insert(name.clone(), keys);
         }
         Ok(())
     }

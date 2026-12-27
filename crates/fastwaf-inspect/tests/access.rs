@@ -37,8 +37,10 @@ fn registry() -> PluginRegistry {
 
 fn caller() -> Value {
     json!({
-        "header": "authorization", "issuers": ["https://id.example.com"], "audiences": ["shop"],
-        "keys": [{"kty": "OKP", "crv": "Ed25519", "x": B64.encode(key().public_key().as_ref())}]
+        "header": "authorization", "issuers": [{
+            "issuer": "https://id.example.com", "audiences": ["shop"],
+            "keys": [{"kty": "OKP", "crv": "Ed25519", "x": B64.encode(key().public_key().as_ref())}]
+        }]
     })
 }
 

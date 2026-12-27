@@ -180,7 +180,10 @@ async fn the_examples_of_the_guides_compile() {
             "ip-reputation",
             vec![ids::IP_REPUTATION, ids::IP_REPUTATION_SET],
         ),
-        ("rate-limit-identity", vec![ids::RATE_LIMIT_IDENTITY]),
+        (
+            "rate-limit-identity",
+            vec![ids::RATE_LIMIT_IDENTITY, ids::CALLER],
+        ),
         (
             "response-inspection",
             vec![ids::RESPONSE_VALIDATION, ids::RESPONSE_DLP],

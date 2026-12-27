@@ -179,27 +179,27 @@ How FastWAF knows who sends a request.
 |---|---|---|---|---|---|
 | `callerIdentity` | object |  |  |  |  |
 | `callerIdentity.jwt` | object | yes |  |  | A JSON Web Token. |
-| `callerIdentity.jwt.audiences` | []string |  |  | minItems 1; maxItems 16 | Accepted `aud` values (default any). |
 | `callerIdentity.jwt.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the token, with or without `Bearer` (default `authorization`). |
-| `callerIdentity.jwt.issuers` | []string |  |  | minItems 1; maxItems 16 | Accepted `iss` values (default any). |
-| `callerIdentity.jwt.jwks` | object | yes |  |  | Public keys that verify the token. |
-| `callerIdentity.jwt.jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
-| `callerIdentity.jwt.jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
-| `callerIdentity.jwt.jwks.url` | object |  |  |  | Address of the key set. The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
-| `callerIdentity.jwt.jwks.url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
-| `callerIdentity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
-| `callerIdentity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
-| `callerIdentity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
+| `callerIdentity.jwt.issuers` | []object | yes |  | minItems 1; maxItems 16 | The issuers whose tokens count. The claim `iss` chooses the keys and the audiences. |
+| `callerIdentity.jwt.issuers[].audiences` | []string | yes |  | minItems 1; maxItems 16 | The claim `aud` must have one of these. |
+| `callerIdentity.jwt.issuers[].issuer` | string | yes |  | minLength 1; maxLength 1024 | Exact value of the claim `iss`. |
+| `callerIdentity.jwt.issuers[].jwks` | object | yes |  |  | Public keys that verify the tokens. |
+| `callerIdentity.jwt.issuers[].jwks.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. |
+| `callerIdentity.jwt.issuers[].jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The JSON Web Key Set (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
+| `callerIdentity.jwt.issuers[].jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
+| `callerIdentity.jwt.issuers[].jwks.secretRef` | object |  |  |  | Credentials for the address: a Secret with `token` (bearer) or `username` and `password` (basic), and `ca.crt` for its CA certificates. |
+| `callerIdentity.jwt.issuers[].jwks.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
+| `callerIdentity.jwt.issuers[].jwks.url` | string |  |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Address of the key set: `https://` (`http://` only when the controller allows it). The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `callerIdentity.jwt.jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
-| `callerIdentity.jwt.jwks` | `!has(self.refreshInterval) \|\| has(self.url)` | refreshInterval is only used with url |
-| `callerIdentity.jwt.jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
-| `callerIdentity.jwt.jwks.url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
-| `callerIdentity.jwt.jwks.url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
+| `callerIdentity.jwt.issuers[].jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
+| `callerIdentity.jwt.issuers[].jwks` | `has(self.url) \|\| !(has(self.refreshInterval) \|\| has(self.caCertificates) \|\| has(self.secretRef))` | refreshInterval, caCertificates and secretRef need url |
+| `callerIdentity.jwt.issuers[].jwks` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
+| `callerIdentity.jwt.issuers[].jwks.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
+| `callerIdentity.jwt.issuers[].jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
 
 ### csrf
 
@@ -623,21 +623,9 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 | `rateLimits[].identity.apiKey` | object |  |  |  | Key `apiKey`: where the key is. |
 | `rateLimits[].identity.apiKey.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header that carries the key. |
 | `rateLimits[].identity.apiKey.query` | string |  |  | minLength 1; maxLength 128 | Query parameter that carries the key. |
+| `rateLimits[].identity.claim` | string |  |  | minLength 1; maxLength 256 | Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a string or an integer: its name, or a JSON pointer when it begins with `/` (default `sub`). |
 | `rateLimits[].identity.fallbackKey` | string |  |  | one of: `clientIP`, `route`, `clientIPAndRoute` | Key of requests without an identity. |
-| `rateLimits[].identity.jwt` | object |  |  |  | Key `jwtClaim`: a claim of a verified token. |
-| `rateLimits[].identity.jwt.audiences` | []string |  |  | minItems 1; maxItems 16 | Accepted `aud` values (default any). |
-| `rateLimits[].identity.jwt.claim` | string |  |  | minLength 1; maxLength 256 | Claim that identifies the caller, a string or an integer (default `sub`). |
-| `rateLimits[].identity.jwt.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the token, with or without `Bearer` (default `authorization`). |
-| `rateLimits[].identity.jwt.issuers` | []string |  |  | minItems 1; maxItems 16 | Accepted `iss` values (default any). |
-| `rateLimits[].identity.jwt.jwks` | object | yes |  |  | Public keys that verify the token. |
-| `rateLimits[].identity.jwt.jwks.inline` | string |  |  | minLength 1; maxLength 16384 | The key set as JSON (`{"keys": [...]}`), public keys only, at most 32 keys and 16 KiB. |
-| `rateLimits[].identity.jwt.jwks.refreshInterval` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How often the address is read (default 5m, at least the controller's `sources.remote.minRefreshSeconds`, at most 24h). |
-| `rateLimits[].identity.jwt.jwks.url` | object |  |  |  | Address of the key set. The controller fetches it with the settings of remote specification sources and keeps the last good set when a fetch fails. |
-| `rateLimits[].identity.jwt.jwks.url.caCertificates` | string |  |  | minLength 1; maxLength 65536 | CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with `secretRef`: then the CA certificates come from key `ca.crt` of the Secret. |
-| `rateLimits[].identity.jwt.jwks.url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
-| `rateLimits[].identity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
-| `rateLimits[].identity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`. |
+| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`). |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
 | `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
@@ -646,15 +634,9 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `rateLimits[]` | `(self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))` | key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim |
+| `rateLimits[]` | `self.key == 'jwtClaim' \|\| !has(self.identity) \|\| !has(self.identity.claim)` | identity.claim requires key jwtClaim |
 | `rateLimits[]` | `(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))` | key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey |
-| `rateLimits[].identity` | `has(self.jwt) != has(self.apiKey)` | exactly one of jwt, apiKey is required |
 | `rateLimits[].identity.apiKey` | `has(self.header) != has(self.query)` | exactly one of header, query is required |
-| `rateLimits[].identity.jwt.jwks` | `has(self.inline) != has(self.url)` | exactly one of inline, url is required |
-| `rateLimits[].identity.jwt.jwks` | `!has(self.refreshInterval) \|\| has(self.url)` | refreshInterval is only used with url |
-| `rateLimits[].identity.jwt.jwks.refreshInterval` | `duration(self) <= duration('24h')` | refreshInterval must be at most 24h |
-| `rateLimits[].identity.jwt.jwks.url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
-| `rateLimits[].identity.jwt.jwks.url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
 | `rateLimits[].key` | `self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']` | unknown key |
 | `rateLimits[].period` | `duration(self) >= duration('1ms')` | period must be at least 1ms |
 

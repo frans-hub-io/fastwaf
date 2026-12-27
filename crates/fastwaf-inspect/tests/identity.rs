@@ -8,7 +8,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
 use fastwaf_core::{Action, HardContext, PluginRegistry, RateLimitIr, RateLimitKey, Reason, Step};
 use fastwaf_engine::{CompiledPolicy, Transaction};
-use fastwaf_ir::plugins::{ApiKeyIr, IdentityKeyIr, JwtClaimIr, RateLimitIdentityIr, ids};
+use fastwaf_ir::plugins::{
+    ApiKeyIr, IdentityKeyIr, RateLimitIdentityIr, TokenIr, TokenIssuerIr, ids,
+};
 use fastwaf_testkit::{begin, object, policy, settle};
 use serde_json::json;
 
@@ -40,13 +42,16 @@ fn token(key: &Ed25519KeyPair, claims: &serde_json::Value) -> String {
     format!("Bearer {message}.{sig}")
 }
 
-fn keyed(source: IdentityKeyIr) -> Arc<CompiledPolicy> {
+fn keyed(source: IdentityKeyIr, caller: Option<&TokenIr>) -> Arc<CompiledPolicy> {
     let mut r = PluginRegistry::new();
     fastwaf_inspect::identity::register(&mut r);
+    fastwaf_inspect::token::register(&mut r);
     let ir = RateLimitIdentityIr {
         limits: BTreeMap::from([("api".to_owned(), source)]),
     };
-    policy(&r, vec![object(ids::RATE_LIMIT_IDENTITY, &ir)], |p| {
+    let mut objects = vec![object(ids::RATE_LIMIT_IDENTITY, &ir)];
+    objects.extend(caller.map(|c| object(ids::CALLER, c)));
+    policy(&r, objects, |p| {
         p.rate_limits = vec![limit(1)];
     })
 }
@@ -55,18 +60,24 @@ fn keyed(source: IdentityKeyIr) -> Arc<CompiledPolicy> {
 async fn only_a_verified_claim_is_a_key() {
     let key = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).expect("key");
     let other = Ed25519KeyPair::from_seed_unchecked(&[8; 32]).expect("key");
-    let p = keyed(IdentityKeyIr::JwtClaim(JwtClaimIr {
-        header: "Authorization".into(),
-        claim: "sub".into(),
-        issuers: vec!["https://id.example.com".into()],
-        audiences: vec![],
+    let partner = Ed25519KeyPair::from_seed_unchecked(&[9; 32]).expect("key");
+    let issuer = |name: &str, key: &Ed25519KeyPair| TokenIssuerIr {
+        issuer: name.into(),
+        audiences: vec!["shop".into()],
         keys: vec![json!({
             "kty": "OKP", "crv": "Ed25519", "kid": "k1",
             "x": B64.encode(key.public_key().as_ref()),
         })],
-    }));
-    let claims =
-        |sub: &str, exp: u64| json!({"iss": "https://id.example.com", "sub": sub, "exp": exp});
+    };
+    let caller = TokenIr {
+        header: "Authorization".into(),
+        issuers: vec![
+            issuer("https://id.example.com", &key),
+            issuer("https://partner.example.com", &partner),
+        ],
+    };
+    let p = keyed(IdentityKeyIr::JwtClaim("sub".into()), Some(&caller));
+    let claims = |sub: &str, exp: u64| json!({"iss": "https://id.example.com", "aud": "shop", "sub": sub, "exp": exp});
     let far = 4_000_000_000;
     let ask = async |t: &str| ask(&p, "/", &[("authorization", t)]).await;
     let alice = token(&key, &claims("alice", far));
@@ -89,9 +100,22 @@ async fn only_a_verified_claim_is_a_key() {
         token(&key, &claims("erin", 1)),
         token(
             &key,
-            &json!({"iss": "https://evil.example.com", "sub": "x", "exp": far}),
+            &json!({"iss": "https://evil.example.com", "aud": "shop", "sub": "x", "exp": far}),
         ),
-        token(&key, &json!({"iss": "https://id.example.com", "sub": "x"})),
+        token(
+            &key,
+            &json!({"iss": "https://id.example.com", "aud": "crm", "sub": "x", "exp": far}),
+        ),
+        token(
+            &key,
+            &json!({"iss": "https://id.example.com", "sub": "x", "exp": far}),
+        ),
+        // The keys of one issuer say nothing about the users of another.
+        token(&partner, &claims("alice", far)),
+        token(
+            &key,
+            &json!({"iss": "https://id.example.com", "aud": "shop", "sub": "x"}),
+        ),
     ] {
         assert_eq!(
             ask(&t).await.1,
@@ -103,7 +127,10 @@ async fn only_a_verified_claim_is_a_key() {
 
 #[tokio::test]
 async fn api_keys_count_apart() {
-    let p = keyed(IdentityKeyIr::ApiKey(ApiKeyIr::Header("X-Api-Key".into())));
+    let p = keyed(
+        IdentityKeyIr::ApiKey(ApiKeyIr::Header("X-Api-Key".into())),
+        None,
+    );
     for (key, want) in [
         ("one", Reason::Allowed),
         ("two", Reason::Allowed),
@@ -111,7 +138,7 @@ async fn api_keys_count_apart() {
     ] {
         assert_eq!(ask(&p, "/", &[("x-api-key", key)]).await.1, want);
     }
-    let p = keyed(IdentityKeyIr::ApiKey(ApiKeyIr::Query("key".into())));
+    let p = keyed(IdentityKeyIr::ApiKey(ApiKeyIr::Query("key".into())), None);
     assert_eq!(ask(&p, "/?key=a", &[]).await.1, Reason::Allowed);
     assert_eq!(ask(&p, "/?key=a", &[]).await.1, Reason::RateLimited);
 }

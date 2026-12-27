@@ -524,16 +524,6 @@ spec:
                       jwt:
                         description: A JSON Web Token.
                         properties:
-                          audiences:
-                            description: Accepted `aud` values (default any).
-                            items:
-                              maxLength: 512
-                              minLength: 1
-                              type: string
-                            maxItems: 16
-                            minItems: 1
-                            nullable: true
-                            type: array
                           header:
                             description: Header with the token, with or without `Bearer` (default `authorization`).
                             maxLength: 128
@@ -542,86 +532,104 @@ spec:
                             pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
                             type: string
                           issuers:
-                            description: Accepted `iss` values (default any).
+                            description: >-
+                              The issuers whose tokens count. The claim `iss` chooses the keys and the
+                              audiences.
                             items:
-                              maxLength: 512
-                              minLength: 1
-                              type: string
+                              description: "`callerIdentity.jwt.issuers[]`."
+                              properties:
+                                audiences:
+                                  description: The claim `aud` must have one of these.
+                                  items:
+                                    maxLength: 1024
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  type: array
+                                issuer:
+                                  description: Exact value of the claim `iss`.
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                                jwks:
+                                  description: Public keys that verify the tokens.
+                                  properties:
+                                    caCertificates:
+                                      description: CA certificates (PEM, at most 64 KiB) trusted instead of the public roots.
+                                      maxLength: 65536
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: caCertificates must hold PEM certificates only
+                                        rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                    inline:
+                                      description: "The JSON Web Key Set (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                      maxLength: 16384
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                    refreshInterval:
+                                      description: |-
+                                        How often the address is read (default 5m, at least the controller's
+                                        `sources.remote.minRefreshSeconds`, at most 24h).
+                                      nullable: true
+                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: refreshInterval must be at most 24h
+                                        rule: duration(self) <= duration('24h')
+                                    secretRef:
+                                      description: |-
+                                        Credentials for the address: a Secret with `token` (bearer) or `username` and `password`
+                                        (basic), and `ca.crt` for its CA certificates.
+                                      nullable: true
+                                      properties:
+                                        name:
+                                          description: Secret name.
+                                          maxLength: 253
+                                          minLength: 1
+                                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                          type: string
+                                      required:
+                                      - name
+                                      type: object
+                                    url:
+                                      description: |-
+                                        Address of the key set: `https://` (`http://` only when the controller allows it). The
+                                        controller fetches it with the settings of remote specification sources and keeps the
+                                        last good set when a fetch fails.
+                                      maxLength: 2048
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^https?://[^\s]+$
+                                      type: string
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: exactly one of inline, url is required
+                                    rule: has(self.inline) != has(self.url)
+                                  - message: refreshInterval, caCertificates and secretRef need url
+                                    rule: >-
+                                      has(self.url) || !(has(self.refreshInterval) || has(self.caCertificates) ||
+                                      has(self.secretRef))
+                                  - message: >-
+                                      caCertificates cannot be combined with secretRef; put the CA certificates into
+                                      key ca.crt of the Secret
+                                    rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                              required:
+                              - audiences
+                              - issuer
+                              - jwks
+                              type: object
                             maxItems: 16
                             minItems: 1
-                            nullable: true
                             type: array
-                          jwks:
-                            description: Public keys that verify the token.
-                            properties:
-                              inline:
-                                description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
-                                maxLength: 16384
-                                minLength: 1
-                                nullable: true
-                                type: string
-                              refreshInterval:
-                                description: |-
-                                  How often the address is read (default 5m, at least the controller's
-                                  `sources.remote.minRefreshSeconds`, at most 24h).
-                                nullable: true
-                                pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
-                                type: string
-                                x-kubernetes-validations:
-                                - message: refreshInterval must be at most 24h
-                                  rule: duration(self) <= duration('24h')
-                              url:
-                                description: |-
-                                  Address of the key set. The controller fetches it with the settings of remote
-                                  specification sources and keeps the last good set when a fetch fails.
-                                nullable: true
-                                properties:
-                                  caCertificates:
-                                    description: |-
-                                      CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
-                                      `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
-                                    maxLength: 65536
-                                    minLength: 1
-                                    nullable: true
-                                    type: string
-                                    x-kubernetes-validations:
-                                    - message: caCertificates must hold PEM certificates only
-                                      rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
-                                  secretRef:
-                                    description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
-                                    nullable: true
-                                    properties:
-                                      name:
-                                        description: Secret name.
-                                        maxLength: 253
-                                        minLength: 1
-                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                        type: string
-                                    required:
-                                    - name
-                                    type: object
-                                  url:
-                                    description: "Document URL: `https://` (`http://` only when the controller allows it)."
-                                    maxLength: 2048
-                                    minLength: 1
-                                    pattern: ^https?://[^\s]+$
-                                    type: string
-                                required:
-                                - url
-                                type: object
-                                x-kubernetes-validations:
-                                - message: >-
-                                    caCertificates cannot be combined with secretRef; put the CA certificates into
-                                    key ca.crt of the Secret
-                                  rule: "!(has(self.secretRef) && has(self.caCertificates))"
-                            type: object
-                            x-kubernetes-validations:
-                            - message: exactly one of inline, url is required
-                              rule: has(self.inline) != has(self.url)
-                            - message: refreshInterval is only used with url
-                              rule: "!has(self.refreshInterval) || has(self.url)"
+                            x-kubernetes-list-map-keys:
+                            - issuer
+                            x-kubernetes-list-type: map
                         required:
-                        - jwks
+                        - issuers
                         type: object
                     required:
                     - jwt
@@ -2414,6 +2422,15 @@ spec:
                               x-kubernetes-validations:
                               - message: exactly one of header, query is required
                                 rule: has(self.header) != has(self.query)
+                            claim:
+                              description: |-
+                                Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+                                string or an integer: its name, or a JSON pointer when it begins with `/` (default
+                                `sub`).
+                              maxLength: 256
+                              minLength: 1
+                              nullable: true
+                              type: string
                             fallbackKey:
                               description: Key of requests without an identity.
                               enum:
@@ -2422,121 +2439,9 @@ spec:
                               - clientIPAndRoute
                               nullable: true
                               type: string
-                            jwt:
-                              description: "Key `jwtClaim`: a claim of a verified token."
-                              nullable: true
-                              properties:
-                                audiences:
-                                  description: Accepted `aud` values (default any).
-                                  items:
-                                    maxLength: 512
-                                    minLength: 1
-                                    type: string
-                                  maxItems: 16
-                                  minItems: 1
-                                  nullable: true
-                                  type: array
-                                claim:
-                                  description: Claim that identifies the caller, a string or an integer (default `sub`).
-                                  maxLength: 256
-                                  minLength: 1
-                                  nullable: true
-                                  type: string
-                                header:
-                                  description: Header with the token, with or without `Bearer` (default `authorization`).
-                                  maxLength: 128
-                                  minLength: 1
-                                  nullable: true
-                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
-                                  type: string
-                                issuers:
-                                  description: Accepted `iss` values (default any).
-                                  items:
-                                    maxLength: 512
-                                    minLength: 1
-                                    type: string
-                                  maxItems: 16
-                                  minItems: 1
-                                  nullable: true
-                                  type: array
-                                jwks:
-                                  description: Public keys that verify the token.
-                                  properties:
-                                    inline:
-                                      description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
-                                      maxLength: 16384
-                                      minLength: 1
-                                      nullable: true
-                                      type: string
-                                    refreshInterval:
-                                      description: |-
-                                        How often the address is read (default 5m, at least the controller's
-                                        `sources.remote.minRefreshSeconds`, at most 24h).
-                                      nullable: true
-                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
-                                      type: string
-                                      x-kubernetes-validations:
-                                      - message: refreshInterval must be at most 24h
-                                        rule: duration(self) <= duration('24h')
-                                    url:
-                                      description: |-
-                                        Address of the key set. The controller fetches it with the settings of remote
-                                        specification sources and keeps the last good set when a fetch fails.
-                                      nullable: true
-                                      properties:
-                                        caCertificates:
-                                          description: |-
-                                            CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
-                                            `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
-                                          maxLength: 65536
-                                          minLength: 1
-                                          nullable: true
-                                          type: string
-                                          x-kubernetes-validations:
-                                          - message: caCertificates must hold PEM certificates only
-                                            rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
-                                        secretRef:
-                                          description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
-                                          nullable: true
-                                          properties:
-                                            name:
-                                              description: Secret name.
-                                              maxLength: 253
-                                              minLength: 1
-                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                              type: string
-                                          required:
-                                          - name
-                                          type: object
-                                        url:
-                                          description: "Document URL: `https://` (`http://` only when the controller allows it)."
-                                          maxLength: 2048
-                                          minLength: 1
-                                          pattern: ^https?://[^\s]+$
-                                          type: string
-                                      required:
-                                      - url
-                                      type: object
-                                      x-kubernetes-validations:
-                                      - message: >-
-                                          caCertificates cannot be combined with secretRef; put the CA certificates into
-                                          key ca.crt of the Secret
-                                        rule: "!(has(self.secretRef) && has(self.caCertificates))"
-                                  type: object
-                                  x-kubernetes-validations:
-                                  - message: exactly one of inline, url is required
-                                    rule: has(self.inline) != has(self.url)
-                                  - message: refreshInterval is only used with url
-                                    rule: "!has(self.refreshInterval) || has(self.url)"
-                              required:
-                              - jwks
-                              type: object
                           type: object
-                          x-kubernetes-validations:
-                          - message: exactly one of jwt, apiKey is required
-                            rule: has(self.jwt) != has(self.apiKey)
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`)."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -2569,8 +2474,8 @@ spec:
                       - requests
                       type: object
                       x-kubernetes-validations:
-                      - message: key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim
-                        rule: (self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))
+                      - message: identity.claim requires key jwtClaim
+                        rule: self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)
                       - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
                         rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16
@@ -4013,16 +3918,6 @@ spec:
                       jwt:
                         description: A JSON Web Token.
                         properties:
-                          audiences:
-                            description: Accepted `aud` values (default any).
-                            items:
-                              maxLength: 512
-                              minLength: 1
-                              type: string
-                            maxItems: 16
-                            minItems: 1
-                            nullable: true
-                            type: array
                           header:
                             description: Header with the token, with or without `Bearer` (default `authorization`).
                             maxLength: 128
@@ -4031,86 +3926,104 @@ spec:
                             pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
                             type: string
                           issuers:
-                            description: Accepted `iss` values (default any).
+                            description: >-
+                              The issuers whose tokens count. The claim `iss` chooses the keys and the
+                              audiences.
                             items:
-                              maxLength: 512
-                              minLength: 1
-                              type: string
+                              description: "`callerIdentity.jwt.issuers[]`."
+                              properties:
+                                audiences:
+                                  description: The claim `aud` must have one of these.
+                                  items:
+                                    maxLength: 1024
+                                    minLength: 1
+                                    type: string
+                                  maxItems: 16
+                                  minItems: 1
+                                  type: array
+                                issuer:
+                                  description: Exact value of the claim `iss`.
+                                  maxLength: 1024
+                                  minLength: 1
+                                  type: string
+                                jwks:
+                                  description: Public keys that verify the tokens.
+                                  properties:
+                                    caCertificates:
+                                      description: CA certificates (PEM, at most 64 KiB) trusted instead of the public roots.
+                                      maxLength: 65536
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: caCertificates must hold PEM certificates only
+                                        rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
+                                    inline:
+                                      description: "The JSON Web Key Set (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
+                                      maxLength: 16384
+                                      minLength: 1
+                                      nullable: true
+                                      type: string
+                                    refreshInterval:
+                                      description: |-
+                                        How often the address is read (default 5m, at least the controller's
+                                        `sources.remote.minRefreshSeconds`, at most 24h).
+                                      nullable: true
+                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                                      type: string
+                                      x-kubernetes-validations:
+                                      - message: refreshInterval must be at most 24h
+                                        rule: duration(self) <= duration('24h')
+                                    secretRef:
+                                      description: |-
+                                        Credentials for the address: a Secret with `token` (bearer) or `username` and `password`
+                                        (basic), and `ca.crt` for its CA certificates.
+                                      nullable: true
+                                      properties:
+                                        name:
+                                          description: Secret name.
+                                          maxLength: 253
+                                          minLength: 1
+                                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                                          type: string
+                                      required:
+                                      - name
+                                      type: object
+                                    url:
+                                      description: |-
+                                        Address of the key set: `https://` (`http://` only when the controller allows it). The
+                                        controller fetches it with the settings of remote specification sources and keeps the
+                                        last good set when a fetch fails.
+                                      maxLength: 2048
+                                      minLength: 1
+                                      nullable: true
+                                      pattern: ^https?://[^\s]+$
+                                      type: string
+                                  type: object
+                                  x-kubernetes-validations:
+                                  - message: exactly one of inline, url is required
+                                    rule: has(self.inline) != has(self.url)
+                                  - message: refreshInterval, caCertificates and secretRef need url
+                                    rule: >-
+                                      has(self.url) || !(has(self.refreshInterval) || has(self.caCertificates) ||
+                                      has(self.secretRef))
+                                  - message: >-
+                                      caCertificates cannot be combined with secretRef; put the CA certificates into
+                                      key ca.crt of the Secret
+                                    rule: "!(has(self.secretRef) && has(self.caCertificates))"
+                              required:
+                              - audiences
+                              - issuer
+                              - jwks
+                              type: object
                             maxItems: 16
                             minItems: 1
-                            nullable: true
                             type: array
-                          jwks:
-                            description: Public keys that verify the token.
-                            properties:
-                              inline:
-                                description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
-                                maxLength: 16384
-                                minLength: 1
-                                nullable: true
-                                type: string
-                              refreshInterval:
-                                description: |-
-                                  How often the address is read (default 5m, at least the controller's
-                                  `sources.remote.minRefreshSeconds`, at most 24h).
-                                nullable: true
-                                pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
-                                type: string
-                                x-kubernetes-validations:
-                                - message: refreshInterval must be at most 24h
-                                  rule: duration(self) <= duration('24h')
-                              url:
-                                description: |-
-                                  Address of the key set. The controller fetches it with the settings of remote
-                                  specification sources and keeps the last good set when a fetch fails.
-                                nullable: true
-                                properties:
-                                  caCertificates:
-                                    description: |-
-                                      CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
-                                      `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
-                                    maxLength: 65536
-                                    minLength: 1
-                                    nullable: true
-                                    type: string
-                                    x-kubernetes-validations:
-                                    - message: caCertificates must hold PEM certificates only
-                                      rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
-                                  secretRef:
-                                    description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
-                                    nullable: true
-                                    properties:
-                                      name:
-                                        description: Secret name.
-                                        maxLength: 253
-                                        minLength: 1
-                                        pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                        type: string
-                                    required:
-                                    - name
-                                    type: object
-                                  url:
-                                    description: "Document URL: `https://` (`http://` only when the controller allows it)."
-                                    maxLength: 2048
-                                    minLength: 1
-                                    pattern: ^https?://[^\s]+$
-                                    type: string
-                                required:
-                                - url
-                                type: object
-                                x-kubernetes-validations:
-                                - message: >-
-                                    caCertificates cannot be combined with secretRef; put the CA certificates into
-                                    key ca.crt of the Secret
-                                  rule: "!(has(self.secretRef) && has(self.caCertificates))"
-                            type: object
-                            x-kubernetes-validations:
-                            - message: exactly one of inline, url is required
-                              rule: has(self.inline) != has(self.url)
-                            - message: refreshInterval is only used with url
-                              rule: "!has(self.refreshInterval) || has(self.url)"
+                            x-kubernetes-list-map-keys:
+                            - issuer
+                            x-kubernetes-list-type: map
                         required:
-                        - jwks
+                        - issuers
                         type: object
                     required:
                     - jwt
@@ -5903,6 +5816,15 @@ spec:
                               x-kubernetes-validations:
                               - message: exactly one of header, query is required
                                 rule: has(self.header) != has(self.query)
+                            claim:
+                              description: |-
+                                Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+                                string or an integer: its name, or a JSON pointer when it begins with `/` (default
+                                `sub`).
+                              maxLength: 256
+                              minLength: 1
+                              nullable: true
+                              type: string
                             fallbackKey:
                               description: Key of requests without an identity.
                               enum:
@@ -5911,121 +5833,9 @@ spec:
                               - clientIPAndRoute
                               nullable: true
                               type: string
-                            jwt:
-                              description: "Key `jwtClaim`: a claim of a verified token."
-                              nullable: true
-                              properties:
-                                audiences:
-                                  description: Accepted `aud` values (default any).
-                                  items:
-                                    maxLength: 512
-                                    minLength: 1
-                                    type: string
-                                  maxItems: 16
-                                  minItems: 1
-                                  nullable: true
-                                  type: array
-                                claim:
-                                  description: Claim that identifies the caller, a string or an integer (default `sub`).
-                                  maxLength: 256
-                                  minLength: 1
-                                  nullable: true
-                                  type: string
-                                header:
-                                  description: Header with the token, with or without `Bearer` (default `authorization`).
-                                  maxLength: 128
-                                  minLength: 1
-                                  nullable: true
-                                  pattern: ^[A-Za-z0-9!#$%&'*+.^_`|~-]+$
-                                  type: string
-                                issuers:
-                                  description: Accepted `iss` values (default any).
-                                  items:
-                                    maxLength: 512
-                                    minLength: 1
-                                    type: string
-                                  maxItems: 16
-                                  minItems: 1
-                                  nullable: true
-                                  type: array
-                                jwks:
-                                  description: Public keys that verify the token.
-                                  properties:
-                                    inline:
-                                      description: "The key set as JSON (`{\"keys\": [...]}`), public keys only, at most 32 keys and 16 KiB."
-                                      maxLength: 16384
-                                      minLength: 1
-                                      nullable: true
-                                      type: string
-                                    refreshInterval:
-                                      description: |-
-                                        How often the address is read (default 5m, at least the controller's
-                                        `sources.remote.minRefreshSeconds`, at most 24h).
-                                      nullable: true
-                                      pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
-                                      type: string
-                                      x-kubernetes-validations:
-                                      - message: refreshInterval must be at most 24h
-                                        rule: duration(self) <= duration('24h')
-                                    url:
-                                      description: |-
-                                        Address of the key set. The controller fetches it with the settings of remote
-                                        specification sources and keeps the last good set when a fetch fails.
-                                      nullable: true
-                                      properties:
-                                        caCertificates:
-                                          description: |-
-                                            CA certificates (PEM, at most 64 KiB) trusted instead of the public roots. Not with
-                                            `secretRef`: then the CA certificates come from key `ca.crt` of the Secret.
-                                          maxLength: 65536
-                                          minLength: 1
-                                          nullable: true
-                                          type: string
-                                          x-kubernetes-validations:
-                                          - message: caCertificates must hold PEM certificates only
-                                            rule: self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')
-                                        secretRef:
-                                          description: "Credentials: a Secret with `token` (bearer) or `username` and `password` (basic)."
-                                          nullable: true
-                                          properties:
-                                            name:
-                                              description: Secret name.
-                                              maxLength: 253
-                                              minLength: 1
-                                              pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
-                                              type: string
-                                          required:
-                                          - name
-                                          type: object
-                                        url:
-                                          description: "Document URL: `https://` (`http://` only when the controller allows it)."
-                                          maxLength: 2048
-                                          minLength: 1
-                                          pattern: ^https?://[^\s]+$
-                                          type: string
-                                      required:
-                                      - url
-                                      type: object
-                                      x-kubernetes-validations:
-                                      - message: >-
-                                          caCertificates cannot be combined with secretRef; put the CA certificates into
-                                          key ca.crt of the Secret
-                                        rule: "!(has(self.secretRef) && has(self.caCertificates))"
-                                  type: object
-                                  x-kubernetes-validations:
-                                  - message: exactly one of inline, url is required
-                                    rule: has(self.inline) != has(self.url)
-                                  - message: refreshInterval is only used with url
-                                    rule: "!has(self.refreshInterval) || has(self.url)"
-                              required:
-                              - jwks
-                              type: object
                           type: object
-                          x-kubernetes-validations:
-                          - message: exactly one of jwt, apiKey is required
-                            rule: has(self.jwt) != has(self.apiKey)
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`."
+                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`)."
                           maxLength: 32
                           minLength: 1
                           type: string
@@ -6058,8 +5868,8 @@ spec:
                       - requests
                       type: object
                       x-kubernetes-validations:
-                      - message: key jwtClaim requires identity.jwt, and identity.jwt requires key jwtClaim
-                        rule: (self.key == 'jwtClaim') == (has(self.identity) && has(self.identity.jwt))
+                      - message: identity.claim requires key jwtClaim
+                        rule: self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)
                       - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
                         rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16

@@ -53,9 +53,10 @@ spec:
   defaults:
     callerIdentity:
       jwt:
-        issuers: ["https://id.example.com"]
-        audiences: ["https://mcp.example.com"]
-        jwks: {url: {url: "https://id.example.com/.well-known/jwks.json"}}
+        issuers:
+          - issuer: https://id.example.com
+            audiences: ["https://mcp.example.com"]
+            jwks: {url: "https://id.example.com/.well-known/jwks.json"}
     protocols:
       ai:
         mcp:

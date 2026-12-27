@@ -72,7 +72,7 @@ pub enum HeldRef {
     GraphqlSchema(ObjectRef),
     /// `ipReputation.ruleSetRefs[]` entry.
     Addresses(ObjectRef),
-    /// `rateLimits[].identity.jwt.jwks` or `callerIdentity.jwt.jwks` with a `url`.
+    /// `callerIdentity.jwt.issuers[].jwks` with a `url`.
     KeySet(Box<JwksSpec>),
 }
 

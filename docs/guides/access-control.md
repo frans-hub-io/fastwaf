@@ -14,13 +14,14 @@ spec:
   defaults:
     callerIdentity:
       jwt:
-        issuers: ["https://id.example.com"]
-        audiences: [orders]
-        jwks:
-          inline: |
-            {"keys": [{"kty": "EC", "crv": "P-256", "kid": "2026-1",
-              "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
-              "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}]}
+        issuers:
+          - issuer: https://id.example.com
+            audiences: [orders]
+            jwks:
+              inline: |
+                {"keys": [{"kty": "EC", "crv": "P-256", "kid": "2026-1",
+                  "x": "MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4",
+                  "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}]}
     accessControl:
       rules:
         - name: own-account
@@ -48,9 +49,28 @@ spec:
 
 ## Who the caller is
 
-`callerIdentity.jwt` says how FastWAF verifies the token: `header` (default `authorization`), `issuers`, `audiences` and
-the public keys in `jwks`, given `inline` or by `url` as for [rate limits per user](rate-limit-identity.md#tokens). Set
-`audiences`, so that a token for another application is not accepted here.
+`callerIdentity.jwt` says how FastWAF verifies the token, which stands in `header` (default `authorization`). Each entry
+of `issuers` has:
+
+- `issuer`: the exact claim `iss`. It chooses the entry, so the keys of one issuer never vouch for users of another;
+- `audiences`: the claim `aud` must have one of them, so that a token for another application is not accepted here;
+- `jwks`: the public keys, either `inline` or by `url`.
+
+```yaml
+issuers:
+  - issuer: https://id.example.com
+    audiences: [orders]
+    jwks:
+      url: https://id.example.com/.well-known/jwks.json
+      refreshInterval: 10m
+```
+
+The controller reads the address every `refreshInterval` (default 5 minutes) with the same settings as
+[remote specification sources](../concepts/remote-sources.md), and keeps the last good set when the address does not
+answer. `caCertificates` or a `secretRef` serve an address inside your network. Supported keys are RSA (2048 bits and
+more), P-256, P-384 and Ed25519. Encryption keys in the set are left out. A set with a private key is refused.
+
+`FastWafRoutePolicy` describes [issuers](../gateway/reference/routepolicy.md) in the same form.
 
 A request that a rule applies to and that has no valid token is answered with 401 and `WWW-Authenticate: Bearer`, so a
 client can renew an expired token. Requests that no rule applies to need no token.
