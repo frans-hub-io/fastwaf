@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Added
 
 - `fastwaf watch` prints requests as they are decided, allowed ones included, from every data-plane and gateway proxy pod,
@@ -27,11 +29,11 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   [Scan uploaded files](docs/guides/file-scan.md).
 - `csrf` in a policy refuses requests that another site makes a browser send, and `securityHeaders` adds HSTS, CSP and
   other headers to responses. See [Browser security](docs/guides/browser-security.md).
-- The HTTP requests of one client may hold at most 25 % of the memory budget of a gateway proxy
-  (`limits.maxMemoryPercentPerSource` of a `FastWafListenerPolicy`).
 
 ### Changed
 
+- The HTTP requests of one client may hold at most 25 % of the memory budget of a gateway proxy
+  (`limits.maxMemoryPercentPerSource` of a `FastWafListenerPolicy`).
 - Port 9091 is reserved in the proxies of FastWAF's own Gateways. A listener on it gets `PortUnavailable`.
 
 ## [0.2.0] - 2026-12-27
@@ -538,7 +540,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.2.0
 [0.1.4]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.4
 [0.1.3]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.3

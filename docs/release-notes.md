@@ -1,5 +1,36 @@
 # Release notes
 
+## 0.3.0
+
+Published as `docker.io/franshub/fastwaf:0.3.0` and `ghcr.io/frans-hub-io/fastwaf:0.3.0` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.3.0. Everything below is part of Community.
+
+- **Live traffic.** `fastwaf watch` shows requests as they are decided, allowed ones included. See
+  [Watch traffic live](operations/watch.md).
+- **Bots.** Rules for tools, crawlers and programs that pretend to be browsers, with a browser challenge that needs no
+  other service. See [Bot protection](guides/bot-protection.md).
+- **Logins.** Limits on failed logins per client, account and endpoint. See [Login protection](guides/login-protection.md).
+- **Who the client is.** Rules on its [country and network](guides/geo.md), and on FastWAF's own gateway on its
+  [TLS fingerprint](guides/tls-fingerprint.md) (JA4).
+- **Uploaded files** go to ClamAV or an ICAP service before the request goes on. See
+  [Scan uploaded files](guides/file-scan.md).
+- **Browser security.** CSRF protection without tokens, and HSTS, CSP and similar headers. See
+  [Browser security](guides/browser-security.md).
+- **API discovery.** `fastwaf apis` lists the endpoints seen in traffic, shows undocumented ones and drafts an OpenAPI
+  document. See [API discovery](guides/api-discovery.md).
+- **Memory per client.** One client can hold at most a quarter of the memory budget of a proxy of FastWAF's own gateway.
+
+The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) lists every change.
+
+### Upgrading from 0.2.0
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.3.0 -n fastwaf-system --reset-then-reuse-values
+```
+
+Policies of 0.2.0 stay valid, and the new protections are off until a policy turns them on. If a load balancer or CDN
+stands in front of FastWAF's own gateway, read [Upgrades](operations/upgrades.md#from-02-to-03) first.
+
 ## 0.2.0
 
 Published as `docker.io/franshub/fastwaf:0.2.0` and `ghcr.io/frans-hub-io/fastwaf:0.2.0` for `linux/amd64` and `linux/arm64`;

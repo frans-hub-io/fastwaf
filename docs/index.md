@@ -84,7 +84,7 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 
 -   :material-eye-off-outline:{ .fw-card__icon } **[What FastWAF does not inspect](concepts/limits.md)**
 
-    gRPC messages, WebSocket frames, response bodies, layer 3 and 4 DDoS and bots.
+    What needs a policy field of its own, and what no WAF at this place can see.
 
 </div>
 

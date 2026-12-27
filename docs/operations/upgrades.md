@@ -3,7 +3,7 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -n fastwaf-system --reset-then-reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.3.0 -n fastwaf-system --reset-then-reuse-values
 ```
 
 - `--reset-then-reuse-values` (Helm 3.14 or later) keeps your values and takes the defaults of the new chart for the
@@ -39,6 +39,16 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -
   with the SAN `fastwaf-gateway-client`. If a gateway presents a certificate of your own, list its SAN in
   `tls.gateway.clientSans`.
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
+
+### From 0.2 to 0.3
+
+- The HTTP requests of one client may hold at most 25 % of the memory budget of a proxy of FastWAF's own gateway. When a
+  load balancer or CDN stands in front, set `http.clientAddress` in a
+  [listener policy](../gateway/reference/listenerpolicy.md) so that its clients are told apart, or
+  `gateway.proxy.limits.maxMemoryPercentPerSource: 100` for the behaviour of 0.2.
+- Port 9091 is reserved in the proxies of FastWAF's own gateway. Move a listener that uses it to another port.
+- The chart creates the Secret `fastwaf-challenge` with the key for browser challenges. With tools that render the chart
+  without access to the cluster, set `challenge.existingSecret`, see [Bot protection](../guides/bot-protection.md).
 
 ## CRD
 

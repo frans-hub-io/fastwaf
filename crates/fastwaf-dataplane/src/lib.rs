@@ -546,7 +546,7 @@ mod lifecycle_tests {
         let text = String::from_utf8_lossy(&body);
         assert!(
             text.contains(
-                "fastwaf_build_info{version=\"0.2.0\",edition=\"community\",role=\"dataplane\"} 1"
+                "fastwaf_build_info{version=\"0.3.0\",edition=\"community\",role=\"dataplane\"} 1"
             ),
             "{text}"
         );
