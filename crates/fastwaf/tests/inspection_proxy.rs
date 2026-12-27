@@ -194,9 +194,9 @@ impl Gateway {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_are_masked_and_blocked() {
-    for mode in ["buffered", "streamed"] {
+    for mode in ["Buffered", "Streamed"] {
         let g = gateway(&format!(
-            "{{responseInspection: {{bodyMode: {mode}, dlp: {{rules: [{{name: cards, detect: cardNumber, action: mask, keepLast: 4}}, {{name: keys, detect: secrets, action: block}}]}}}}}}"
+            "{{responseInspection: {{bodyMode: {mode}, dlp: {{rules: [{{name: cards, detect: CardNumber, action: Mask, keepLast: 4}}, {{name: keys, detect: Secrets, action: Block}}]}}}}}}"
         ))
         .await;
         let masked = g.get("/orders").await;
@@ -227,7 +227,7 @@ async fn graphql_queries_that_are_too_deep_are_refused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn websocket_messages_are_inspected() {
-    let g = gateway("{protocols: {websocket: {requireJson: true}}}").await;
+    let g = gateway("{protocols: {webSocket: {requireJson: true}}}").await;
     let handshake = "GET /ws HTTP/1.1\r\nhost: shop.example.com\r\nconnection: Upgrade\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
     // A masked text frame that says `hello`, with the key 0.
     let frame = [&[0x81, 0x85, 0, 0, 0, 0][..], b"hello"].concat();

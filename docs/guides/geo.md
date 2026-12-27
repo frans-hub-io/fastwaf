@@ -12,8 +12,8 @@ spec:
   defaults:
     geo:
       rules:
-        - {name: only-our-markets, notCountries: [UA, PL, ZZ], action: block}
-        - {name: hosting, asns: [64496, 64500], action: score, score: 3}
+        - {name: only-our-markets, notCountries: [UA, PL, ZZ], action: Block}
+        - {name: hosting, asns: [64496, 64500], action: Score, score: 3}
 ```
 
 ## Databases
@@ -55,14 +55,14 @@ A rule matches when all its conditions do. Every rule that matches acts.
 | `asns` | clients in one of these autonomous systems |
 | `notAsns` | clients in none of these autonomous systems |
 
-`action` is `log`, `tag`, `score` or `block`, as for [IP reputation](ip-reputation.md#actions).
+`action` is `Log`, `Tag`, `Score` or `Block`, as for [IP reputation](ip-reputation.md#actions).
 
 **Unknown addresses.** Private addresses, addresses missing from the database and every address without a database have the
 country `ZZ` and the network `0`. The rule `only-our-markets` above lets them pass because it lists `ZZ`; without `ZZ` it
 refuses them, and all clients while no database is loaded. A policy that needs a database the chart does not mount gets a
 warning in its status.
 
-The check uses the client address that FastWAF resolved; see [Client IP](../concepts/client-ip.md) before you use `block`
+The check uses the client address that FastWAF resolved; see [Client IP](../concepts/client-ip.md) before you use `Block`
 behind a load balancer. A country says where an address is registered or used, not where a person is: VPNs, mobile
 networks and proxies are placed elsewhere.
 

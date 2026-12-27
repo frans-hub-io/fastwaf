@@ -81,7 +81,7 @@ spec:
   defaults:
     blockResponse:
       status: 403                  # 400 to 499 only
-      contentType: json            # json, html or text
+      contentType: JSON            # json, html or text
       body: '{"error":"blocked","id":"{requestId}"}'
 ```
 
@@ -91,7 +91,7 @@ rejected. A body requires a content type.
 ## Headers FastWAF adds and removes
 
 - Inbound request headers starting with `x-fastwaf-` are always removed, so a client cannot inject them.
-- `x-fastwaf-tags` carries the tags of matching static `tag` rules to the backend, comma-separated (for example
+- `x-fastwaf-tags` carries the tags of matching static `Tag` rules to the backend, comma-separated (for example
   `office,trusted`), on every request that is not blocked. Envoy Gateway, kgateway and Istio set it through ext_proc or
   ext_authz; on Traefik the generated middleware copies it from the answer (`authResponseHeaders`) and removes
   client-sent `X-Fastwaf-*` headers. With Gateway API `ExternalAuth` see

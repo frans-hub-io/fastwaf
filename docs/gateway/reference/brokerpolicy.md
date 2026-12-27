@@ -32,7 +32,7 @@ supported.
 
 | Field | Type | Default | Constraints | Description |
 |---|---|---|---|---|
-| `default` | string | `DENY` | `ALLOW` or `DENY` | Decision for a topic operation no rule matches. |
+| `default` | string | `Deny` | `Allow` or `Deny` | Decision for a topic operation no rule matches. |
 | `clients.allowIds` | []string | any | minItems 1; maxItems 256; each maxLength 256, `*` only as the last character | Only these client ids may connect. |
 | `clients.denyIds` | []string | `[]` | as above | Client ids that may not connect. |
 | `clients.allowUsernames` | []string | any | as above | Only these usernames may connect. |
@@ -50,7 +50,7 @@ supported.
 | `rateLimits[].name` | string | | required; maxLength 128 | |
 | `rateLimits[].key` | string | | required; `CLIENT_ID` or `SOURCE_IP` | Per client id, or per source address (IPv6 per /64). A client chooses its client id, so `CLIENT_ID` limits hold only for clients that keep theirs; with [`identity`](#specmqttidentity) set they count per certificate identity instead. |
 | `rateLimits[].requests` | integer | | required; at least 1 | Publishes per period. |
-| `rateLimits[].periodMs` | integer | | required; 1 to 86 400 000 | Period in milliseconds. |
+| `rateLimits[].period` | duration | | required; `1ms` to `24h` | Period. |
 | `rateLimits[].burst` | integer | `requests` | at least 1 | Publishes allowed at once. |
 | `audit.allows` | boolean | `false` | | Audit allowed operations too. Denials are always audited. |
 | `audit.samplePermille` | integer | `0` | 0 to 1000 | Share of allowed operations audited, per mille. |
@@ -93,8 +93,8 @@ spec:
       deny: ["dev-lost-*"]
     rules:
       - name: devices-own-topics
-        action: ALLOW
-        operations: [PUBLISH, SUBSCRIBE, DELIVER, WILL]
+        action: Allow
+        operations: [Publish, Subscribe, Deliver, Will]
         topics: ["sensors/%cn/#"]
 ```
 
@@ -103,7 +103,7 @@ spec:
 1. CONNECT: with `identity`, the client must have a verified certificate identity that passes the binding, `allow`
    and `deny`. The client id must not match `denyIds` and, when `allowIds` is set, must match it; the same for
    usernames. The Will topic is checked as a `WILL` operation.
-2. A topic operation: a matching `DENY` rule denies; otherwise a matching `ALLOW` rule allows; otherwise `default`.
+2. A topic operation: a matching `Deny` rule denies; otherwise a matching `Allow` rule allows; otherwise `default`.
 3. QoS above `maxQos`, or a retained message with `allowRetain: false`, is denied.
 4. A rate limit that is spent denies the PUBLISH.
 
@@ -142,7 +142,7 @@ The API server refuses a policy when a field breaks the constraints above, inclu
 | a topic filter starting with `$share/`, `$queue/`, `$delayed/` or `$exclusive/` | write the filter without its $share/<group>/, $queue/, $delayed/<seconds>/ or $exclusive/ prefix |
 | a client id or username with `*` other than at the end | `should match` the client pattern |
 | two rules or two rate limits with the same `name` | `Duplicate value` |
-| a rate limit with `requests`, `periodMs` or `burst` of 0 | `should be greater than or equal to 1` |
+| a rate limit with `requests` or `burst` of 0 | `should be greater than or equal to 1` |
 | two `targetRefs` with the same kind and name | targetRefs must be unique by kind and name |
 
 A policy that passes the API server but fails the controller's compilation (for example an invalid `identity` pattern)
@@ -186,7 +186,7 @@ spec:
     - kind: TCPRoute
       name: broker
   mqtt:
-    default: DENY
+    default: Deny
     clients:
       allowIds: ["dev*", "backend-*"]
       denyIds: ["dev-lost-0042"]
@@ -194,23 +194,23 @@ spec:
     allowRetain: false
     rules:
       - name: devices-own-topics
-        action: ALLOW
-        operations: [PUBLISH, SUBSCRIBE, DELIVER, WILL]
+        action: Allow
+        operations: [Publish, Subscribe, Deliver, Will]
         topics: ["sensors/%c/#"]
       - name: backend-reads-all
-        action: ALLOW
-        operations: [SUBSCRIBE, DELIVER]
+        action: Allow
+        operations: [Subscribe, Deliver]
         topics: ["sensors/#"]
         clients: ["backend-*"]
       - name: no-firmware-from-devices
-        action: DENY
-        operations: [PUBLISH]
+        action: Deny
+        operations: [Publish]
         topics: ["sensors/+/firmware/#"]
     rateLimits:
       - name: per-device
-        key: CLIENT_ID
+        key: ClientID
         requests: 10
-        periodMs: 1000
+        period: 1s
         burst: 20
     audit:
       allows: true

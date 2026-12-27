@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
+use fastwaf_controller::crd::parse_duration_ms;
 use fastwaf_core::{Digest, RateLimitIr, RateLimitKey, SnapshotError};
 use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
 use fastwaf_gw_model::http::{HttpAttachmentIr, HttpListenerIr, HttpRouteIr, hosts_intersect};
@@ -1480,6 +1481,22 @@ fn resolve_backends<'a>(
     (cond, out)
 }
 
+/// The spelling the snapshot has for a value of the policy.
+fn wire(v: &mut Value) {
+    let text = match v.as_str() {
+        Some("Allow") => "ALLOW",
+        Some("Deny") => "DENY",
+        Some("Publish") => "PUBLISH",
+        Some("Subscribe") => "SUBSCRIBE",
+        Some("Deliver") => "DELIVER",
+        Some("Will") => "WILL",
+        Some("ClientID") => "CLIENT_ID",
+        Some("ClientIP") => "SOURCE_IP",
+        _ => return,
+    };
+    *v = text.into();
+}
+
 fn mqtt_policy(value: &Value, default_allow: bool) -> Result<MqttPolicyIr, String> {
     let mut base = json!({
         "default": if default_allow { "ALLOW" } else { "DENY" },
@@ -1506,6 +1523,22 @@ fn mqtt_policy(value: &Value, default_allow: bool) -> Result<MqttPolicyIr, Strin
     } else if !value.is_null() {
         return Err("spec.mqtt must be an object".into());
     }
+    wire(&mut base["default"]);
+    for rule in base
+        .get_mut("rules")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(action) = rule.get_mut("action") {
+            wire(action);
+        }
+        rule.get_mut("operations")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .for_each(wire);
+    }
     if let Some(limits) = base.get_mut("rateLimits").and_then(Value::as_array_mut) {
         for l in limits {
             let unset = l
@@ -1514,6 +1547,17 @@ fn mqtt_policy(value: &Value, default_allow: bool) -> Result<MqttPolicyIr, Strin
             if unset && let Some(requests) = l.get("requests").cloned() {
                 l["burst"] = requests;
             }
+            let Some(l) = l.as_object_mut() else { continue };
+            if let Some(key) = l.get_mut("key") {
+                wire(key);
+            }
+            let name = l.get("name").and_then(Value::as_str).unwrap_or_default();
+            let period = l.get("period").and_then(Value::as_str);
+            let ms = period.and_then(parse_duration_ms).ok_or_else(|| {
+                format!("spec.mqtt.rateLimits {name:?}: period must be a duration, such as 1s")
+            })?;
+            l.remove("period");
+            l.insert("periodMs".into(), ms.into());
         }
     }
     let p: MqttPolicyIr = serde_json::from_value(base).map_err(|e| e.to_string())?;
@@ -1749,10 +1793,14 @@ struct LimitsSpec {
     max_connections: Option<u32>,
     max_connections_per_source: Option<u32>,
     connection_rate_per_source: Option<RateSpec>,
+    #[serde(rename = "allowCIDRs")]
     allow_cidrs: Option<Vec<String>>,
+    #[serde(rename = "denyCIDRs")]
     deny_cidrs: Option<Vec<String>>,
-    idle_timeout_ms: Option<u32>,
-    write_stall_timeout_ms: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    idle_timeout: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    write_stall_timeout: Option<u32>,
     socket_buffer_bytes: Option<u32>,
     max_silent_connections_per_source: Option<u32>,
     max_memory_percent_per_source: Option<u8>,
@@ -1762,7 +1810,7 @@ struct LimitsSpec {
 #[serde(rename_all = "camelCase")]
 struct RateSpec {
     requests: u32,
-    period_ms: u64,
+    period: String,
     burst: Option<u32>,
 }
 
@@ -1771,7 +1819,8 @@ struct RateSpec {
 struct UdpSpec {
     max_sessions: Option<u32>,
     max_sessions_per_source: Option<u32>,
-    idle_timeout_ms: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    idle_timeout: Option<u32>,
     max_datagram_bytes: Option<u32>,
     reply_ratio: Option<u32>,
     reply_allowance_bytes: Option<u32>,
@@ -1827,20 +1876,25 @@ fn apply_listener_policy(
             name: "connectionRatePerSource".into(),
             key: RateLimitKey::ClientIp,
             requests: r.requests,
-            period_ms: r.period_ms,
+            period_ms: parse_duration_ms(&r.period).ok_or_else(|| {
+                format!(
+                    "spec.limits.connectionRatePerSource.period: {:?} is not a duration, such as 1s",
+                    r.period
+                )
+            })?,
             burst: r.burst.filter(|b| *b > 0).unwrap_or(r.requests),
         });
     }
     if let Some(v) = &spec.allow_cidrs {
-        out.allow_cidrs = cidrs(v, "allowCidrs")?;
+        out.allow_cidrs = cidrs(v, "allowCIDRs")?;
     }
     if let Some(v) = &spec.deny_cidrs {
-        out.deny_cidrs = cidrs(v, "denyCidrs")?;
+        out.deny_cidrs = cidrs(v, "denyCIDRs")?;
     }
-    if let Some(v) = spec.idle_timeout_ms {
+    if let Some(v) = spec.idle_timeout {
         out.idle_timeout_ms = v;
     }
-    if let Some(v) = spec.write_stall_timeout_ms {
+    if let Some(v) = spec.write_stall_timeout {
         out.write_stall_ms = v;
     }
     if let Some(v) = spec.socket_buffer_bytes {
@@ -1862,7 +1916,7 @@ fn apply_listener_policy(
         if let Some(v) = u.max_sessions_per_source {
             udp.max_sessions_per_source = v;
         }
-        if let Some(v) = u.idle_timeout_ms {
+        if let Some(v) = u.idle_timeout {
             udp.idle_ms = v;
         }
         if let Some(v) = u.max_datagram_bytes {

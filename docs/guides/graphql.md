@@ -18,13 +18,13 @@ spec:
         maxDepth: 10
         maxCost: 5000
         fieldCosts: {Query.search: 50}
-        unknownField: block
+        unknownField: Block
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafApiSpec
 metadata: {name: orders-graphql, namespace: shop}
 spec:
-  type: graphqlSchema
+  type: GraphQLSchema
   document: |
     type Query {
       order(id: ID!): Order
@@ -48,7 +48,7 @@ everything below it.
 ## Schema
 
 The schema is optional. With it FastWAF knows which fields are lists and reports fields that do not exist
-(`unknownField`: `log` or `block`). Store it in a `FastWafApiSpec` of type `graphqlSchema`; a schema that does not fit as
+(`unknownField`: `Log` or `Block`). Store it in a `FastWafApiSpec` of type `GraphQLSchema`; a schema that does not fit as
 text goes into `gzip`. After a schema change, apply the object again.
 
 Introspection is refused unless `introspection: true`. A request that names a stored query only by its hash is refused

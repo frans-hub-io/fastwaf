@@ -7,7 +7,7 @@ and will be measured on a corpus that was not used for tuning.
 
 ## Results
 
-Default profile: `mode: enforce-known`, embedded CRS v4.31.0 at paranoia level 1 for detection and blocking,
+Default profile: `mode: EnforceKnown`, embedded CRS v4.31.0 at paranoia level 1 for detection and blocking,
 inbound threshold 5, every limit and every other setting at its default, including the
 [defaults for browser traffic](../concepts/signatures.md#defaults-for-browser-traffic). No OpenAPI document, no
 exclusions. Measured on 2026-12-17 on the release build of the 0.1.0 release candidate `0.1.0-rc.5` (the
@@ -143,6 +143,6 @@ numbers should be read as a property of either engine.
 ## Reading the number
 
 - A false positive in this corpus is a request that a real browser sent to a real site. On your traffic the rate
-  depends on which of these patterns your applications produce; run new policies in `monitor` mode first
+  depends on which of these patterns your applications produce; run new policies in `Monitor` mode first
   ([First policy](../getting-started/first-policy.md)) and tune with narrow exclusions.
 - The 403 rate follows the corpus's own rule. For an operator any block is a false positive, so both are given.

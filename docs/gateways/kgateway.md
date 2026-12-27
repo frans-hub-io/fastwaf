@@ -98,7 +98,7 @@ cluster; see [TLS between the gateway and the data plane](../operations/gateway-
 
 ## Limitations
 
-- kgateway's `ext_proc` has no shadow mode: `shadow: true` runs inline in monitor mode (with a warning).
+- kgateway's `ext_proc` has no shadow mode: `mode: Shadow` runs inline in monitor mode (with a warning).
 - A route-rule `sectionName` is not expressed: the `TrafficPolicy` covers the whole route (the data plane still applies the
   policy per effective merge). Reported as `glue.sectionNameWidened`.
 - Active health checks cannot target the data-plane admin port; only passive outlier detection is configured.
@@ -117,8 +117,8 @@ controller checks for such extensions on every pass (at least every `reconcile.r
 - An extension is checked when its `extProc` or `extAuth` `grpcService.backendRef` is the data-plane Service
   (name, namespace and gRPC port, 9002 by default). It is reported when it fails open (`extProc.failOpen` true or
   left out; `extAuth.failOpen: true`, since kgateway's `extAuth` default is `false`) and a `TrafficPolicy` that
-  attaches it covers traffic whose effective FastWAF policy is `failClosed`, or no FastWAF policy covers that
-  traffic. A `failOpen: true` extension in front of routes whose policies are all `failOpen` is not reported.
+  attaches it covers traffic whose effective FastWAF policy is `FailClosed`, or no FastWAF policy covers that
+  traffic. A `failOpen: true` extension in front of routes whose policies are all `FailOpen` is not reported.
 - The API server fills in the CRD default, so in a cluster an extension without the field reads as `failOpen: true`.
   `fastwaf glue` and `fastwaf compile` read the files as written and report a missing `failOpen` in every case.
 

@@ -40,6 +40,22 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 -
   `tls.gateway.clientSans`.
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
 
+### From 0.4 to 0.5
+
+The objects of FastWAF have a new format, `v1beta1`: one spelling for all values, durations as `10m` instead of numbers, and a
+few fields in another place. The old format is not read any more. Convert your manifests before the upgrade:
+
+```sh
+kubectl get fastwafpolicies,fastwafapispecs,fastwafrulesets,fastwafinstallations -A -o yaml > old.yaml
+fastwaf migrate v1beta1 --file old.yaml --out new.yaml
+```
+
+1. Read the report and correct what it names; see [fastwaf migrate v1beta1](../reference/cli.md#fastwaf-migrate-v1beta1). Add
+   the objects of FastWAF's own gateway and of the console if you use them.
+2. Try the result: `fastwaf compile` with the new version accepts the same files as the controller.
+3. Upgrade the chart and apply `new.yaml` directly after it. The data plane keeps its last snapshot until then.
+4. In your Helm values, `cvePacks.packs.<pack>.stage` and `feed.*.stage` are now `action` with `Block` or `Log`.
+
 ### From 0.2 to 0.3
 
 - The HTTP requests of one client may hold at most 25 % of the memory budget of a proxy of FastWAF's own gateway. When a
@@ -102,6 +118,6 @@ is now `builtin`.
 
 ## Before you upgrade
 
-1. Put new policies and mode changes in `monitor` first; do not combine them with an upgrade.
+1. Put new policies and mode changes in `Monitor` first; do not combine them with an upgrade.
 2. Check `fastwaf_controller_dataplanes{state="in_sync"}` equals the number of data-plane pods before and after.
 3. Watch `fastwaf_snapshot_apply_total{result="error"}` and the alerts below.

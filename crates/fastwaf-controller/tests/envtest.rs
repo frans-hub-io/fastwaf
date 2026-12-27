@@ -428,7 +428,7 @@ async fn envtest_suite() {
             "shop",
             "orders-api",
             route_target("orders"),
-            json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
+            json!({"mode": "EnforceKnown", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
         )
         .await;
         wait_condition(
@@ -563,13 +563,13 @@ async fn envtest_suite() {
             "infra",
             "edge",
             gw_target("public-eg"),
-            json!({"mode": "monitor", "failureMode": "failOpen", "limits": {"maxHeaders": 50}}),
+            json!({"mode": "Monitor", "failureMode": "FailOpen", "limits": {"maxHeaders": 50}}),
         )
         .await;
         apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
-            "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "monitor", "failureMode": "failOpen", "limits": {"maxHeaders": 50}},
+            "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "Monitor", "failureMode": "FailOpen", "limits": {"maxHeaders": 50}},
                      "overrides": {"signatures": {"inboundThreshold": 7}}}})).await;
-        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"mode": "strict", "bodyLimits": {"maxBodyBytes": "2Mi"}, "signatures": {"inboundThreshold": 3}})).await;
+        fwp(&e, "shop", "orders-api", route_target("orders"), json!({"mode": "Strict", "bodyLimits": {"maxBodyBytes": "2Mi"}, "signatures": {"inboundThreshold": 3}})).await;
         wait_condition(
             &c,
             "infra",
@@ -627,7 +627,7 @@ async fn envtest_suite() {
             "shop",
             "orders-late",
             route_target("orders"),
-            json!({"mode": "monitor"}),
+            json!({"mode": "Monitor"}),
         )
         .await;
         let (_, _, _, msg) = wait_condition(
@@ -751,7 +751,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             wait_condition(
@@ -816,9 +816,9 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known",
+                json!({"mode": "EnforceKnown",
                        "bodyLimits": {"allowedContentTypes": ["text/*", "application/*+json"]},
-                       "limits": {"json": {"caseVariantKeys": "ignore"}}}),
+                       "limits": {"json": {"caseVariantKeys": "Ignore"}}}),
             )
             .await;
             let ir = eventually("content types in the sink", || async {
@@ -839,7 +839,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             eventually("content types back to the default", || async {
@@ -858,7 +858,7 @@ async fn envtest_suite() {
             apply(&c, rule_set(STRAPI_PACK, false)).await;
             let route_settings = |extra: Value| {
                 let mut v = json!({
-                    "mode": "enforce-known",
+                    "mode": "EnforceKnown",
                     "openapi": {"sources": [{"name": "cms", "inline": CMS_SPEC}]},
                     "signatures": {"typeAware": true},
                     "virtualPatchRefs": [{"name": "strapi", "namespace": CONTROLLER_NS}]
@@ -939,8 +939,8 @@ async fn envtest_suite() {
                         "inboundThreshold": 1000
                     },
                     "staticRules": [
-                        {"name": "cms", "action": "allow", "comment": "trusted CMS route", "match": {"paths": [{"type": "PathPrefix", "value": "/api"}]}},
-                        {"name": "office", "action": "allow", "comment": "office range", "match": {"sourceCIDRs": ["198.51.100.0/24"]}}
+                        {"name": "cms", "action": "Allow", "comment": "trusted CMS route", "match": {"paths": [{"type": "PathPrefix", "value": "/api"}]}},
+                        {"name": "office", "action": "Allow", "comment": "office range", "match": {"sourceCIDRs": ["198.51.100.0/24"]}}
                     ]
                 }}})).await;
             wait_condition(
@@ -1023,7 +1023,7 @@ async fn envtest_suite() {
             .await;
 
             apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
-                "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "enforce-known"},
+                "spec": {"targetRefs": gw_target("public-eg"), "defaults": {"mode": "EnforceKnown"},
                          "overrides": {"virtualPatchOverrides": {"disabledRules": []}}}})).await;
             eventually("Gateway overrides re-enable the rule", || async {
                 let p = sink_compiled(&sink, "orders")?;
@@ -1150,7 +1150,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             delete(
@@ -1196,7 +1196,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             apply(&c, rule_set(STRAPI_PACK, true)).await;
@@ -1259,7 +1259,7 @@ async fn envtest_suite() {
                 "infra",
                 "edge",
                 gw_target("public-eg"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             fwp(
@@ -1267,7 +1267,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known", "virtualPatchDefaults": false}),
+                json!({"mode": "EnforceKnown", "virtualPatchDefaults": false}),
             )
             .await;
             let compiled = eventually("route opt-out, Gateway level keeps the pack", || async {
@@ -1303,7 +1303,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known", "virtualPatchOverrides": {"disabledPacks": ["strapi"]}}),
+                json!({"mode": "EnforceKnown", "virtualPatchOverrides": {"disabledPacks": ["strapi"]}}),
             )
             .await;
             eventually("disabledPacks turns the installed pack off", || async {
@@ -1333,7 +1333,7 @@ async fn envtest_suite() {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known"}),
+                json!({"mode": "EnforceKnown"}),
             )
             .await;
             eventually("the pack is back on the route", || async {
@@ -1442,7 +1442,7 @@ async fn envtest_suite() {
         "an Enterprise field is LicenseRequired and the Community subset applies",
         {
             fwp(&e, "shop", "orders-api", route_target("orders"), json!({
-            "mode": "monitor",
+            "mode": "Monitor",
             "openapi": {"sources": [{"name": "remote", "url": {"url": "https://example.com/openapi.json"}}]}
         }))
         .await;
@@ -1585,7 +1585,7 @@ async fn envtest_suite() {
             "infra",
             "edge-istio",
             gw_target("public-istio"),
-            json!({"failureMode": "failOpen"}),
+            json!({"failureMode": "FailOpen"}),
         )
         .await;
         let ef = eventually("EnvoyFilter", || {
@@ -1618,7 +1618,7 @@ async fn envtest_suite() {
             )
         })
         .await;
-        fwp(&e, "infra", "edge-istio-https", json!([{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "public-istio", "sectionName": "https"}]), json!({"mode": "monitor"})).await;
+        fwp(&e, "infra", "edge-istio-https", json!([{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "public-istio", "sectionName": "https"}]), json!({"mode": "Monitor"})).await;
         eventually("merged EnvoyFilter with per-listener entries", || async {
             let ef = get(
                 &c,
@@ -1787,7 +1787,7 @@ async fn envtest_suite() {
             "shop",
             "orders-api",
             route_target("orders"),
-            json!({"mode": "monitor"}),
+            json!({"mode": "Monitor"}),
         )
         .await;
         wait_condition(
@@ -1831,7 +1831,7 @@ async fn envtest_suite() {
             "shop",
             "orders-api",
             route_target("orders"),
-            json!({"mode": "strict"}),
+            json!({"mode": "Strict"}),
         )
         .await;
         let (_, _, epoch_b, _) = eventually("ctl-b publishes with a higher epoch", || async {
@@ -1914,7 +1914,7 @@ async fn envtest_suite() {
             "shop",
             "orders-api",
             route_target("orders"),
-            json!({"mode": "monitor"}),
+            json!({"mode": "Monitor"}),
         )
         .await;
         let epoch = eventually("the sink applies the new leader's manifest", || async {
@@ -1989,7 +1989,7 @@ async fn envtest_suite() {
                 "orders-api",
                 route_target("orders"),
                 orders_remote(
-                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 1}}),
+                    json!({"responseInspection": {"bodyMode": "Buffered", "maxRatio": 1}}),
                 ),
             )
             .await;
@@ -2115,7 +2115,7 @@ async fn envtest_suite() {
                 "orders-api",
                 route_target("orders"),
                 orders_remote(
-                    json!({"responseInspection": {"bodyMode": "buffered", "maxRatio": 2},
+                    json!({"responseInspection": {"bodyMode": "Buffered", "maxRatio": 2},
                                      "bodyLimits": {"maxBodyBytes": "4Mi"}}),
                 ),
             )
@@ -2255,8 +2255,7 @@ async fn envtest_suite() {
                 "orders-api",
                 route_target("orders"),
                 orders_remote(json!({"bodyLimits": {"maxBodyBytes": "3Mi"},
-                                     "openapi": {"sources": [{"name": "orders", "url": {"url": ORDERS_URL}}],
-                                                 "violationActions": {"undefinedEndpoint": "block"}}})),
+                                     "openapi": {"sources": [{"name": "orders", "url": {"url": ORDERS_URL}, "refreshInterval": "5m"}]}})),
             )
             .await;
             let (_, _, _, msg) = wait_condition(
@@ -2270,7 +2269,7 @@ async fn envtest_suite() {
             )
             .await;
             assert!(msg.contains("frozen"), "{msg}");
-            assert!(msg.contains("violationActions"), "{msg}");
+            assert!(msg.contains("refreshInterval"), "{msg}");
             fwp(
                 &e,
                 "shop",
@@ -2461,14 +2460,14 @@ async fn listener_scoped_attachment(e: &Env, sink: &Sink) {
             "shop",
             name,
             route_target(name),
-            json!({"mode": "monitor"}),
+            json!({"mode": "Monitor"}),
         )
         .await;
     }
     for (name, listener, mode) in [
-        ("amb-a", "amb-a", "strict"),
-        ("amb-b", "amb-b", "monitor"),
-        ("tenants", "tenants", "strict"),
+        ("amb-a", "amb-a", "Strict"),
+        ("amb-b", "amb-b", "Monitor"),
+        ("tenants", "tenants", "Strict"),
     ] {
         apply(
             &c,
@@ -2569,7 +2568,7 @@ async fn listener_scoped_attachment(e: &Env, sink: &Sink) {
 }
 
 /// Remote sources that keep their last good document (a stand-in for the Enterprise
-/// fetchers) and `violationActions`, with a valid license for both features.
+/// fetchers) with a valid license, and `openapi.violations`.
 async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
     let c = e.cluster.client.clone();
     let cc = e.cluster.controller_client.clone();
@@ -2602,14 +2601,14 @@ async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
     .await;
 
     step!(
-        "remote sources refresh on their interval, keep the last good document and report their state; violationActions reach the data plane",
+        "remote sources refresh on their interval, keep the last good document and report their state; violation actions reach the data plane",
         {
             clock.set("2027-06-01T00:00:00Z");
             license_secret(
                 e,
                 Some(&TestEntitlements::license(
                     "lic-test-2",
-                    &["openapi.remoteSources", "openapi.violationActions"],
+                    &["openapi.remoteSources"],
                     "2030-01-01T00:00:00Z",
                 )),
             )
@@ -2622,7 +2621,7 @@ async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
                 "orders-api",
                 route_target("orders"),
                 json!({"openapi": {"sources": [{"name": "orders", "url": {"url": REMOTE_URL}, "refreshInterval": "2s"}],
-                                   "violationActions": {"undefinedEndpoint": "block", "undefinedParameter": "log"}}}),
+                                   "violations": {"undefinedEndpoint": {"action": "Block"}, "undefinedParameter": {"action": "Log"}}}}),
             )
             .await;
             wait_condition(
@@ -2755,8 +2754,8 @@ async fn rate_limits_enforced(e: &Env, sink: &Sink) {
         route_target("orders"),
         json!({
             "rateLimits": [
-                {"name": "per-client", "key": "clientIP", "requests": 2, "period": "1m"},
-                {"name": "per-key", "key": "apiKey", "identity": {"apiKey": {"header": "x-api-key"}}, "requests": 100}
+                {"name": "per-client", "key": "ClientIP", "requests": 2, "period": "1m"},
+                {"name": "per-key", "key": "APIKey", "identity": {"apiKey": {"header": "x-api-key"}}, "requests": 100}
             ]
         }),
     )
@@ -2842,7 +2841,7 @@ async fn scoped_installation(e: &Env, sink: &Sink) {
             "shop",
             "orders-api",
             route_target("orders"),
-            json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
+            json!({"mode": "EnforceKnown", "bodyLimits": {"maxBodyBytes": "2Mi"}}),
         )
         .await;
         let (_, _, _, msg) = wait_condition(
@@ -2906,7 +2905,7 @@ async fn scoped_installation(e: &Env, sink: &Sink) {
                 "shop",
                 "orders-api",
                 route_target("orders"),
-                json!({"mode": "enforce-known", "bodyLimits": {"maxBodyBytes": "8Mi"}}),
+                json!({"mode": "EnforceKnown", "bodyLimits": {"maxBodyBytes": "8Mi"}}),
             )
             .await;
             let (_, _, _, msg) = wait_condition(
@@ -3024,7 +3023,7 @@ async fn scoped_installation(e: &Env, sink: &Sink) {
     step!(
         "file sources are limited to the policy's namespace directory",
         {
-            let file = |path: &str| json!({"mode": "enforce-known", "openapi": {"sources": [{"name": "orders", "file": {"path": path}}]}});
+            let file = |path: &str| json!({"mode": "EnforceKnown", "openapi": {"sources": [{"name": "orders", "file": {"path": path}}]}});
             fwp(
                 e,
                 "shop",
@@ -3420,7 +3419,7 @@ async fn configuration_objects(e: &Env, sink: &Sink) {
         "shop",
         "orders-api",
         route_target("orders"),
-        json!({"mode": "strict", "openapi": {"sources": [{"name": "orders", "apiSpecRef": {"name": "orders-api"}}]}}),
+        json!({"mode": "Strict", "openapi": {"sources": [{"name": "orders", "apiSpecRef": {"name": "orders-api"}}]}}),
     )
     .await;
     let served = eventually("the policy with its API model is served", || async {
@@ -3432,7 +3431,7 @@ async fn configuration_objects(e: &Env, sink: &Sink) {
     let installation = |spec: Value| json!({"apiVersion": FWP, "kind": "FastWafInstallation", "metadata": {"name": "default"}, "spec": spec});
     apply(
         &c,
-        installation(json!({"engine": {"queueTimeoutMillis": 77}, "audit": {"stdout": false}})),
+        installation(json!({"engine": {"queueTimeout": "77ms"}, "audit": {"stdout": false}})),
     )
     .await;
     eventually("the installation is accepted", || async {
@@ -3453,13 +3452,13 @@ async fn configuration_objects(e: &Env, sink: &Sink) {
             .clone()
     };
     assert_ne!(
-        source_of("engine.queueTimeoutMillis"),
-        source_of("engine.wallCeilingMillis")
+        source_of("engine.queueTimeout"),
+        source_of("engine.wallCeiling")
     );
 
     apply(
         &c,
-        installation(json!({"clientIp": {"default": {"trustedProxies": ["198.51.100.0/99"], "trustedHops": 1}}})),
+        installation(json!({"clientAddress": {"default": {"trustedProxies": ["198.51.100.0/99"], "trustedHops": 1}}})),
     )
     .await;
     eventually("an invalid installation is reported", || async {
@@ -3546,19 +3545,19 @@ async fn inspection_fields_are_validated(e: &Env) {
     };
     for (defaults, why) in [
         (
-            json!({"responseInspection": {"bodyMode": "buffered", "dlp": {"rules": [{"name": "a", "detect": "secrets", "pattern": {"regex": "a"}, "action": "mask"}]}}}),
+            json!({"responseInspection": {"bodyMode": "Buffered", "dlp": {"rules": [{"name": "a", "detect": "Secrets", "pattern": {"regex": "a"}, "action": "Mask"}]}}}),
             "a detector and a pattern",
         ),
         (
-            limit(json!({"key": "apiKey"})),
+            limit(json!({"key": "APIKey"})),
             "an API key without its place",
         ),
         (
-            limit(json!({"key": "clientIP", "identity": {"apiKey": {"header": "X-Api-Key"}}})),
+            limit(json!({"key": "ClientIP", "identity": {"apiKey": {"header": "X-Api-Key"}}})),
             "identity with an address key",
         ),
         (
-            limit(json!({"key": "apiKey", "identity": {"apiKey": {"header": "a", "query": "b"}}})),
+            limit(json!({"key": "APIKey", "identity": {"apiKey": {"header": "a", "query": "b"}}})),
             "a header and a query parameter",
         ),
         (
@@ -3570,12 +3569,12 @@ async fn inspection_fields_are_validated(e: &Env) {
             "an issuer without audiences",
         ),
         (
-            json!({"ipReputation": {"categories": {"a": {"action": "tag"}}}}),
+            json!({"ipReputation": {"categories": {"a": {"action": "Tag"}}}}),
             "a tag action without a tag",
         ),
         (
-            json!({"ddosProtection": {"mode": "other"}}),
-            "an unknown mode",
+            json!({"ddosProtection": {"action": "other"}}),
+            "an unknown action",
         ),
     ] {
         let o = json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "a", "namespace": "shop"},
@@ -3583,14 +3582,14 @@ async fn inspection_fields_are_validated(e: &Env) {
         assert!(dry_run(o).await.is_err(), "admitted: {why}");
     }
     for spec in [
-        json!({"type": "protobufDescriptorSet", "document": "x"}),
-        json!({"type": "graphqlSchema"}),
+        json!({"type": "ProtobufDescriptorSet", "document": "x"}),
+        json!({"type": "GraphQLSchema"}),
     ] {
         let o = json!({"apiVersion": FWP, "kind": "FastWafApiSpec", "metadata": {"name": "a", "namespace": "shop"}, "spec": spec});
         assert!(dry_run(o).await.is_err());
     }
     let o = json!({"apiVersion": FWP, "kind": "FastWafRuleSet", "metadata": {"name": "a", "namespace": "shop"},
-                   "spec": {"type": "ipReputation"}});
+                   "spec": {"type": "IPReputation"}});
     assert!(dry_run(o).await.is_err());
 }
 
@@ -3726,7 +3725,7 @@ async fn refs_rechecked_and_glue_restored(e: &Env) {
         "shop",
         "orders-api",
         route_target("orders"),
-        json!({"mode": "monitor"}),
+        json!({"mode": "Monitor"}),
     )
     .await;
     wait_condition(

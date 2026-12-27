@@ -146,7 +146,8 @@ struct ExternalSpec {
     response_headers: Vec<String>,
     sign_in_url: Option<String>,
     return_parameter: Option<String>,
-    timeout_seconds: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::seconds")]
+    timeout: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -169,7 +170,8 @@ struct IssuerSpec {
     audiences: Vec<String>,
     algorithms: Option<Vec<JwtAlgorithmIr>>,
     jwks: JwksSpec,
-    clock_skew_seconds: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::seconds")]
+    clock_skew: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +227,8 @@ struct OidcSpec {
     callback_path: Option<String>,
     logout_path: Option<String>,
     after_logout_url: Option<String>,
-    session_seconds: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::seconds")]
+    session_duration: Option<u32>,
     #[serde(default)]
     claim_headers: Vec<ClaimHeaderIr>,
     #[serde(default)]
@@ -347,7 +350,7 @@ fn jwt(spec: JwtSpec, fetch: &FetchIr, ports: &mut BTreeSet<u16>) -> Result<JwtI
             audiences: s.audiences,
             algorithms,
             keys,
-            clock_skew_seconds: s.clock_skew_seconds.unwrap_or(DEFAULT_CLOCK_SKEW_SECONDS),
+            clock_skew_seconds: s.clock_skew.unwrap_or(DEFAULT_CLOCK_SKEW_SECONDS),
         });
     }
     let sources = match spec.token_sources {
@@ -408,7 +411,7 @@ fn oidc(spec: OidcSpec, fetch: &FetchIr, ports: &mut BTreeSet<u16>) -> Result<Oi
             .unwrap_or_else(|| "/oauth2/callback".into()),
         logout_path: spec.logout_path.unwrap_or_else(|| "/oauth2/logout".into()),
         after_logout: spec.after_logout_url,
-        session_seconds: spec.session_seconds.unwrap_or(8 * 3600),
+        session_seconds: spec.session_duration.unwrap_or(8 * 3600),
         claim_headers: claims(spec.claim_headers),
         forward_access_token: spec.forward_access_token,
     })
@@ -431,7 +434,7 @@ fn external(spec: ExternalSpec, ns: &str) -> (ExternalIr, BackendRef) {
         response_headers: lower(spec.response_headers),
         sign_in: spec.sign_in_url,
         return_parameter: spec.return_parameter.unwrap_or_else(|| "rd".into()),
-        timeout_ms: spec.timeout_seconds.unwrap_or(5).saturating_mul(1000),
+        timeout_ms: spec.timeout.unwrap_or(5).saturating_mul(1000),
     };
     let service = BackendRef {
         group: String::new(),

@@ -45,9 +45,9 @@ the rule when the rule has a `name`; the listener and the host come from the met
 - **Requests without a known route** (a route the controller has not seen yet, a `VirtualService` you wrote yourself, a
   route of a `ListenerSet`) run the policy of the filter: that of the Gateway or listener, or, without one, the
   installation's `unmapped.action`, the baseline policy by default.
-- **One filter, one set of gateway settings.** The filter fails open only when every policy on it is `failOpen`; a
-  `failOpen` policy next to a `failClosed` one gets a warning. The message timeout is the longest one, the request body
-  is buffered when any policy buffers it, and `shadow` uses the observability mode only when every policy is `shadow`.
+- **One filter, one set of gateway settings.** The filter fails open only when every policy on it is `FailOpen`; a
+  `FailOpen` policy next to a `FailClosed` one gets a warning. The message timeout is the longest one, the request body
+  is buffered when any policy buffers it, and the observability mode is used only when every policy has the mode `Shadow`.
   Route-level policies raise the buffer up to the [ceiling](index.md#what-the-controller-always-writes). Each policy's
   own mode and limits still apply in the data plane. On a Gateway with a filter, requests of routes without any policy
   also pass through the data plane, which lets them through without inspection.
@@ -108,9 +108,9 @@ What this path does and does not do:
   checks run the baseline policy of the data plane (see
   [Mapping a request to a policy](../concepts/architecture.md#mapping-a-request-to-a-policy), `unmapped.action`).
   Per-route policies and the `FastWafPolicy` of your Gateway do not apply on this path in 0.1.
-- **Failure mode.** The provider's `failOpen` (and `statusOnError` when it is `false`) decides what happens when the data plane cannot be reached or has no
-  snapshot yet; keep it `false` unless the policy is `failOpen`.
-- **Not available:** `shadow`, WebSocket mode override (the handshake is checked, frames never are), the generated
+- **Failure mode.** The provider's `FailOpen` (and `statusOnError` when it is `false`) decides what happens when the data plane cannot be reached or has no
+  snapshot yet; keep it `false` unless the policy is `FailOpen`.
+- **Not available:** the mode `Shadow`, WebSocket mode override (the handshake is checked, frames never are), the generated
   `DestinationRule` with outlier detection, and the `x-fastwaf-binding` mapping.
 
 For the same protocol on gateways that implement the Gateway API `ExternalAuth` filter see
@@ -159,7 +159,7 @@ the mesh). See [TLS between the gateway and the data plane](../operations/gatewa
 
 ## Limitations
 
-- `shadow: true` uses Envoy's observability mode and streams the request body.
+- `mode: Shadow` uses Envoy's observability mode and streams the request body.
 - Istio has no active health checks; only passive outlier detection.
 - `EnvoyFilter` is an Istio API with weaker compatibility guarantees across Istio versions; retest on upgrade.
 

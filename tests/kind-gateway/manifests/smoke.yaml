@@ -240,4 +240,4 @@ spec:
       kind: HTTPRoute
       name: web
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown

@@ -1,7 +1,7 @@
 # Verify a block
 
 This page sends a request that the policy must block and follows its request id through the system.
-Use a policy in `enforce-known` or `strict` mode (in `monitor` mode nothing is blocked).
+Use a policy in `EnforceKnown` or `Strict` mode (in `Monitor` mode nothing is blocked).
 
 ## Send an attack
 
@@ -89,7 +89,7 @@ event has the same value in `decision.reason`.
 
 | Symptom | Check |
 |---|---|
-| Policy mode is `monitor` | `kubectl get fastwafpolicy -n shop` shows the mode column |
+| Policy mode is `Monitor` | `kubectl get fastwafpolicy -n shop` shows the mode column |
 | `Programmed` is not `True` | [Conditions and reasons](../reference/conditions.md) |
 | Policy does not reach the route | the policy must target the Gateway, or the route that the request matches |
 | The request never reaches the data plane | NetworkPolicy peers in `networkPolicy.gatewaySelectors`, and the [gateway page](../gateways/index.md) |

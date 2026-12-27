@@ -19,6 +19,7 @@ use k8s_openapi::api::core::v1::ResourceRequirements;
 use tokio_util::sync::CancellationToken;
 
 pub mod certs;
+mod duration;
 mod endpoints;
 mod http;
 pub mod identity;

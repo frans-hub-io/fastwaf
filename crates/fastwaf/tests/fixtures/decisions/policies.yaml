@@ -5,7 +5,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: signatures}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     signatures: {ruleSet: crs-v4}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
@@ -15,7 +15,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: paranoid}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     signatures: {ruleSet: crs-v4, detectionParanoia: 3, blockingParanoia: 3}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
@@ -25,7 +25,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: monitor}
   defaults:
-    mode: monitor
+    mode: Monitor
     signatures: {ruleSet: crs-v4}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
@@ -35,7 +35,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: strict}
   defaults:
-    mode: strict
+    mode: Strict
     signatures: {ruleSet: crs-v4}
     openapi:
       sources:
@@ -49,14 +49,14 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: tuned}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     signatures: {ruleSet: crs-v4}
-    bodyLimits: {maxBodyBytes: 64Ki, oversizeAction: block}
+    bodyLimits: {maxBodyBytes: 64Ki, oversizeAction: Block}
     exclusions:
       - {name: search, comment: search text, families: [sqli], paths: [/search]}
     staticRules:
-      - {name: admin, action: deny, comment: not public, match: {paths: [{type: PathPrefix, value: /admin}]}}
-      - {name: health, action: allow, comment: probes, match: {paths: [{type: Exact, value: /healthz}]}}
+      - {name: admin, action: Block, comment: not public, match: {paths: [{type: PathPrefix, value: /admin}]}}
+      - {name: health, action: Allow, comment: probes, match: {paths: [{type: Exact, value: /healthz}]}}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -65,7 +65,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: custom}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     signatures:
       ruleSetRefs: [{name: shop-rules}]
     virtualPatchRefs: [{name: shop-pack}]
@@ -74,7 +74,7 @@ apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafRuleSet
 metadata: {name: shop-rules, namespace: shop}
 spec:
-  type: signatures
+  type: Signatures
   rules:
     - {id: shop.0001, severity: critical, paranoia: 1, family: custom, targets: [query.values], match: {contains: forbidden-word}}
 ---
@@ -82,7 +82,7 @@ apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafRuleSet
 metadata: {name: shop-pack, namespace: shop}
 spec:
-  type: virtualPatches
+  type: VirtualPatches
   version: 1.0.0
   product: shop
   rules:

@@ -237,6 +237,16 @@ impl Checker {
     }
 }
 
+/// Checks an object against the schema of its kind.
+pub(crate) fn check_object(schema: &Value, doc: &Value) -> SchemaReport {
+    let mut c = Checker {
+        report: SchemaReport::default(),
+        patterns: HashMap::new(),
+    };
+    c.check(schema, doc, "");
+    c.report
+}
+
 /// Checks one FastWafPolicy document against the CRD schema; `apiVersion`, `kind` and
 /// `metadata.name` are checked as the API server would.
 pub fn check_policy(doc: &Value) -> SchemaReport {
@@ -280,7 +290,7 @@ mod tests {
     fn valid_policy_passes() {
         let r = check_policy(&policy(json!({
             "targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders"}],
-            "defaults": {"mode": "monitor"},
+            "defaults": {"mode": "Monitor"},
         })));
         assert!(r.errors.is_empty(), "{r:?}");
         assert!(r.cel_rules_not_evaluated > 0);
@@ -290,7 +300,7 @@ mod tests {
     fn errors_name_the_field() {
         let r = check_policy(&policy(json!({
             "targetRefs": [],
-            "defaults": {"mode": "block", "unknownThing": 1, "signatures": {"paranoiaLevel": "high"}},
+            "defaults": {"mode": "Block", "unknownThing": 1, "signatures": {"paranoiaLevel": "high"}},
         })));
         let paths: Vec<&str> = r.errors.iter().map(|e| e.path.as_str()).collect();
         assert!(paths.contains(&"spec.targetRefs"), "{r:?}");

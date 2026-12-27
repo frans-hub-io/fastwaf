@@ -69,7 +69,7 @@ that need an explanation:
 
 | Reason | Meaning |
 |---|---|
-| `stalled` | a write to the client or the backend made no progress for `writeStallTimeoutMs`, or the connection had ended and its peer did not take the remaining data (see [Finished connections](../operations/limits.md#finished-connections)) |
+| `stalled` | a write to the client or the backend made no progress for `writeStallTimeout`, or the connection had ended and its peer did not take the remaining data (see [Finished connections](../operations/limits.md#finished-connections)) |
 | `evicted` | TCP or TLS: the listener, its TLS handshake slots or the memory budget were full and a connection that had not carried a byte was closed, or a source held more than its `maxSilentConnectionsPerSource` silent connections and its oldest silent one was closed (see [Limits](../operations/limits.md#silent-connections)); also a finished connection with unsent data that made room. UDP: a new session closed an unconfirmed session to make room ([`udp.maxUnconfirmedSessions` or `udp.maxSessions`](listenerpolicy.md#specudp), or the memory budget) |
 | `evicted_idle` | TCP or TLS: the listener or the memory budget was full and a connection without traffic for a while was closed for a new one (see [Limits](../operations/limits.md#full-listeners)). UDP: the same for a confirmed session |
 | `memory` | the [memory guard](../operations/limits.md#memory-guard) closed the connection because the container was close to its memory limit |

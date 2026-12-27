@@ -426,14 +426,14 @@ kind: FastWafPolicy
 metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
-  defaults: {mode: monitor}
+  defaults: {mode: Monitor}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
 metadata: {name: billing-api, namespace: billing}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: billing}]
-  defaults: {mode: monitor}
+  defaults: {mode: Monitor}
 "#;
 
     fn result(kind: fastwaf_core::GatewayKind) -> OfflineResult {

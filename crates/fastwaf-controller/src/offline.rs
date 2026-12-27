@@ -1424,7 +1424,7 @@ metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
 "#;
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1569,8 +1569,8 @@ metadata:
     #[tokio::test(flavor = "multi_thread")]
     async fn invalid_settings_are_reported_like_the_controller() {
         let text = POLICY.replace(
-            "mode: enforce-known",
-            "mode: enforce-known\n    signatures: {detectionParanoia: 1, blockingParanoia: 3}",
+            "mode: EnforceKnown",
+            "mode: EnforceKnown\n    signatures: {detectionParanoia: 1, blockingParanoia: 3}",
         );
         let r = run(input(&text)).await.unwrap();
         assert_eq!(r.states()[0].1, "invalid");
@@ -1588,8 +1588,8 @@ metadata:
     async fn spec_files_stand_in_for_sources_and_missing_api_specs_fail() {
         const SPEC: &str = r#"{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/orders":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
         let text = POLICY.replace(
-            "mode: enforce-known",
-            "mode: enforce-known\n    openapi:\n      sources:\n        - name: orders\n          apiSpecRef: {name: orders-openapi}",
+            "mode: EnforceKnown",
+            "mode: EnforceKnown\n    openapi:\n      sources:\n        - name: orders\n          apiSpecRef: {name: orders-openapi}",
         );
         let r = run(input(&text)).await.unwrap();
         let failures = r.failures();
@@ -1626,8 +1626,8 @@ metadata:
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stored_openapi_source_without_a_document_is_an_error() {
         let text = POLICY.replace(
-            "mode: enforce-known",
-            "mode: enforce-known\n    openapi:\n      sources:\n        - {name: orders, basePath: /api}",
+            "mode: EnforceKnown",
+            "mode: EnforceKnown\n    openapi:\n      sources:\n        - {name: orders, basePath: /api}",
         );
         let r = run(input(&text)).await.unwrap();
         let failures = r.failures();
@@ -1647,7 +1647,7 @@ metadata:
             ))
         };
         let r = run(with(
-            "{integrations: {envoyGateway: disabled}, audit: {stdout: false}}",
+            "{integrations: {envoyGateway: Disabled}, audit: {stdout: false}}",
         ))
         .await
         .unwrap();
@@ -1660,9 +1660,7 @@ metadata:
         let settings: fastwaf_ir::SettingsIr = serde_json::from_slice(settings).unwrap();
         assert_eq!(settings.runtime.unwrap().audit_stdout, Some(false));
 
-        let r = run(with("{engine: {queueTimeoutMillis: 0}}"))
-            .await
-            .unwrap();
+        let r = run(with("{engine: {queueTimeout: 0s}}")).await.unwrap();
         assert!(
             r.notes
                 .iter()

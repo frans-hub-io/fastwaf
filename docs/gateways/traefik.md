@@ -11,9 +11,9 @@ Tested with Traefik 3.7 and its Gateway API provider. Traefik has no `ext_proc`;
     - Traefik answers **401** (not 413) when the body is larger than the middleware's `maxBodySize`. The generated
       middleware sets `maxBodySize` to the policy's `maxBodyBytes`.
     - Traefik cannot fail open when the data plane is unreachable (it answers 500), and it returns the 503 of a
-      data-plane pod that has no snapshot yet. `failOpen` only applies to budget, overload and internal failures
+      data-plane pod that has no snapshot yet. `FailOpen` only applies to budget, overload and internal failures
       in a pod that has its snapshot.
-    - No shadow mode: `shadow: true` runs inline in monitor mode.
+    - No shadow mode: `mode: Shadow` runs inline in monitor mode.
     - **HTTP/3**: with a body-inspecting policy the middleware forwards the body (`forwardBody: true`), and Traefik
       3.7.20 then answers **500** to every HTTP/3 request without a body (`Request.ContentLength=-1 with nil Body` in
       the Traefik log); HTTP/3 requests with a body, and HTTP/1.1 and HTTP/2, are not affected. Nothing passes

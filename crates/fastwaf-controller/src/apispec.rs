@@ -48,11 +48,11 @@ pub const MAX_GZIP_CHARS: usize = 1_400_000;
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "has(self.document) != has(self.gzip)", "message": "exactly one of document, gzip is required"},
-    {"rule": "self.type != 'protobufDescriptorSet' || has(self.gzip)", "message": "type protobufDescriptorSet requires gzip"}
+    {"rule": "self.type != 'ProtobufDescriptorSet' || has(self.gzip)", "message": "type ProtobufDescriptorSet requires gzip"}
 ]))]
 pub struct FastWafApiSpecSpec {
-    /// `openapi` (default), `protobufDescriptorSet` (a serialized `FileDescriptorSet` with its
-    /// imports, always in `gzip`) or `graphqlSchema` (a schema in the GraphQL schema
+    /// `OpenAPI` (default), `ProtobufDescriptorSet` (a serialized `FileDescriptorSet` with its
+    /// imports, always in `gzip`) or `GraphQLSchema` (a schema in the GraphQL schema
     /// language).
     #[serde(default)]
     pub r#type: ApiSpecType,
@@ -72,14 +72,15 @@ pub struct FastWafApiSpecSpec {
 
 /// What an API description holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum ApiSpecType {
     /// An OpenAPI document.
     #[default]
+    #[serde(rename = "OpenAPI")]
     Openapi,
     /// A protobuf `FileDescriptorSet`.
     ProtobufDescriptorSet,
     /// A GraphQL schema.
+    #[serde(rename = "GraphQLSchema")]
     GraphqlSchema,
 }
 
@@ -87,9 +88,9 @@ impl ApiSpecType {
     /// CRD spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            ApiSpecType::Openapi => "openapi",
-            ApiSpecType::ProtobufDescriptorSet => "protobufDescriptorSet",
-            ApiSpecType::GraphqlSchema => "graphqlSchema",
+            ApiSpecType::Openapi => "OpenAPI",
+            ApiSpecType::ProtobufDescriptorSet => "ProtobufDescriptorSet",
+            ApiSpecType::GraphqlSchema => "GraphQLSchema",
         }
     }
 }

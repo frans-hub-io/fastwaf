@@ -483,7 +483,12 @@ pub(crate) fn check_ext_keys(
         }
         let ok = match name {
             "mode" => {
-                ext.mode = serde_json::from_value::<Mode>(value.clone()).ok();
+                ext.mode = match value.as_str() {
+                    Some("Monitor") => Some(Mode::Monitor),
+                    Some("EnforceKnown") => Some(Mode::EnforceKnown),
+                    Some("Strict") => Some(Mode::Strict),
+                    _ => None,
+                };
                 ext.mode.is_some()
             }
             "max-body" => {
@@ -509,7 +514,7 @@ pub(crate) fn check_ext_keys(
         };
         if !ok {
             let expected = match name {
-                "mode" => "monitor, enforce-known or strict",
+                "mode" => "Monitor, EnforceKnown or Strict",
                 "max-body" => "a byte count or quantity from 1 to 16Mi",
                 "rate-limit" => "a rate limit name of 1-63 characters",
                 _ => "a boolean",

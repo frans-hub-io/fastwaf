@@ -52,7 +52,7 @@ mark broker_scale_2
 k -n "$GNS" scale deploy/broker --replicas=2 > /dev/null
 sleep 60
 mark policy_patch
-k -n "$GNS" patch fastwafbrokerpolicy gates --type=json -p '[{"op":"add","path":"/spec/mqtt/rules/-","value":{"name":"deny-cl-x","action":"DENY","operations":["PUBLISH"],"topics":["cl/x"]}}]' > /dev/null
+k -n "$GNS" patch fastwafbrokerpolicy gates --type=json -p '[{"op":"add","path":"/spec/mqtt/rules/-","value":{"name":"deny-cl-x","action":"Deny","operations":["Publish"],"topics":["cl/x"]}}]' > /dev/null
 sleep 60
 victim=$(echo "$before_pods" | tr ' ' '\n' | head -1)
 echo "$victim" > "$GOUT/restarted-pod.txt"

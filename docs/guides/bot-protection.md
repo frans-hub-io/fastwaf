@@ -24,21 +24,21 @@ spec:
         - name: own-monitoring
           userAgents: ["OurMonitor/"]
           paths: ["/health"]
-          action: allow
+          action: Allow
         - name: api-tools
           paths: ["/api/*"]
-          signs: [tool]
-          action: tag
+          signs: [Tool]
+          action: Tag
           tag: tool
         - name: tools
-          signs: [noUserAgent, tool]
-          action: block
+          signs: [NoUserAgent, Tool]
+          action: Block
         - name: fake-browsers
-          signs: [fakeBrowser]
-          action: challenge
+          signs: [FakeBrowser]
+          action: Challenge
         - name: login-page
           paths: ["/login"]
-          action: challenge
+          action: Challenge
 ```
 
 ## Conditions
@@ -47,7 +47,7 @@ A rule matches when all its conditions do. A rule without conditions matches eve
 
 | Field | Matches |
 |---|---|
-| `paths` | [path patterns](../concepts/path-patterns.md). Letter case makes no difference, except for `allow`, which also needs a path that every server reads the same way |
+| `paths` | [path patterns](../concepts/path-patterns.md). Letter case makes no difference, except for `Allow`, which also needs a path that every server reads the same way |
 | `methods` | the method |
 | `userAgents` | the `User-Agent` contains the text, in any case |
 | `asns` | the autonomous system of the client; needs the network database of [country and network rules](geo.md) |
@@ -68,12 +68,12 @@ The `User-Agent` is what the client says about itself. To let a search engine th
 
 | Action | Effect |
 |---|---|
-| `allow` | skips the rules after it; all other protection still applies |
-| `log` | only records a finding |
-| `tag` | adds `tag` to the `X-Fastwaf-Tags` header of the forwarded request |
-| `score` | adds `score` to the anomaly score |
-| `challenge` | answers 403 with a page in which a browser proves itself |
-| `block` | refuses the request |
+| `Allow` | skips the rules after it; all other protection still applies |
+| `Log` | only records a finding |
+| `Tag` | adds `tag` to the `X-Fastwaf-Tags` header of the forwarded request |
+| `Score` | adds `score` to the anomaly score |
+| `Challenge` | answers 403 with a page in which a browser proves itself |
+| `Block` | refuses the request |
 
 Refused requests have the reason `bot_protection` and the rule id `bot-protection.<name>` in the audit log and in
 `fastwaf watch`.
@@ -106,6 +106,6 @@ then restart the pods.
 
 ## Roll it out
 
-1. Set all rules to `log` and look at the findings for a few days.
-2. Add `allow` rules for your own monitoring and partners.
-3. Switch the rules to `challenge` or `block` one by one.
+1. Set all rules to `Log` and look at the findings for a few days.
+2. Add `Allow` rules for your own monitoring and partners.
+3. Switch the rules to `Challenge` or `Block` one by one.

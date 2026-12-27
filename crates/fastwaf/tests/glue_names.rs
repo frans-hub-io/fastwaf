@@ -34,7 +34,7 @@ fn glue(case: &str, policy: &str, kind: &str) -> Output {
 fn policy(name: &str, namespace: &str, target: &str) -> String {
     let q = |s: &str| serde_json::to_string(s).unwrap();
     format!(
-        "apiVersion: fastwaf.franshub.io/v1alpha1\nkind: FastWafPolicy\nmetadata: {{name: {}, namespace: {}}}\nspec:\n  targetRefs: [{{group: gateway.networking.k8s.io, kind: HTTPRoute, name: {}}}]\n  defaults: {{mode: enforce-known}}\n",
+        "apiVersion: fastwaf.franshub.io/v1alpha1\nkind: FastWafPolicy\nmetadata: {{name: {}, namespace: {}}}\nspec:\n  targetRefs: [{{group: gateway.networking.k8s.io, kind: HTTPRoute, name: {}}}]\n  defaults: {{mode: EnforceKnown}}\n",
         q(name),
         q(namespace),
         q(target)

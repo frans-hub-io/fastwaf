@@ -68,7 +68,7 @@ Whoever may [watch traffic](../operations/watch.md#who-may-watch) may also read 
 Findings are in the audit log and in `fastwaf watch`. The chart's alert
 [`FastWafUnlistedPageScript`](../operations/observability.md#alerts) fires on them.
 
-`action: block` refuses such a page. Turn it on when the list has been complete for a while: a new version of the page
+`action: Block` refuses such a page. Turn it on when the list has been complete for a while: a new version of the page
 with a new script then does not reach customers until the list has it. The page is passed on while it is read, so it can
 also break off in the middle, before the script is complete.
 

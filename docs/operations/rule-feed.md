@@ -44,7 +44,7 @@ feed takes them over by name, and their rules that block today keep blocking.
 | `feed.publicKey` | | the PEM public key (Ed25519 or ECDSA P-256) the feed must be signed with |
 | `feed.stagingHours` | `24` | how long a new rule counts before it blocks, 0 to 2160 |
 | `feed.virtualPatches.packs.<name>` | | `enabled: false` leaves a pack out, `stage: count` never lets it block, `version` pins it |
-| `feed.ipReputation` | off | `enabled`, `stage`, `version` as above; `except` lists networks that are never taken from the list |
+| `feed.ipReputation` | off | `enabled`, `action`, `version` as above; `except` lists networks that are never taken from the list |
 
 ## What is checked
 

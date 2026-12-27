@@ -17,7 +17,7 @@ spec:
   scope: Namespaced
   versions:
   - additionalPrinterColumns:
-    - jsonPath: .spec.bindings[*].subject
+    - jsonPath: .spec.bindings[*].subject.name
       name: Subjects
       type: string
     - jsonPath: .metadata.creationTimestamp
@@ -70,6 +70,7 @@ spec:
                     permissions:
                       description: Permissions such as `events:read`; `events:*` is every permission of a resource, `*` all of them.
                       type: array
+                      x-kubernetes-list-type: set
                       minItems: 1
                       maxItems: 64
                       items:
@@ -90,10 +91,24 @@ spec:
                     rule: "(has(self.global) && self.global) != has(self.scopes)"
                   properties:
                     subject:
-                      description: "`user:<name>`, `group:<name>` as in the claims of the identity provider, or `token:<id>` of an API token."
-                      type: string
-                      maxLength: 256
-                      pattern: ^(user|group|token):.+$
+                      description: Who gets the role.
+                      type: object
+                      required:
+                      - kind
+                      - name
+                      properties:
+                        kind:
+                          description: "`User` or `Group`: a name as in the claims of the identity provider. `Token`: the id of an API token."
+                          type: string
+                          enum:
+                          - User
+                          - Group
+                          - Token
+                        name:
+                          description: Name or id.
+                          type: string
+                          minLength: 1
+                          maxLength: 250
                     role:
                       description: A built-in or custom role.
                       type: string
@@ -105,6 +120,7 @@ spec:
                     scopes:
                       description: Namespaces the role applies to; `*` alone is every namespace.
                       type: array
+                      x-kubernetes-list-type: set
                       minItems: 1
                       maxItems: 100
                       items:

@@ -62,7 +62,7 @@ passes, and a token that is not valid is still refused.
 | `issuers[].algorithms` | `[RS256, ES256]` | `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `EdDSA` |
 | `issuers[].jwks.inline` or `.url` | | the key set, or its `https` address |
 | `issuers[].jwks.caCertificates` | public CAs | PEM certificates to trust for `url` |
-| `issuers[].clockSkewSeconds` | 30 | 0 to 300 |
+| `issuers[].clockSkew` | `30s` | `0s` to `5m`, whole seconds |
 | `tokenSources[].type`, `.name` | `Bearer` | `Bearer`, `Header` or `Cookie`, the last two with a name |
 | `claimHeaders[].claim`, `.header` | | a claim for the backend; the client cannot set the header itself |
 | `forwardToken` | false | whether the backend gets the token that was verified; tokens in the other `tokenSources` are removed |
@@ -84,7 +84,7 @@ browsers accept only over HTTPS, so the route must be on an `HTTPS` listener.
 | `cookieName` | `fastwaf-session` | |
 | `callbackPath`, `logoutPath` | `/oauth2/callback`, `/oauth2/logout` | |
 | `afterLogoutUrl` | | where the browser goes after the logout |
-| `sessionSeconds` | 28800 | 60 to 2592000 |
+| `sessionDuration` | `8h` | `1m` to `720h`, whole seconds |
 | `claimHeaders`, `forwardAccessToken` | | as for tokens; the access token goes in `Authorization` |
 
 Register `https://<host><callbackPath>` at the provider. A rule of the route with the same login must match `GET` of both
@@ -99,7 +99,7 @@ kubectl -n shop create secret generic shop-login --type=fastwaf.franshub.io/oidc
 ```
 
 To change the cookie key without ending the sessions, keep the old one as `cookie-key-previous` for as long as
-`sessionSeconds`.
+`sessionDuration`.
 
 ## User name and password
 
@@ -138,7 +138,7 @@ It works with oauth2-proxy, Authelia, Authentik and similar services.
 | `responseHeaders` | | headers of its answer for the backend; the client cannot set them itself |
 | `signInUrl` | | where a browser goes after a 401: a path of the same host, or a URL |
 | `returnParameter` | `rd` | parameter of `signInUrl` with the address the browser wanted |
-| `timeoutSeconds` | 5 | 1 to 60 |
+| `timeout` | `5s` | `1s` to `1m`, whole seconds |
 
 The question is a `GET` without the body of the request. It has the headers `Authorization`, `Cookie`, `Accept`,
 `User-Agent` and `X-Requested-With` of the request, and `X-Forwarded-For`, `-Proto`, `-Host`, `-Uri` and `-Method`,

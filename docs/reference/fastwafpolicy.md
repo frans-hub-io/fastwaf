@@ -47,14 +47,14 @@ What a caller may reach.
 | `accessControl` | object |  |  |  |  |
 | `accessControl.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `accessControl.enumeration` | object |  |  |  | Limit of different objects for one caller. |
-| `accessControl.enumeration.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `accessControl.enumeration.action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | What happens to a request for one more: `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block` (429 with `Retry-After`). |
 | `accessControl.enumeration.objects` | integer (int64) | yes |  | min 1; max 1000 | Different objects one caller may ask for in `period`. |
 | `accessControl.enumeration.paths` | []string | yes |  | minItems 1; maxItems 32 | Path patterns of objects, such as `/invoices/{id}`. |
 | `accessControl.enumeration.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). |
-| `accessControl.enumeration.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `accessControl.enumeration.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `accessControl.enumeration.score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `accessControl.enumeration.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 | `accessControl.rules` | []object |  |  | minItems 1; maxItems 64 | Rules; every rule for the path and method of a request applies. They need `callerIdentity`, and a request without a valid token is answered with 401. |
-| `accessControl.rules[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `accessControl.rules[].action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
 | `accessControl.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods (default all but `OPTIONS`). |
 | `accessControl.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy; the audit log shows `access-control.<name>`. |
 | `accessControl.rules[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^(/(\{[^/?#*{}]+\}\|[^/?#*{}]*))*(/\*)?$` | Path pattern; `require` can compare a claim with one of its `{name}` segments. |
@@ -73,8 +73,8 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `accessControl.enumeration` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `accessControl.enumeration` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `accessControl.enumeration` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `accessControl.enumeration` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 | `accessControl.enumeration.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
 | `accessControl.rules[].require[]` | `[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1` | exactly one of values, path, field, header is required |
 | `accessControl.rules[].require[]` | `!has(self.optional) \|\| has(self.field) \|\| has(self.header)` | optional is only used with field and header |
@@ -105,7 +105,7 @@ Block response (status 400–499).
 |---|---|---|---|---|---|
 | `blockResponse` | object |  |  |  |  |
 | `blockResponse.body` | string |  |  | maxLength 8192 | Body template (≤ 8 KiB). |
-| `blockResponse.contentType` | string |  |  | one of: `json`, `html`, `text` | Block response content type. |
+| `blockResponse.contentType` | string |  |  | one of: `JSON`, `HTML`, `Text` | Block response content type. |
 | `blockResponse.status` | integer (int32) |  |  | min 400; max 499 | HTTP status, 400–499 (default 403). |
 
 Validation rules (CEL, evaluated by the API server):
@@ -123,20 +123,20 @@ Body limits.
 |---|---|---|---|---|---|
 | `bodyLimits` | object |  |  |  |  |
 | `bodyLimits.allowedContentTypes` | []string |  |  | maxItems 32 | Media ranges a request body's `Content-Type` must match when no OpenAPI operation declares the body's types: `type/subtype`, `type/*`, `type/*+suffix` or `*/*`, at most 32. Replaces the built-in list (form, multipart, JSON, XML, SOAP, gRPC, NDJSON, text/plain) as a whole. |
-| `bodyLimits.bodyMode` | string |  |  | one of: `bufferedPartial`, `streamed` | Body mode. |
+| `bodyLimits.bodyMode` | string |  |  | one of: `BufferedPartial`, `Streamed` | Body mode. |
 | `bodyLimits.decompression` | object |  |  |  | Decompression. |
 | `bodyLimits.decompression.maxBytes` | int or string |  |  |  | Largest decompressed size (default 8Mi). |
 | `bodyLimits.decompression.maxRatio` | integer (int64) |  |  | min 1; max 100000 | Largest decompression ratio (default 100). |
-| `bodyLimits.decompression.mode` | string |  |  | one of: `decompress`, `block`, `passThrough` | Decompression mode. |
+| `bodyLimits.decompression.mode` | string |  |  | one of: `Decompress`, `Block`, `PassThrough` | Decompression mode. |
 | `bodyLimits.maxBodyBytes` | int or string |  |  |  | Largest inspected body, 1Ki–16Mi (default 1Mi). |
-| `bodyLimits.oversizeAction` | string |  |  | one of: `block`, `allowUninspected` | Oversize action. |
-| `bodyLimits.oversizeComment` | string |  |  | maxLength 1024 | Why uninspected bodies are allowed (required with `allowUninspected`). |
+| `bodyLimits.oversizeAction` | string |  |  | one of: `Block`, `AllowUninspected` | Oversize action. |
+| `bodyLimits.oversizeComment` | string |  |  | maxLength 1024 | Why uninspected bodies are allowed (required with `AllowUninspected`). |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `bodyLimits` | `!has(self.oversizeAction) \|\| self.oversizeAction != 'allowUninspected' \|\| (has(self.oversizeComment) && self.oversizeComment.size() > 0)` | oversizeAction allowUninspected requires oversizeComment |
+| `bodyLimits` | `!has(self.oversizeAction) \|\| self.oversizeAction != 'AllowUninspected' \|\| (has(self.oversizeComment) && self.oversizeComment.size() > 0)` | oversizeAction AllowUninspected requires oversizeComment |
 | `bodyLimits` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
 | `bodyLimits` | `!has(self.allowedContentTypes) \|\| self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `bodyLimits.decompression` | `!has(self.maxBytes) \|\| (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))` | maxBytes must be a positive integer or quantity |
@@ -148,19 +148,19 @@ Rules for automated clients.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `botProtection` | object |  |  |  |  |
-| `botProtection.challenge` | object |  |  |  | Settings of the action `challenge`. |
+| `botProtection.challenge` | object |  |  |  | Settings of the action `Challenge`. |
 | `botProtection.challenge.difficulty` | integer (int64) |  |  | min 8; max 22 | Work for the browser, in bits (default 17); each one more doubles it. |
 | `botProtection.challenge.validity` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How long a client that solved it is not asked again (duration, default 1h, at most 168h). |
 | `botProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `botProtection.rules` | []object |  |  | minItems 1; maxItems 32 | Rules in order. |
-| `botProtection.rules[].action` | string | yes |  | one of: `allow`, `log`, `tag`, `score`, `challenge`, `block` | `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the anomaly score), `challenge` (a page in which a browser proves itself) or `block`. |
+| `botProtection.rules[].action` | string | yes |  | one of: `Allow`, `Log`, `Tag`, `Score`, `Challenge`, `Block` | `Allow` (skip the rules after it), `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score), `Challenge` (a page in which a browser proves itself) or `Block`. |
 | `botProtection.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 64 | The client is in one of these autonomous systems. Needs the network database of `geo`. |
 | `botProtection.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods. |
 | `botProtection.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `bot-protection.<name>`. |
 | `botProtection.rules[].paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns. |
-| `botProtection.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `botProtection.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
 | `botProtection.rules[].signs` | []string |  |  | minItems 1; maxItems 4 | The request shows one of these signs. |
-| `botProtection.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `botProtection.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 | `botProtection.rules[].userAgents` | []string |  |  | minItems 1; maxItems 64 | The `User-Agent` contains one of these texts, in any case. |
 
 Validation rules (CEL, evaluated by the API server):
@@ -168,8 +168,8 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `botProtection.challenge.validity` | `duration(self) >= duration('1m') && duration(self) <= duration('168h')` | validity must be between 1m and 168h |
-| `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `botProtection.rules[]` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `botProtection.rules[]` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 
 ### callerIdentity
 
@@ -208,7 +208,7 @@ Refuses requests that another site makes a browser send.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `csrf` | object |  |  |  |  |
-| `csrf.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `csrf.action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
 | `csrf.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `csrf.exemptPaths` | []string |  |  | maxItems 32 | Path patterns that other sites may post to, such as the return address of a payment or login service. |
 | `csrf.trustedOrigins` | []string |  |  | maxItems 64 | Other origins that may send such requests, as `https://app.example.com`. A host that starts with `*.` stands for all its subdomains. |
@@ -220,13 +220,20 @@ Adaptive layer-7 protection.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `ddosProtection` | object |  |  |  |  |
+| `ddosProtection.action` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
 | `ddosProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `ddosProtection.latencyPercent` | integer (int64) |  |  | min 101; max 100000 | Response time in percent of the baseline that counts as distress (default 300). |
-| `ddosProtection.learningSeconds` | integer (int64) |  |  | min 10; max 86400 | Seconds of normal traffic before the baseline is used (default 600). |
+| `ddosProtection.learningPeriod` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Normal traffic before the baseline is used (duration, default 10m). |
 | `ddosProtection.minRequestsPerSecond` | integer (int64) |  |  | min 1; max 1000000000 | A route is judged only above this many requests per second (default 50). |
-| `ddosProtection.mode` | string |  |  | one of: `monitor`, `enforce` | Mode of `ddosProtection`. |
 | `ddosProtection.ratePercent` | integer (int64) |  |  | min 101; max 100000 | Rate in percent of the baseline that counts as an attack (default 300: three times). |
-| `ddosProtection.retryAfterSeconds` | integer (int64) |  |  | min 1; max 3600 | `Retry-After` of a shed request in seconds (default 10). |
+| `ddosProtection.retryAfter` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | `Retry-After` of a shed request (duration, default 10s). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `ddosProtection.learningPeriod` | `duration(self) >= duration('10s') && duration(self) <= duration('24h')` | learningPeriod must be between 10s and 24h |
+| `ddosProtection.retryAfter` | `duration(self) >= duration('1s') && duration(self) <= duration('1h')` | retryAfter must be between 1s and 1h |
 
 ### exclusions
 
@@ -257,7 +264,7 @@ Failure mode.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
-| `failureMode` | string |  |  | one of: `failClosed`, `failOpen` |  |
+| `failureMode` | string |  |  | one of: `FailClosed`, `FailOpen` |  |
 
 ### fileScan
 
@@ -266,7 +273,7 @@ Sends uploaded files to the scanner of the installation.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `fileScan` | object |  |  |  |  |
-| `fileScan.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `fileScan.action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
 | `fileScan.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 
 ### geo
@@ -277,15 +284,15 @@ Rules on the country and the network (autonomous system) of the client.
 |---|---|---|---|---|---|
 | `geo` | object |  |  |  |  |
 | `geo.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `geo.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `block` refuses the request. |
-| `geo.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `geo.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `Block` refuses the request. |
+| `geo.rules[].action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`. |
 | `geo.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in one of these autonomous systems; 0 is an unknown one. |
 | `geo.rules[].countries` | []string |  |  | minItems 1; maxItems 250 | The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an address without a known country. |
 | `geo.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `geo.<name>`. |
 | `geo.rules[].notAsns` | []integer (int64) |  |  | minItems 1; maxItems 500 | The client is in none of these autonomous systems. An address without a known one matches, unless 0 is listed. |
 | `geo.rules[].notCountries` | []string |  |  | minItems 1; maxItems 250 | The client is in none of these countries. An address without a known country matches, unless `ZZ` is listed. |
-| `geo.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `geo.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `geo.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `geo.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 
 Validation rules (CEL, evaluated by the API server):
 
@@ -293,8 +300,8 @@ Validation rules (CEL, evaluated by the API server):
 |---|---|---|
 | `geo.rules[]` | `has(self.countries) \|\| has(self.notCountries) \|\| has(self.asns) \|\| has(self.notAsns)` | a rule needs countries, notCountries, asns or notAsns |
 | `geo.rules[]` | `!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))` | use either a list or its not form |
-| `geo.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `geo.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `geo.rules[]` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `geo.rules[]` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 
 ### ipReputation
 
@@ -304,9 +311,9 @@ Actions for client addresses on reputation lists.
 |---|---|---|---|---|---|
 | `ipReputation` | object |  |  |  |  |
 | `ipReputation.categories` | map[string]object |  |  | minProperties 1; maxProperties 64 | Action per category; categories without an entry are ignored. |
-| `ipReputation.categories.<key>.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
-| `ipReputation.categories.<key>.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `ipReputation.categories.<key>.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `ipReputation.categories.<key>.action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`. |
+| `ipReputation.categories.<key>.score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `ipReputation.categories.<key>.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 | `ipReputation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `ipReputation.ruleSetRefs` | []object |  |  | minItems 1; maxItems 8 | Address lists: `FastWafRuleSet` objects of type `ipReputation`, or the rule set the rule feed installs. Another namespace needs a ReferenceGrant. |
 | `ipReputation.ruleSetRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
@@ -320,7 +327,7 @@ Header, argument, JSON and multipart limits.
 |---|---|---|---|---|---|
 | `limits` | object |  |  |  |  |
 | `limits.json` | object |  |  |  | JSON limits. |
-| `limits.json.caseVariantKeys` | string |  |  | one of: `ignore`, `score`, `reject` | Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or `reject`. Default `reject` in `strict` mode, `score` otherwise. |
+| `limits.json.caseVariantKeys` | string |  |  | one of: `Ignore`, `Score`, `Block` | Objects with keys that are equal under case folding (`role` and `Role`): `Ignore`, `Score` or `Block`. Default `Block` in `Strict` mode, `Score` otherwise. |
 | `limits.json.maxArrayLength` | integer (int64) |  |  | min 1; max 10000000 | Array length (default 10000). |
 | `limits.json.maxDepth` | integer (int64) |  |  | min 1; max 256 | Nesting depth, 1–256 (default 32). |
 | `limits.json.maxKeysPerObject` | integer (int64) |  |  | min 1; max 1000000 | Keys per object (default 1000). |
@@ -360,36 +367,36 @@ Limits on failed logins.
 | `loginProtection.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
 | `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^(/(\{[^/?#*{}]+\}\|[^/?#*{}]*))*(/\*)?$` | Path pattern of the request that has the credentials. |
 | `loginProtection.perAccount` | object |  |  |  | Failures for one account at an endpoint, from any address. Needs `accountField`. |
-| `loginProtection.perAccount.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perAccount.action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block` (429 with `Retry-After`). |
 | `loginProtection.perAccount.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
 | `loginProtection.perAccount.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
-| `loginProtection.perAccount.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `loginProtection.perAccount.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `loginProtection.perAccount.score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `loginProtection.perAccount.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 | `loginProtection.perClient` | object |  |  |  | Failures of one client address (IPv6: one /64) at an endpoint. |
-| `loginProtection.perClient.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perClient.action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block` (429 with `Retry-After`). |
 | `loginProtection.perClient.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
 | `loginProtection.perClient.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
-| `loginProtection.perClient.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `loginProtection.perClient.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `loginProtection.perClient.score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `loginProtection.perClient.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 | `loginProtection.perEndpoint` | object |  |  |  | All failures at an endpoint. |
-| `loginProtection.perEndpoint.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perEndpoint.action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block` (429 with `Retry-After`). |
 | `loginProtection.perEndpoint.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
 | `loginProtection.perEndpoint.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
-| `loginProtection.perEndpoint.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `loginProtection.perEndpoint.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `loginProtection.perEndpoint.score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `loginProtection.perEndpoint.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `loginProtection.perAccount` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `loginProtection.perAccount` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perAccount` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `loginProtection.perAccount` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 | `loginProtection.perAccount.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
-| `loginProtection.perClient` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `loginProtection.perClient` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perClient` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `loginProtection.perClient` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 | `loginProtection.perClient.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
-| `loginProtection.perEndpoint` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `loginProtection.perEndpoint` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perEndpoint` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `loginProtection.perEndpoint` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 | `loginProtection.perEndpoint.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
 
 ### mode
@@ -398,7 +405,7 @@ Policy mode.
 
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
-| `mode` | string |  |  | one of: `monitor`, `enforce-known`, `strict` |  |
+| `mode` | string |  |  | one of: `Monitor`, `Shadow`, `EnforceKnown`, `Strict` |  |
 
 ### normalization
 
@@ -453,15 +460,9 @@ Positive model from OpenAPI specs.
 | `openapi.sources[].url.secretRef` | object |  |  |  | Credentials: a Secret with `token` (bearer) or `username` and `password` (basic). |
 | `openapi.sources[].url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `openapi.sources[].url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
-| `openapi.violationActions` | map[string]string |  |  | maxProperties 7 | Action per violation class: `block` (a violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not recorded). Classes not listed are scored. |
-| `openapi.violationScores` | object |  |  |  | Score per violation class. |
-| `openapi.violationScores.authMissing` | integer (int64) |  |  | min 0; max 1000 | Authentication missing. |
-| `openapi.violationScores.bodySchema` | integer (int64) |  |  | min 0; max 1000 | Body schema. |
-| `openapi.violationScores.contentType` | integer (int64) |  |  | min 0; max 1000 | Content type. |
-| `openapi.violationScores.requiredMissing` | integer (int64) |  |  | min 0; max 1000 | Required parameter missing. |
-| `openapi.violationScores.typeMismatch` | integer (int64) |  |  | min 0; max 1000 | Type mismatch. |
-| `openapi.violationScores.undefinedEndpoint` | integer (int64) |  |  | min 0; max 1000 | Undefined endpoint. |
-| `openapi.violationScores.undefinedParameter` | integer (int64) |  |  | min 0; max 1000 | Undefined parameter. |
+| `openapi.violations` | map[string]object |  |  | maxProperties 7 | What a violation of a class does. A class that is not listed scores. |
+| `openapi.violations.<key>.action` | string |  |  | one of: `Score`, `Block`, `Log`, `Ignore` | Action of a violation class. |
+| `openapi.violations.<key>.score` | integer (int64) |  |  | min 0; max 1000 | Score of a violation (default per class). |
 
 Validation rules (CEL, evaluated by the API server):
 
@@ -478,8 +479,7 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi.sources[].signature.publicKey` | `self.contains('-----BEGIN PUBLIC KEY-----') && !self.contains('PRIVATE KEY')` | publicKey must hold a PEM public key |
 | `openapi.sources[].url` | `!(has(self.secretRef) && has(self.caCertificates))` | caCertificates cannot be combined with secretRef; put the CA certificates into key ca.crt of the Secret |
 | `openapi.sources[].url.caCertificates` | `self.contains('-----BEGIN CERTIFICATE-----') && !self.contains('PRIVATE KEY')` | caCertificates must hold PEM certificates only |
-| `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
-| `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
+| `openapi.violations` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
 ### pageScripts
 
@@ -488,7 +488,7 @@ The scripts that pages, such as the checkout, may carry.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `pageScripts` | object |  |  |  |  |
-| `pageScripts.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `pageScripts.action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
 | `pageScripts.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `pageScripts.pages` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the pages. |
 | `pageScripts.requireIntegrity` | boolean |  |  |  | Scripts of other hosts need the `integrity` attribute, with which the browser refuses a changed script (default false). |
@@ -513,11 +513,17 @@ installation's public key; only the holder of the private key can read it.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `payloadCapture` | object |  |  |  |  |
-| `payloadCapture.enabled` | boolean |  |  |  | Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled: false` turns it off for every route below. |
+| `payloadCapture.enabled` | boolean |  |  |  | Capture on. Required, so that nobody records request data by accident. A Gateway-level `overrides.payloadCapture.enabled: false` turns it off for every route below. |
 | `payloadCapture.keyId` | string |  |  | pattern `^[0-9a-f]{16}$` | Key id of an installation key allowed for this namespace (default: the active key). |
 | `payloadCapture.maxBytes` | integer (int64) |  |  | min 32; max 256 | Most bytes per snippet, 32–256 (default 128). |
 | `payloadCapture.maxSnippets` | integer (int64) |  |  | min 1; max 4 | Most snippets per event, 1–4 (default 2). |
 | `payloadCapture.neverFields` | []string |  |  | maxItems 32 | Extra field-name patterns never captured (regular expressions, case-insensitive; on top of the built-in list). Lists of all levels are joined. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `payloadCapture` | `has(self.enabled)` | enabled is required |
 
 ### protocols
 
@@ -536,11 +542,11 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
 | `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`). |
 | `protocols.ai.llm.tokenBudgets` | []object |  |  | minItems 1; maxItems 8 | How many tokens a caller may use in a period. The usage is read from the answers, so the request that uses up a budget is still answered. |
-| `protocols.ai.llm.tokenBudgets[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `protocols.ai.llm.tokenBudgets[].action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
 | `protocols.ai.llm.tokenBudgets[].claim` | string |  |  | minLength 1; maxLength 256 | The claim, such as `sub`, or a JSON pointer. |
 | `protocols.ai.llm.tokenBudgets[].distributed` | boolean |  |  |  | Counts over all pods (Enterprise, `ratelimit.distributed`). |
 | `protocols.ai.llm.tokenBudgets[].header` | string |  |  | minLength 1; maxLength 256; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | The header with the API key. |
-| `protocols.ai.llm.tokenBudgets[].key` | string | yes |  | one of: `claim`, `header`, `clientIP` | Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or `clientIP`. A request without the claim or header counts for its client address. |
+| `protocols.ai.llm.tokenBudgets[].key` | string | yes |  | one of: `Claim`, `Header`, `ClientIP` | Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or `ClientIP`. A request without the claim or header counts for its client address. |
 | `protocols.ai.llm.tokenBudgets[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy; the audit log shows `llm-budget.<name>`. |
 | `protocols.ai.llm.tokenBudgets[].period` | string |  |  | maxLength 32; pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Length of the period (default `24h`). Periods count from 1970-01-01 UTC, so `1h` begins at full hours and `24h` at midnight UTC. |
 | `protocols.ai.llm.tokenBudgets[].tokens` | integer (int64) | yes |  | min 1; max 1000000000000 | Tokens of prompts and answers together in one `period`. |
@@ -559,7 +565,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.mcp.toolRules[].tools` | []string | yes |  | minItems 1; maxItems 64 | Tools, in any letter case; an entry that ends with `*` is a prefix. |
 | `protocols.ai.mcp.tools` | []string |  |  | minItems 1; maxItems 256 | Tools a `tools/call` may name; same form (default every tool). |
 | `protocols.ai.promptInjection` | object |  |  |  | Signals of prompt injection in tool arguments and prompts. |
-| `protocols.ai.promptInjection.action` | string |  |  | one of: `ignore`, `count`, `score` | What a prompt-injection signal does. |
+| `protocols.ai.promptInjection.action` | string |  |  | one of: `Ignore`, `Log`, `Score` | What a prompt-injection signal does. |
 | `protocols.ai.promptInjection.score` | integer (int64) |  |  | min 1; max 1000 | Score of a finding. |
 | `protocols.graphql` | object |  |  |  | GraphQL endpoints. |
 | `protocols.graphql.defaultListSize` | integer (int64) |  |  | min 1; max 100000 | Items assumed for a list field without a `first`, `last` or `limit` argument (default 10). |
@@ -576,7 +582,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.graphql.schemaRef` | object |  |  |  | `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and list sizes come only from `first`, `last` and `limit` arguments. |
 | `protocols.graphql.schemaRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
 | `protocols.graphql.schemaRef.namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
-| `protocols.graphql.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `protocols.graphql.unknownField` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
 | `protocols.grpc` | object |  |  |  | gRPC, gRPC-Web and Connect messages. |
 | `protocols.grpc.descriptorSetRef` | object |  |  |  | `FastWafApiSpec` of type `protobufDescriptorSet`. Required in the merged policy. |
 | `protocols.grpc.descriptorSetRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
@@ -586,29 +592,29 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.grpc.maxFields` | integer (int64) |  |  | min 1; max 10000000 | Most fields and elements in one message (default 100000). |
 | `protocols.grpc.maxMessageBytes` | int or string |  |  |  | Longest message, as sent and decompressed (default 4Mi). |
 | `protocols.grpc.maxMessages` | integer (int64) |  |  | min 0; max 1000000000 | Most messages in one request; 0 is no limit (default). |
-| `protocols.grpc.unknownField` | string |  |  | one of: `log`, `block` | What a failed check does. |
-| `protocols.grpc.unknownMethod` | string |  |  | one of: `log`, `block` | What a failed check does. |
-| `protocols.websocket` | object |  |  |  | Messages of WebSocket connections. Only FastWAF's own gateway passes them. |
-| `protocols.websocket.binary` | boolean |  |  |  | Allow binary messages from the client (default true). |
-| `protocols.websocket.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `protocols.websocket.maxMessageBytes` | int or string |  |  |  | Longest message, decompressed (default 1Mi). |
-| `protocols.websocket.maxMessagesPerSecond` | integer (int64) |  |  | min 0; max 1000000 | Most messages per second from one client connection; 0 is no limit (default). |
-| `protocols.websocket.requireJson` | boolean |  |  |  | Refuse text messages of the client that are not JSON (default false). |
-| `protocols.websocket.toClient` | boolean |  |  |  | Inspect messages of the backend too (default false). |
+| `protocols.grpc.unknownField` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
+| `protocols.grpc.unknownMethod` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
+| `protocols.webSocket` | object |  |  |  | Messages of WebSocket connections. Only FastWAF's own gateway passes them. |
+| `protocols.webSocket.binary` | boolean |  |  |  | Allow binary messages from the client (default true). |
+| `protocols.webSocket.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `protocols.webSocket.maxMessageBytes` | int or string |  |  |  | Longest message, decompressed (default 1Mi). |
+| `protocols.webSocket.maxMessagesPerSecond` | integer (int64) |  |  | min 0; max 1000000 | Most messages per second from one client connection; 0 is no limit (default). |
+| `protocols.webSocket.requireJson` | boolean |  |  |  | Refuse text messages of the client that are not JSON (default false). |
+| `protocols.webSocket.toClient` | boolean |  |  |  | Inspect messages of the backend too (default false). |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
 | `protocols.ai.llm` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
-| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'claim') == has(self.claim)` | key claim requires claim, and claim requires key claim |
-| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'header') == has(self.header)` | key header requires header, and header requires key header |
+| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'Claim') == has(self.claim)` | key Claim requires claim, and claim requires key Claim |
+| `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'Header') == has(self.header)` | key Header requires header, and header requires key Header |
 | `protocols.ai.llm.tokenBudgets[].period` | `duration(self) >= duration('1m') && duration(self) <= duration('744h')` | period must be between 1m and 744h |
 | `protocols.ai.mcp` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
 | `protocols.ai.mcp` | `!has(self.maxArgumentBytes) \|\| (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))` | maxArgumentBytes must be between 1 and 16Mi |
-| `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 | `protocols.grpc` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
-| `protocols.websocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
+| `protocols.webSocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
 
 ### rateLimits
 
@@ -619,13 +625,13 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 | `rateLimits` | []object |  |  | maxItems 16 |  |
 | `rateLimits[].burst` | integer (int64) |  |  | min 1; max 1000000000 | Requests a key may send at once (default = requests); the bucket refills at requests per period. |
 | `rateLimits[].distributed` | boolean |  |  |  | Count over all data-plane pods in the shared store of the installation (Enterprise `ratelimit.distributed`). While the store does not answer, each pod counts on its own. |
-| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `jwtClaim` and `apiKey` comes from. |
-| `rateLimits[].identity.apiKey` | object |  |  |  | Key `apiKey`: where the key is. |
+| `rateLimits[].identity` | object |  |  |  | Where the identity of the keys `JWTClaim` and `APIKey` comes from. |
+| `rateLimits[].identity.apiKey` | object |  |  |  | Key `APIKey`: where the key is. |
 | `rateLimits[].identity.apiKey.header` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header that carries the key. |
 | `rateLimits[].identity.apiKey.query` | string |  |  | minLength 1; maxLength 128 | Query parameter that carries the key. |
-| `rateLimits[].identity.claim` | string |  |  | minLength 1; maxLength 256 | Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a string or an integer: its name, or a JSON pointer when it begins with `/` (default `sub`). |
-| `rateLimits[].identity.fallbackKey` | string |  |  | one of: `clientIP`, `route`, `clientIPAndRoute` | Key of requests without an identity. |
-| `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`). |
+| `rateLimits[].identity.claim` | string |  |  | minLength 1; maxLength 256 | Key `JWTClaim`: the claim of the token of `callerIdentity` that tells callers apart, a string or an integer: its name, or a JSON pointer when it begins with `/` (default `sub`). |
+| `rateLimits[].identity.fallbackKey` | string |  |  | one of: `ClientIP`, `Route`, `ClientIPAndRoute` | Key of requests without an identity. |
+| `rateLimits[].key` | string | yes |  | one of: `ClientIP`, `Route`, `ClientIPAndRoute`, `JWTClaim`, `APIKey` | `ClientIP` (the resolved client address), `Route` (the binding: route rule or glue object), `ClientIPAndRoute`, `JWTClaim` (a claim of the token of `callerIdentity`) or `APIKey` (with `identity.apiKey`). |
 | `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
 | `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
@@ -634,10 +640,9 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `rateLimits[]` | `self.key == 'jwtClaim' \|\| !has(self.identity) \|\| !has(self.identity.claim)` | identity.claim requires key jwtClaim |
-| `rateLimits[]` | `(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))` | key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey |
+| `rateLimits[]` | `self.key == 'JWTClaim' \|\| !has(self.identity) \|\| !has(self.identity.claim)` | identity.claim requires key JWTClaim |
+| `rateLimits[]` | `(self.key == 'APIKey') == (has(self.identity) && has(self.identity.apiKey))` | key APIKey requires identity.apiKey, and identity.apiKey requires key APIKey |
 | `rateLimits[].identity.apiKey` | `has(self.header) != has(self.query)` | exactly one of header, query is required |
-| `rateLimits[].key` | `self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']` | unknown key |
 | `rateLimits[].period` | `duration(self) >= duration('1ms')` | period must be at least 1ms |
 
 ### responseInspection
@@ -648,31 +653,31 @@ prevention, error details.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `responseInspection` | object |  |  |  |  |
-| `responseInspection.bodyMode` | string |  |  | one of: `buffered`, `streamed` | Delivery of response bodies. |
+| `responseInspection.bodyMode` | string |  |  | one of: `Buffered`, `Streamed` | Delivery of response bodies. |
 | `responseInspection.contentTypes` | []string |  |  | minItems 1; maxItems 32 | Media ranges whose bodies are inspected; replaces the built-in list of text types (text, JSON, XML, JavaScript, NDJSON, form, GraphQL) as a whole. |
 | `responseInspection.dlp` | object |  |  |  | Data that must not leave, and error details of the application . |
 | `responseInspection.dlp.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `responseInspection.dlp.leaks` | object |  |  |  | Stack traces and database errors. |
-| `responseInspection.dlp.leaks.action` | string |  |  | one of: `log`, `replace`, `block` | What a response with error details does. |
+| `responseInspection.dlp.leaks.action` | string |  |  | one of: `Log`, `Replace`, `Block` | What a response with error details does. |
 | `responseInspection.dlp.leaks.anyStatus` | boolean |  |  |  | Look at every response, not only at those with a status of 400 and above (default false). |
 | `responseInspection.dlp.leaks.databaseErrors` | boolean |  |  |  | Look for database error messages (default true). |
 | `responseInspection.dlp.leaks.stackTraces` | boolean |  |  |  | Look for stack traces (default true). |
 | `responseInspection.dlp.rules` | []object |  |  | maxItems 64 | Data patterns, in order; where several match the same place, the first one acts. |
-| `responseInspection.dlp.rules[].action` | string |  |  | one of: `log`, `mask`, `block` | What a data match does. |
-| `responseInspection.dlp.rules[].detect` | string |  |  | one of: `cardNumber`, `secrets`, `signedTokens` | Built-in data detector. |
-| `responseInspection.dlp.rules[].keepLast` | integer (int64) |  |  | min 0; max 4 | `mask`: characters left readable at the end, 0–4 (default 0). |
+| `responseInspection.dlp.rules[].action` | string | yes |  | one of: `Log`, `Mask`, `Block` | `Log`, `Mask` (overwrite the match with `*`) or `Block` (refuse the response). |
+| `responseInspection.dlp.rules[].detect` | string |  |  | one of: `CardNumber`, `Secrets`, `SignedTokens` | Built-in data detector. |
+| `responseInspection.dlp.rules[].keepLast` | integer (int64) |  |  | min 0; max 4 | `Mask`: characters left readable at the end, 0–4 (default 0). |
 | `responseInspection.dlp.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key); findings carry `dlp.<name>`. |
 | `responseInspection.dlp.rules[].pattern` | object |  |  |  | Your own pattern. |
 | `responseInspection.dlp.rules[].pattern.maxLength` | integer (int64) |  |  | min 1; max 4096 | Longest match in bytes, 1–4096 (default 256). |
 | `responseInspection.dlp.rules[].pattern.regex` | string | yes |  | minLength 1; maxLength 1024 | Regular expression in linear syntax; it must not match the empty string. |
-| `responseInspection.maxBodyBytes` | int or string |  |  |  | `buffered`: the longest body that is held back, as sent and after decompression, 1Ki–16Mi (default 1Mi). |
+| `responseInspection.maxBodyBytes` | int or string |  |  |  | `Buffered`: the longest body that is held back, as sent and after decompression, 1Ki–16Mi (default 1Mi). |
 | `responseInspection.maxRatio` | integer (int64) |  |  | min 1; max 100000 | Largest ratio of decompressed to compressed size (default 100). |
-| `responseInspection.oversizeAction` | string |  |  | one of: `block`, `allowUninspected` | Oversize action. |
+| `responseInspection.oversizeAction` | string |  |  | one of: `Block`, `AllowUninspected` | Oversize action. |
 | `responseInspection.validation` | object |  |  |  | Check responses against the policy's OpenAPI documents. |
-| `responseInspection.validation.body` | string |  |  | one of: `log`, `block` | What a failed check does. |
-| `responseInspection.validation.contentType` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.body` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
+| `responseInspection.validation.contentType` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
 | `responseInspection.validation.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `responseInspection.validation.undocumentedStatus` | string |  |  | one of: `log`, `block` | What a failed check does. |
+| `responseInspection.validation.undocumentedStatus` | string |  |  | one of: `Log`, `Block` | What a failed check does. |
 
 Validation rules (CEL, evaluated by the API server):
 
@@ -682,7 +687,7 @@ Validation rules (CEL, evaluated by the API server):
 | `responseInspection` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
 | `responseInspection` | `!has(self.contentTypes) \|\| self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | contentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
 | `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |
-| `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| (has(self.action) && self.action == 'mask')` | keepLast is only used with action mask |
+| `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| self.action == 'Mask'` | keepLast is only used with action Mask |
 
 ### securityHeaders
 
@@ -694,7 +699,7 @@ Headers of responses that tell the browser to protect the page.
 | `securityHeaders.contentSecurityPolicy` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Content-Security-Policy`. |
 | `securityHeaders.contentSecurityPolicyReportOnly` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Content-Security-Policy-Report-Only`: the browser reports but does not block. |
 | `securityHeaders.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `securityHeaders.frameOptions` | string |  |  | one of: `deny`, `sameOrigin` | `X-Frame-Options`. |
+| `securityHeaders.frameOptions` | string |  |  | one of: `Deny`, `SameOrigin` | `X-Frame-Options`. |
 | `securityHeaders.noSniff` | boolean |  |  |  | `X-Content-Type-Options: nosniff`. |
 | `securityHeaders.permissionsPolicy` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Permissions-Policy`. |
 | `securityHeaders.referrerPolicy` | string |  |  | pattern `^(no-referrer\|no-referrer-when-downgrade\|origin\|origin-when-cross-origin\|same-origin\|strict-origin\|strict-origin-when-cross-origin\|unsafe-url)$` | `Referrer-Policy`. |
@@ -710,14 +715,6 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `securityHeaders.strictTransportSecurity` | `!has(self.preload) \|\| !self.preload \|\| (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)` | preload needs includeSubDomains and maxAgeSeconds of at least 31536000 |
-
-### shadow
-
-Shadow processing (only with `mode: monitor`).
-
-| Field | Type | Required | Default | Constraints | Description |
-|---|---|---|---|---|---|
-| `shadow` | boolean |  |  |  |  |
 
 ### signatures
 
@@ -754,9 +751,9 @@ Static allow, deny and tag rules.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `staticRules` | []object |  |  | maxItems 256 |  |
-| `staticRules[].action` | string | yes |  | one of: `deny`, `allow`, `tag` | `deny`, `allow` or `tag`. |
+| `staticRules[].action` | string | yes |  | one of: `Block`, `Allow`, `Tag` | `Block`, `Allow` or `Tag`. |
 | `staticRules[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the rule exists. |
-| `staticRules[].match` | object |  | `{}` |  | Conditions; all must hold. Only a `deny` rule may have none: it refuses every request. |
+| `staticRules[].match` | object |  | `{}` |  | Conditions; all must hold. Only a `Block` rule may have none: it refuses every request. |
 | `staticRules[].match.headers` | []object |  |  | maxItems 16 | Header matches. |
 | `staticRules[].match.headers[].name` | string | yes |  | minLength 1; maxLength 256 | Header name. |
 | `staticRules[].match.headers[].type` | string |  | `"Exact"` |  | `Exact` or `RegularExpression`. |
@@ -767,14 +764,14 @@ Static allow, deny and tag rules.
 | `staticRules[].match.paths[].value` | string | yes |  | minLength 1; maxLength 1024 | Value (linear regex ≤ 1 KiB for `RegularExpression`). |
 | `staticRules[].match.sourceCIDRs` | []string |  |  | maxItems 256 | Source CIDRs. |
 | `staticRules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). |
-| `staticRules[].tags` | []string |  |  | minItems 1; maxItems 8 | `tag` only: values added to `X-Fastwaf-Tags` towards the backend. |
+| `staticRules[].tags` | []string |  |  | minItems 1; maxItems 8 | `Tag` only: values added to `X-Fastwaf-Tags` towards the backend. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `staticRules[]` | `self.action == 'tag' ? has(self.tags) : !has(self.tags)` | action tag requires tags, and tags require action tag |
-| `staticRules[]` | `self.action == 'deny' \|\| (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) \|\| (has(self.match.methods) && size(self.match.methods) > 0) \|\| (has(self.match.paths) && size(self.match.paths) > 0) \|\| (has(self.match.headers) && size(self.match.headers) > 0)))` | actions allow and tag require at least one condition in match |
+| `staticRules[]` | `self.action == 'Tag' ? has(self.tags) : !has(self.tags)` | action Tag requires tags, and tags require action Tag |
+| `staticRules[]` | `self.action == 'Block' \|\| (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) \|\| (has(self.match.methods) && size(self.match.methods) > 0) \|\| (has(self.match.paths) && size(self.match.paths) > 0) \|\| (has(self.match.headers) && size(self.match.headers) > 0)))` | actions Allow and Tag require at least one condition in match |
 | `staticRules[].match.headers[].type` | `self in ['Exact', 'RegularExpression']` | type must be Exact or RegularExpression |
 | `staticRules[].match.paths[].type` | `self in ['Exact', 'PathPrefix', 'RegularExpression']` | type must be Exact, PathPrefix or RegularExpression |
 | `staticRules[].match.sourceCIDRs` | `self.all(c, isCIDR(c))` | sourceCIDRs must be CIDRs |
@@ -804,21 +801,21 @@ Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
 |---|---|---|---|---|---|
 | `tlsFingerprint` | object |  |  |  |  |
 | `tlsFingerprint.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `tlsFingerprint.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `block` refuses the request. |
-| `tlsFingerprint.rules[].action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`. |
+| `tlsFingerprint.rules` | []object |  |  | minItems 1; maxItems 32 | Rules; every one that matches acts, and one with `Block` refuses the request. |
+| `tlsFingerprint.rules[].action` | string | yes |  | one of: `Log`, `Tag`, `Score`, `Block` | `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`. |
 | `tlsFingerprint.rules[].ja4` | []string |  |  | minItems 1; maxItems 500 | The client has one of these JA4 fingerprints. An entry may be the beginning of a fingerprint before `*`; `none` is a client without one. |
 | `tlsFingerprint.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`. |
 | `tlsFingerprint.rules[].notJa4` | []string |  |  | minItems 1; maxItems 500 | The client has none of these fingerprints. A client without one matches, unless `none` is listed. |
-| `tlsFingerprint.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
-| `tlsFingerprint.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `tlsFingerprint.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `Score`: points. |
+| `tlsFingerprint.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `Tag`: value added to `X-Fastwaf-Tags`. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
 | `tlsFingerprint.rules[]` | `has(self.ja4) != has(self.notJa4)` | a rule needs either ja4 or notJa4 |
-| `tlsFingerprint.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
-| `tlsFingerprint.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `tlsFingerprint.rules[]` | `(self.action == 'Tag') == has(self.tag)` | action Tag requires tag, and tag requires action Tag |
+| `tlsFingerprint.rules[]` | `(self.action == 'Score') == has(self.score)` | action Score requires score, and score requires action Score |
 
 ### virtualPatchDefaults
 
@@ -860,6 +857,7 @@ Virtual patches.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `virtualPatches` | []object |  |  | maxItems 256 |  |
+| `virtualPatches[].action` | string |  |  | one of: `Log`, `Block` | What a match of a CVE rule or of a rule set does. |
 | `virtualPatches[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the patch exists. |
 | `virtualPatches[].expires` | string |  |  |  | Expiry (RFC 3339); expired patches drop out with a warning. |
 | `virtualPatches[].id` | string | yes |  | minLength 1; maxLength 63; pattern `^[0-9A-Za-z_.-]{1,63}$` | Patch id (merge key). |
@@ -879,7 +877,6 @@ Virtual patches.
 | `virtualPatches[].rule.severity` | string |  |  | one of: `critical`, `error`, `warning`, `notice` | Rule severity. |
 | `virtualPatches[].rule.targets` | []string | yes |  | minItems 1; maxItems 32 | Targets (`body.names`, `query.values`, ...). |
 | `virtualPatches[].rule.transforms` | []string |  |  | maxItems 16 | Transforms. |
-| `virtualPatches[].stage` | string |  |  | one of: `count`, `block` | Virtual patch stage. |
 
 Validation rules (CEL, evaluated by the API server):
 
@@ -896,27 +893,27 @@ Endpoints that take only requests signed by their sender.
 | `webhooks` | object |  |  |  |  |
 | `webhooks.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 | `webhooks.endpoints` | []object |  |  | minItems 1; maxItems 32 | Endpoints. A request must satisfy each one that has its path. |
-| `webhooks.endpoints[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
-| `webhooks.endpoints[].custom` | object |  |  |  | `custom`: how the signature looks. |
-| `webhooks.endpoints[].custom.encoding` | string |  |  | one of: `hex`, `base64` | `webhooks.endpoints[].custom.encoding`. |
+| `webhooks.endpoints[].action` | string |  |  | one of: `Block`, `Log` | Action of a check that finds or does not. |
+| `webhooks.endpoints[].custom` | object |  |  |  | `Custom`: how the signature looks. |
+| `webhooks.endpoints[].custom.encoding` | string |  |  | one of: `Hex`, `Base64` | `webhooks.endpoints[].custom.encoding`. |
 | `webhooks.endpoints[].custom.hash` | string |  |  | one of: `SHA256`, `SHA512` | `webhooks.endpoints[].custom.hash`. |
 | `webhooks.endpoints[].custom.header` | string | yes |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the signature. |
 | `webhooks.endpoints[].custom.prefix` | string |  |  | minLength 1; maxLength 32 | Text before the signature in the header, such as `sha256=`. |
 | `webhooks.endpoints[].custom.signed` | string |  |  | minLength 6; maxLength 256; pattern `^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$` | What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes last. |
 | `webhooks.endpoints[].custom.timestampHeader` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the time in seconds since 1970. |
+| `webhooks.endpoints[].mountedSecret` | object | yes |  |  | The shared secret. |
+| `webhooks.endpoints[].mountedSecret.keys` | []string | yes |  | minItems 1; maxItems 4 | Keys of the Secret; each may have signed. Name the new and the old one to change a secret. |
+| `webhooks.endpoints[].mountedSecret.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` | A Secret that the chart value `webhooks.secrets` mounts. |
 | `webhooks.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
 | `webhooks.endpoints[].paths` | []string | yes |  | minItems 1; maxItems 16 | Path patterns. Requests of every method need a signature. |
-| `webhooks.endpoints[].secret` | object | yes |  |  | The shared secret. |
-| `webhooks.endpoints[].secret.keys` | []string | yes |  | minItems 1; maxItems 4 | Keys of the Secret; each may have signed. Name the new and the old one to change a secret. |
-| `webhooks.endpoints[].secret.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` | A Secret that the chart value `webhooks.secrets` mounts. |
-| `webhooks.endpoints[].sender` | string | yes |  | one of: `github`, `shopify`, `slack`, `standard`, `stripe`, `custom` | Who sends, which tells how the signature looks. |
+| `webhooks.endpoints[].sender` | string | yes |  | one of: `GitHub`, `Shopify`, `Slack`, `Standard`, `Stripe`, `Custom` | Who sends, which tells how the signature looks. |
 | `webhooks.endpoints[].tolerance` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | How far the signed time may be off, and how long a delivery is remembered so that it passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own. |
 
 Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `webhooks.endpoints[]` | `(self.sender == 'custom') == has(self.custom)` | sender custom requires custom, and custom requires sender custom |
+| `webhooks.endpoints[]` | `(self.sender == 'Custom') == has(self.custom)` | sender Custom requires custom, and custom requires sender Custom |
 | `webhooks.endpoints[].custom` | `has(self.timestampHeader) == (has(self.signed) && self.signed.contains('{timestamp}'))` | timestampHeader and {timestamp} in signed need each other |
 | `webhooks.endpoints[].tolerance` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | tolerance must be between 1s and 24h |
 
@@ -957,7 +954,7 @@ Validation rules (CEL, evaluated by the API server):
 | `virtualPatchPacks[].product` | string | yes |  |  | Protected product. |
 | `virtualPatchPacks[].reviewDue` | integer (int64) | yes |  |  | Rules past their `reviewBy` date (they keep applying). |
 | `virtualPatchPacks[].rules` | integer (int64) | yes |  |  | Rules that apply. |
-| `virtualPatchPacks[].source` | string |  | `"explicit"` | one of: `explicit`, `default` | `explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF). |
+| `virtualPatchPacks[].source` | string |  | `"Explicit"` | one of: `Explicit`, `Default` | `Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF). |
 | `virtualPatchPacks[].version` | string | yes |  |  | Pack version. |
 | `warnings` | []string |  |  | maxItems 10 | Warnings (≤ 10 entries, ≤ 256 bytes each). |
 

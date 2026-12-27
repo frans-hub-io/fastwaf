@@ -17,14 +17,14 @@ built-in  <  G.defaults  <  L.defaults  <  Rt.defaults  <  R.defaults
 ```
 
 More specific `defaults` win over less specific ones; `overrides` win in the opposite order, so the Gateway owner can
-force a setting (for example `failureMode: failClosed`) that no route policy can change.
+force a setting (for example `failureMode: FailClosed`) that no route policy can change.
 
 ## How fields combine
 
 | Field kind | Rule |
 |---|---|
 | scalars (`mode`, `failureMode`, `virtualPatchDefaults`, thresholds, limits) | replace |
-| objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`, `responseInspection`, `protocols.*`, `ipReputation`, `geo`, `tlsFingerprint`, `loginProtection`, `webhooks`, `pageScripts`, `botProtection`, `apiDiscovery`, `fileScan`, `accessControl`, `csrf`, `securityHeaders`, `ddosProtection`) | merged field by field |
+| objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violations`, `responseInspection`, `protocols.*`, `ipReputation`, `geo`, `tlsFingerprint`, `loginProtection`, `webhooks`, `pageScripts`, `botProtection`, `apiDiscovery`, `fileScan`, `accessControl`, `csrf`, `securityHeaders`, `ddosProtection`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
 | `exclusions`, `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs`, `ipReputation.ruleSetRefs`, `responseInspection.dlp.rules`, `geo.rules`, `tlsFingerprint.rules`, `loginProtection.endpoints`, `webhooks.endpoints`, `pageScripts.scripts`, `botProtection.rules`, `accessControl.rules`, `protocols.ai.mcp.toolRules`, `protocols.ai.llm.tokenBudgets` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
 | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say |
@@ -63,9 +63,9 @@ Gateway and listener policies of every parent, then the route and route-rule pol
   is not tied to a parent; route-level policies still win over all of them;
 - the route-level policies get a warning that the route is served through several parents.
 
-When the `overrides` of two owners contradict each other (for example one sets `mode: strict` and the other
-`mode: monitor`), no single policy keeps both. The controller then refuses the route: it is bound to a policy that
-denies every request (static rule `fastwaf-conflicting-overrides`, strict, `failClosed`), and the route-level policies
+When the `overrides` of two owners contradict each other (for example one sets `mode: Strict` and the other
+`mode: Monitor`), no single policy keeps both. The controller then refuses the route: it is bound to a policy that
+denies every request (static rule `fastwaf-conflicting-overrides`, strict, `FailClosed`), and the route-level policies
 report `Programmed=False` with reason `AmbiguousRoute`, naming the route and the owner policies whose `overrides`
 conflict. Without a route-level policy, the Gateway and listener policies in the route's namespace report it. Owner
 policies in other namespaces get a warning instead, so a route never changes the status of another namespace's
@@ -89,16 +89,16 @@ A policy targets objects in its own namespace. A policy in a route's namespace c
 policy normally lives next to the Gateway and is managed by the platform team. Use `overrides` for settings the
 platform team must be able to enforce. Each field is merged on its own: to keep a CVE rule pack on for every route,
 name it in `overrides.virtualPatchOverrides.enforcedPacks` and set `overrides.mode` as well (see [CVE rule
-packs](cve-packs.md#keep-packs-on-for-every-route)). In the same way, `overrides.mode: strict` does not stop a route
-policy from setting `openapi.violationActions` of a class to `log` or `ignore`: to enforce the positive model on every
-route, pin `overrides.openapi.violationActions` for every violation class as well (see [Per-class
+packs](cve-packs.md#keep-packs-on-for-every-route)). In the same way, `overrides.mode: Strict` does not stop a route
+policy from setting the action of a class in `openapi.violations` to `Log` or `Ignore`: to enforce the positive model on every
+route, pin `overrides.openapi.violations` for every violation class as well (see [Per-class
 actions](positive-model.md#per-class-actions)).
 
 ## Re-validation
 
 The API server validates each policy with CEL rules. The controller validates again after merging (CEL cannot see
-the merged result), and reports `Invalid` with the field path. For example `shadow: true` requires `mode: monitor` in
-the merged result, and the merged `rateLimits` list may hold at most 16 entries, the Gateway owner's included.
+the merged result), and reports `Invalid` with the field path. For example the
+merged `rateLimits` list may hold at most 16 entries, the Gateway owner's included.
 
 When the merge fails, the most specific policies of the chain are left out one level at a time (route rule, then
 route) until the merge succeeds. A route-level policy that does not merge with the Gateway or listener policy therefore

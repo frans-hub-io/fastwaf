@@ -11,7 +11,6 @@ use super::{ObjectRef, OversizeActionSpec, Quantity, SourceSecretRef};
 
 /// What a failed check does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum CheckActionSpec {
     /// Record a finding.
     Log,
@@ -28,17 +27,17 @@ pub enum CheckActionSpec {
     {"rule": "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))", "message": "contentTypes entries must be type/subtype, type/*, type/*+suffix or */*"}
 ]))]
 pub struct ResponseInspectionSpec {
-    /// Required. `buffered`: the response is held back until its whole body is inspected, so it
-    /// can still be replaced. `streamed`: every part is sent on after its inspection; once the
+    /// Required. `Buffered`: the response is held back until its whole body is inspected, so it
+    /// can still be replaced. `Streamed`: every part is sent on after its inspection; once the
     /// first part is sent, a refusal can only break the response off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_mode: Option<ResponseBodyModeSpec>,
-    /// `buffered`: the longest body that is held back, as sent and after decompression,
+    /// `Buffered`: the longest body that is held back, as sent and after decompression,
     /// 1Ki–16Mi (default 1Mi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<Quantity>,
-    /// `buffered`: a longer body is refused (`block`, default) or sent on without inspection
-    /// (`allowUninspected`).
+    /// `Buffered`: a longer body is refused (`Block`, default) or sent on without inspection
+    /// (`AllowUninspected`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oversize_action: Option<OversizeActionSpec>,
     /// Media ranges whose bodies are inspected; replaces the built-in list of text types (text,
@@ -61,7 +60,6 @@ pub struct ResponseInspectionSpec {
 
 /// Delivery of response bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum ResponseBodyModeSpec {
     /// Held back until inspected.
     Buffered,
@@ -76,13 +74,13 @@ pub struct ResponseValidationSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// A status the operation does not document: `log` (default) or `block`.
+    /// A status the operation does not document: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undocumented_status: Option<CheckActionSpec>,
-    /// A media type the documented response does not list: `log` (default) or `block`.
+    /// A media type the documented response does not list: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<CheckActionSpec>,
-    /// A JSON body that does not match its schema: `log` (default) or `block`.
+    /// A JSON body that does not match its schema: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<CheckActionSpec>,
 }
@@ -109,24 +107,23 @@ pub struct DlpSpec {
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "has(self.detect) != has(self.pattern)", "message": "exactly one of detect, pattern is required"},
-    {"rule": "!has(self.keepLast) || (has(self.action) && self.action == 'mask')", "message": "keepLast is only used with action mask"}
+    {"rule": "!has(self.keepLast) || self.action == 'Mask'", "message": "keepLast is only used with action Mask"}
 ]))]
 pub struct DlpRuleSpec {
     /// Name (merge key); findings carry `dlp.<name>`.
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
-    /// Built-in detector: `cardNumber`, `secrets` (private keys and access keys of common
-    /// providers) or `signedTokens` (JSON web tokens).
+    /// Built-in detector: `CardNumber`, `Secrets` (private keys and access keys of common
+    /// providers) or `SignedTokens` (JSON web tokens).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect: Option<DlpDetectSpec>,
     /// Your own pattern.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern: Option<DlpPatternSpec>,
-    /// `log` (default), `mask` (overwrite the match with `*`) or `block` (refuse the response).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action: Option<DlpActionSpec>,
-    /// `mask`: characters left readable at the end, 0–4 (default 0).
+    /// `Log`, `Mask` (overwrite the match with `*`) or `Block` (refuse the response).
+    pub action: DlpActionSpec,
+    /// `Mask`: characters left readable at the end, 0–4 (default 0).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0, max = 4))]
     pub keep_last: Option<i64>,
@@ -134,7 +131,6 @@ pub struct DlpRuleSpec {
 
 /// Built-in data detector.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum DlpDetectSpec {
     /// Payment card numbers with a valid check digit.
     CardNumber,
@@ -158,10 +154,10 @@ pub struct DlpPatternSpec {
 }
 
 /// What a data match does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum DlpActionSpec {
     /// Record a finding.
+    #[default]
     Log,
     /// Overwrite the match.
     Mask,
@@ -183,14 +179,13 @@ pub struct LeaksSpec {
     /// false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub any_status: Option<bool>,
-    /// `log` (default), `replace` (a generic body, the status stays) or `block`.
+    /// `Log` (default), `Replace` (a generic body, the status stays) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<LeakActionSpec>,
 }
 
 /// What a response with error details does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum LeakActionSpec {
     /// Record a finding.
     Log,
@@ -204,17 +199,17 @@ pub enum LeakActionSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RateLimitIdentitySpec {
-    /// Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+    /// Key `JWTClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
     /// string or an integer: its name, or a JSON pointer when it begins with `/` (default
     /// `sub`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 256))]
     pub claim: Option<String>,
-    /// Key `apiKey`: where the key is.
+    /// Key `APIKey`: where the key is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key: Option<ApiKeySpec>,
-    /// What counts a request without a verified identity: `clientIP` (default), `route` or
-    /// `clientIPAndRoute`.
+    /// What counts a request without a verified identity: `ClientIP` (default), `Route` or
+    /// `ClientIPAndRoute`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_key: Option<FallbackKeySpec>,
 }
@@ -223,13 +218,12 @@ pub struct RateLimitIdentitySpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum FallbackKeySpec {
     /// The resolved client address.
-    #[serde(rename = "clientIP")]
+    #[serde(rename = "ClientIP")]
     ClientIp,
     /// The route.
-    #[serde(rename = "route")]
     Route,
     /// Both.
-    #[serde(rename = "clientIPAndRoute")]
+    #[serde(rename = "ClientIPAndRoute")]
     ClientIpAndRoute,
 }
 
@@ -301,7 +295,7 @@ pub struct ProtocolsSpec {
     /// Messages of WebSocket connections. Only FastWAF's own
     /// gateway passes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub websocket: Option<WebSocketSpec>,
+    pub web_socket: Option<WebSocketSpec>,
     /// Model Context Protocol servers and LLM APIs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai: Option<AiTrafficSpec>,
@@ -363,7 +357,7 @@ pub struct GraphQlSpec {
     /// Allow requests that name a stored query by its hash without its text (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub persisted_queries: Option<bool>,
-    /// A field the schema does not have: `log` (default) or `block`.
+    /// A field the schema does not have: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_field: Option<CheckActionSpec>,
 }
@@ -396,15 +390,15 @@ pub struct GrpcSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 10000000))]
     pub max_fields: Option<i64>,
-    /// A method the descriptors do not have: `log` (default) or `block`.
+    /// A method the descriptors do not have: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_method: Option<CheckActionSpec>,
-    /// A field number the message type does not have: `log` (default) or `block`.
+    /// A field number the message type does not have: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_field: Option<CheckActionSpec>,
 }
 
-/// `protocols.websocket`.
+/// `protocols.webSocket`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
@@ -565,8 +559,8 @@ pub struct LlmSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.key == 'claim') == has(self.claim)", "message": "key claim requires claim, and claim requires key claim"},
-    {"rule": "(self.key == 'header') == has(self.header)", "message": "key header requires header, and header requires key header"}
+    {"rule": "(self.key == 'Claim') == has(self.claim)", "message": "key Claim requires claim, and claim requires key Claim"},
+    {"rule": "(self.key == 'Header') == has(self.header)", "message": "key Header requires header, and header requires key Header"}
 ]))]
 pub struct TokenBudgetSpec {
     /// Name, unique in the policy; the audit log shows `llm-budget.<name>`.
@@ -576,7 +570,7 @@ pub struct TokenBudgetSpec {
     )]
     pub name: String,
     /// Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or
-    /// `clientIP`. A request without the claim or header counts for its client address.
+    /// `ClientIP`. A request without the claim or header counts for its client address.
     pub key: BudgetKeySpec,
     /// The claim, such as `sub`, or a JSON pointer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -598,7 +592,7 @@ pub struct TokenBudgetSpec {
     #[schemars(length(max = 32), regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1m') && duration(self) <= duration('744h')", "message": "period must be between 1m and 744h"}]))]
     pub period: Option<String>,
-    /// `block` (default, 429) or `log`.
+    /// `Block` (default, 429) or `Log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
     /// Counts over all pods (Enterprise, `ratelimit.distributed`).
@@ -610,14 +604,12 @@ pub struct TokenBudgetSpec {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum BudgetKeySpec {
     /// A claim of the verified token.
-    #[serde(rename = "claim")]
     Claim,
     /// A request header.
-    #[serde(rename = "header")]
     Header,
     /// The client address.
     #[default]
-    #[serde(rename = "clientIP")]
+    #[serde(rename = "ClientIP")]
     ClientIp,
 }
 
@@ -625,10 +617,10 @@ pub enum BudgetKeySpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(has(self.action) && self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(has(self.action) && self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct PromptInjectionSpec {
-    /// `ignore`, `count` (default: a finding without a score) or `score`.
+    /// `Ignore`, `Log` (default: a finding without a score) or `Score`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<PromptInjectionActionSpec>,
     /// Score of a finding.
@@ -639,12 +631,11 @@ pub struct PromptInjectionSpec {
 
 /// What a prompt-injection signal does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum PromptInjectionActionSpec {
     /// Not looked for.
     Ignore,
     /// A finding without a score.
-    Count,
+    Log,
     /// A finding with a score.
     Score,
 }
@@ -671,17 +662,17 @@ pub struct IpReputationSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct ReputationActionSpec {
-    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    /// `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`.
     pub action: ReputationActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -689,7 +680,6 @@ pub struct ReputationActionSpec {
 
 /// What happens to a request from a listed address.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum ReputationActionKind {
     /// Record a finding.
     #[default]
@@ -710,7 +700,7 @@ pub struct GeoSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Rules; every one that matches acts, and one with `block` refuses the request.
+    /// Rules; every one that matches acts, and one with `Block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
@@ -723,8 +713,8 @@ pub struct GeoSpec {
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "has(self.countries) || has(self.notCountries) || has(self.asns) || has(self.notAsns)", "message": "a rule needs countries, notCountries, asns or notAsns"},
     {"rule": "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))", "message": "use either a list or its not form"},
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct GeoRuleSpec {
     /// Name, unique in the policy; the audit log shows `geo.<name>`.
@@ -758,13 +748,13 @@ pub struct GeoRuleSpec {
         inner(range(min = 0, max = 4_294_967_295_i64))
     )]
     pub not_asns: Option<Vec<i64>>,
-    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    /// `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`.
     pub action: ReputationActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -777,7 +767,7 @@ pub struct TlsFingerprintSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Rules; every one that matches acts, and one with `block` refuses the request.
+    /// Rules; every one that matches acts, and one with `Block` refuses the request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
@@ -789,8 +779,8 @@ pub struct TlsFingerprintSpec {
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "has(self.ja4) != has(self.notJa4)", "message": "a rule needs either ja4 or notJa4"},
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct TlsFingerprintRuleSpec {
     /// Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
@@ -819,13 +809,13 @@ pub struct TlsFingerprintRuleSpec {
         ))
     )]
     pub not_ja4: Option<Vec<String>>,
-    /// `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`.
+    /// `Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`.
     pub action: ReputationActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -893,8 +883,8 @@ pub struct LoginEndpointSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct LoginLimitSpec {
     /// Failed logins allowed in `period`.
@@ -905,14 +895,14 @@ pub struct LoginLimitSpec {
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "period must be between 1s and 24h"}]))]
     pub period: Option<String>,
-    /// What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-    /// anomaly score) or `block` (429 with `Retry-After`).
+    /// What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+    /// anomaly score) or `Block` (429 with `Retry-After`).
     pub action: ReputationActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -942,7 +932,7 @@ pub struct PageScriptsSpec {
     /// changed script (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_integrity: Option<bool>,
-    /// What happens to a page with another script: `log` (default) or `block`.
+    /// What happens to a page with another script: `Log` (default) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
 }
@@ -997,7 +987,7 @@ pub struct WebhooksSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.sender == 'custom') == has(self.custom)", "message": "sender custom requires custom, and custom requires sender custom"}
+    {"rule": "(self.sender == 'Custom') == has(self.custom)", "message": "sender Custom requires custom, and custom requires sender Custom"}
 ]))]
 pub struct WebhookSpec {
     /// Name, unique in the policy.
@@ -1015,28 +1005,28 @@ pub struct WebhookSpec {
     pub paths: Vec<String>,
     /// Who sends, which tells how the signature looks.
     pub sender: WebhookSenderSpec,
-    /// `custom`: how the signature looks.
+    /// `Custom`: how the signature looks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<WebhookSignatureSpec>,
     /// The shared secret.
-    pub secret: WebhookSecretSpec,
+    pub mounted_secret: WebhookSecretSpec,
     /// How far the signed time may be off, and how long a delivery is remembered so that it
     /// passes only once (duration, default 5m, 1s to 24h). Each data-plane pod remembers its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "tolerance must be between 1s and 24h"}]))]
     pub tolerance: Option<String>,
-    /// What happens to other requests: `block` (default) or `log`.
+    /// What happens to other requests: `Block` (default) or `Log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
 }
 
 /// `webhooks.endpoints[].sender`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum WebhookSenderSpec {
     /// GitHub (`X-Hub-Signature-256`).
+    #[serde(rename = "GitHub")]
     Github,
     /// Shopify (`X-Shopify-Hmac-Sha256`).
     Shopify,
@@ -1086,7 +1076,7 @@ pub struct WebhookSignatureSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
     pub prefix: Option<String>,
-    /// How the signature is written (default `hex`).
+    /// How the signature is written (default `Hex`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encoding: Option<SignatureEncodingSpec>,
     /// Hash function (default `SHA256`).
@@ -1106,7 +1096,6 @@ pub struct WebhookSignatureSpec {
 
 /// `webhooks.endpoints[].custom.encoding`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum SignatureEncodingSpec {
     /// Hexadecimal.
@@ -1222,7 +1211,7 @@ pub struct AccessRuleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 8))]
     pub unless: Option<Vec<ClaimValuesSpec>>,
-    /// `block` (default) or `log`.
+    /// `Block` (default) or `Log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
 }
@@ -1279,8 +1268,8 @@ pub struct ClaimValuesSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct EnumerationSpec {
     /// Path patterns of objects, such as `/invoices/{id}`.
@@ -1300,14 +1289,14 @@ pub struct EnumerationSpec {
     #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "period must be between 1s and 24h"}]))]
     pub period: Option<String>,
-    /// What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
-    /// the anomaly score) or `block` (429 with `Retry-After`).
+    /// What happens to a request for one more: `Log`, `Tag` (tell the backend), `Score` (add to
+    /// the anomaly score) or `Block` (429 with `Retry-After`).
     pub action: ReputationActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -1344,7 +1333,7 @@ pub struct CsrfSpec {
         )
     )]
     pub exempt_paths: Option<Vec<String>>,
-    /// `block` (default) or `log`.
+    /// `Block` (default) or `Log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
 }
@@ -1413,7 +1402,6 @@ pub struct HstsSpec {
 
 /// `X-Frame-Options`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum FrameOptions {
     /// No page may show it in a frame.
@@ -1431,14 +1419,13 @@ pub struct FileScanSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// When something is found: `block` (default) or `log`.
+    /// When something is found: `Block` (default) or `Log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<BlockOrLog>,
 }
 
 /// Action of a check that finds or does not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum BlockOrLog {
     /// Refuse the request.
@@ -1455,7 +1442,7 @@ pub struct BotProtectionSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Settings of the action `challenge`.
+    /// Settings of the action `Challenge`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub challenge: Option<BotChallengeSpec>,
     /// Rules in order.
@@ -1485,8 +1472,8 @@ pub struct BotChallengeSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
-    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+    {"rule": "(self.action == 'Tag') == has(self.tag)", "message": "action Tag requires tag, and tag requires action Tag"},
+    {"rule": "(self.action == 'Score') == has(self.score)", "message": "action Score requires score, and score requires action Score"}
 ]))]
 pub struct BotRuleSpec {
     /// Name, unique in the policy; the audit log shows `bot-protection.<name>`.
@@ -1524,14 +1511,14 @@ pub struct BotRuleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 4))]
     pub signs: Option<Vec<BotSignSpec>>,
-    /// `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
-    /// anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+    /// `Allow` (skip the rules after it), `Log`, `Tag` (tell the backend), `Score` (add to the
+    /// anomaly score), `Challenge` (a page in which a browser proves itself) or `Block`.
     pub action: BotActionKind,
-    /// `tag`: value added to `X-Fastwaf-Tags`.
+    /// `Tag`: value added to `X-Fastwaf-Tags`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
     pub tag: Option<String>,
-    /// `score`: points.
+    /// `Score`: points.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000))]
     pub score: Option<i64>,
@@ -1539,7 +1526,6 @@ pub struct BotRuleSpec {
 
 /// A sign of an automated client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum BotSignSpec {
     /// No `User-Agent`.
@@ -1554,7 +1540,6 @@ pub enum BotSignSpec {
 
 /// Action of a rule for automated clients.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 #[schemars(inline)]
 pub enum BotActionKind {
     /// Skip the rules after it.
@@ -1581,9 +1566,9 @@ pub struct DdosProtectionSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// `monitor` (default: only record what would be shed) or `enforce`.
+    /// `Log` (default: only record what would be shed) or `Block`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<DdosModeSpec>,
+    pub action: Option<CheckActionSpec>,
     /// A route is judged only above this many requests per second (default 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 1, max = 1000000000))]
@@ -1596,22 +1581,14 @@ pub struct DdosProtectionSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 101, max = 100000))]
     pub latency_percent: Option<i64>,
-    /// Seconds of normal traffic before the baseline is used (default 600).
+    /// Normal traffic before the baseline is used (duration, default 10m).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 10, max = 86400))]
-    pub learning_seconds: Option<i64>,
-    /// `Retry-After` of a shed request in seconds (default 10).
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('10s') && duration(self) <= duration('24h')", "message": "learningPeriod must be between 10s and 24h"}]))]
+    pub learning_period: Option<String>,
+    /// `Retry-After` of a shed request (duration, default 10s).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 3600))]
-    pub retry_after_seconds: Option<i64>,
-}
-
-/// Mode of `ddosProtection`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum DdosModeSpec {
-    /// Only findings.
-    Monitor,
-    /// Shed traffic.
-    Enforce,
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('1h')", "message": "retryAfter must be between 1s and 1h"}]))]
+    pub retry_after: Option<String>,
 }

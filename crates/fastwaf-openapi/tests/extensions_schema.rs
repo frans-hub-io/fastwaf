@@ -94,14 +94,14 @@ fn examples_validate_and_misuse_does_not() {
         assert!(!op.is_valid(&bad), "{bad}");
     }
     let value = validator("value");
-    assert!(!value.is_valid(&json!({"type": "string", "x-fastwaf-mode": "monitor"})));
+    assert!(!value.is_valid(&json!({"type": "string", "x-fastwaf-mode": "Monitor"})));
     assert!(value.is_valid(&json!({"type": "string", "x-custom": 1})));
-    assert!(!validator("document").is_valid(&json!({"x-fastwaf-mode": "monitor"})));
+    assert!(!validator("document").is_valid(&json!({"x-fastwaf-mode": "Monitor"})));
 }
 
 fn sample(name: &str) -> Value {
     match name {
-        "x-fastwaf-mode" => json!("monitor"),
+        "x-fastwaf-mode" => json!("Monitor"),
         "x-fastwaf-max-body" => json!("1Ki"),
         "x-fastwaf-rate-limit" => json!("login"),
         _ => json!(true),

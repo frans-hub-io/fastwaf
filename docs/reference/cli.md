@@ -15,6 +15,7 @@ fastwaf <command>
 | `fastwaf conformance` | generate per-endpoint positive and negative go-ftw tests from a policy's OpenAPI specs |
 | `fastwaf migrate ingress-nginx` | translate ingress-nginx ModSecurity settings into `FastWafPolicy` objects |
 | `fastwaf migrate config-maps` | turn manifests that keep specifications and rules in ConfigMaps, and rule files, into FastWAF objects |
+| `fastwaf migrate v1beta1` | rewrite FastWAF manifests of 0.4 into the current format |
 | `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
@@ -133,7 +134,7 @@ Default `/etc/fastwaf/controller.yaml`. On Kubernetes the chart renders it from 
 | `unmapped.action` | `baseline` | `baseline`, `failClosed` or `allow` for requests with no policy |
 | `sources.fileRoot`, `maxSpecBytes`, `maxConcurrentLargeImports` | `/etc/fastwaf/specs`, 8 MiB, 1 | OpenAPI import; a `file` source path starts with the policy's namespace (`<fileRoot>/<namespace>/...`) |
 | `sources.fileSourcesSharedDirs` | `[]` | directory names under `fileRoot` that policies of every namespace may read |
-| `cvePacks.default`, `source`, `packs` | `on`, `builtin`, `{}` | `on` applies every labelled CVE rule pack of the controller namespace to every policy and the baseline policy, `off` only through `virtualPatchRefs`; `builtin` lets the controller install its own packs, `external` leaves them to you; `packs.<name>.enabled` and `stage` per shipped pack (the chart sets these from `cvePacks.*`) |
+| `cvePacks.default`, `source`, `packs` | `on`, `builtin`, `{}` | `on` applies every labelled CVE rule pack of the controller namespace to every policy and the baseline policy, `off` only through `virtualPatchRefs`; `builtin` lets the controller install its own packs, `external` leaves them to you; `packs.<name>.enabled` and `action` (`Block` or `Log`) per shipped pack (the chart sets these from `cvePacks.*`) |
 | `license.secretName`, `key` | `fastwaf-license`, `license.json` | Enterprise only |
 | `leaderElection.leaseName`, `leaseSeconds`, `renewSeconds`, `retrySeconds` | `fastwaf-controller`, 15, 10, 2 | `retry < renew < lease` |
 | `listen.admin` | `0.0.0.0:9090` | metrics and health |
@@ -337,6 +338,25 @@ Rewrites manifests that kept OpenAPI documents, rule sets, CVE rule packs, CA ce
 
 The input must hold the policies together with the ConfigMaps they use. Other documents pass through unchanged. What
 could not be converted is reported on stderr. Exit code 0, 1 when something was not converted, 2 for an input error.
+
+## fastwaf migrate v1beta1
+
+```sh
+fastwaf migrate v1beta1 --file manifests/ [--file ...] [--out manifests-v1beta1.yaml]
+```
+
+Rewrites FastWAF objects of 0.4 (`v1alpha1`) into the current format. The input is a file or directory with manifests, or
+the output of `kubectl get -o yaml`; fields that the API server sets are left out, and other documents pass through unchanged.
+
+- Values take their current spelling (`enforce-known` becomes `EnforceKnown`, `clientIP` becomes `ClientIP`), and numbers of
+  seconds or milliseconds become durations such as `10m`.
+- Fields that moved are moved: `shadow: true` becomes `mode: Shadow`, `stage` becomes `action`, `violationScores` and
+  `violationActions` become `violations`, and the token settings of rate limits become `callerIdentity.jwt.issuers`.
+- An exclusion without a name gets one; the report says which.
+
+Then every object is checked against the schema of the current CustomResourceDefinitions. What needs your decision is reported on
+stderr with its path, for example a path such as `/checkout*`, a rule that allows without a condition, or a token issuer without
+audiences. Comments of the YAML files are not kept. Exit code 0, 1 when something needs your attention, 2 for an input error.
 
 ## fastwaf check-config
 

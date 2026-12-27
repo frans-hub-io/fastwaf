@@ -126,6 +126,7 @@ spec:
                     description: Codings, the preferred one first. Default br, then gzip.
                   types:
                     type: array
+                    x-kubernetes-list-type: set
                     maxItems: 64
                     items:
                       type: string
@@ -149,6 +150,7 @@ spec:
                 properties:
                   keyHeaders:
                     type: array
+                    x-kubernetes-list-type: set
                     maxItems: 32
                     items:
                       type: string
@@ -158,6 +160,7 @@ spec:
                     description: Request headers whose values are part of the key.
                   ignoreHeaders:
                     type: array
+                    x-kubernetes-list-type: set
                     maxItems: 32
                     items:
                       type: string
@@ -265,6 +268,7 @@ spec:
                         description: Path of the question, with a query if the Service needs one.
                       requestHeaders:
                         type: array
+                        x-kubernetes-list-type: set
                         maxItems: 64
                         items:
                           type: string
@@ -274,6 +278,7 @@ spec:
                         description: Request headers the Service gets besides Authorization, Cookie, Accept, User-Agent, X-Requested-With and those that describe the request.
                       responseHeaders:
                         type: array
+                        x-kubernetes-list-type: set
                         maxItems: 64
                         items:
                           type: string
@@ -294,11 +299,14 @@ spec:
                         pattern: ^[A-Za-z0-9._~-]+$
                         default: rd
                         description: Query parameter of signInUrl with the address the browser wanted.
-                      timeoutSeconds:
-                        type: integer
-                        minimum: 1
-                        maximum: 60
-                        default: 5
+                      timeout:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1s') && duration(self) <= duration('1m') && duration(self).getMilliseconds() % 1000 == 0"
+                          message: must be between 1s and 1m, in whole seconds
+                        default: 5s
                         description: Time for the whole answer.
                   jwt:
                     type: object
@@ -324,6 +332,7 @@ spec:
                               description: Exact value of the claim iss.
                             audiences:
                               type: array
+                              x-kubernetes-list-type: set
                               minItems: 1
                               maxItems: 16
                               items:
@@ -333,6 +342,7 @@ spec:
                               description: The claim aud must have one of these.
                             algorithms:
                               type: array
+                              x-kubernetes-list-type: set
                               minItems: 1
                               maxItems: 9
                               items:
@@ -373,11 +383,14 @@ spec:
                                   minLength: 1
                                   maxLength: 16384
                                   description: PEM certificates of the CAs to trust for this server, instead of the public ones.
-                            clockSkewSeconds:
-                              type: integer
-                              minimum: 0
-                              maximum: 300
-                              default: 30
+                            clockSkew:
+                              type: string
+                              maxLength: 32
+                              pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                              x-kubernetes-validations:
+                              - rule: "duration(self) <= duration('5m') && duration(self).getMilliseconds() % 1000 == 0"
+                                message: must be at most 5m, in whole seconds
+                              default: 30s
                               description: Tolerance for the times in a token.
                         description: Issuers whose tokens are accepted.
                       tokenSources:
@@ -508,6 +521,7 @@ spec:
                             description: Name of the Secret.
                       scopes:
                         type: array
+                        x-kubernetes-list-type: set
                         maxItems: 16
                         items:
                           type: string
@@ -517,6 +531,7 @@ spec:
                         description: Scopes besides openid.
                       algorithms:
                         type: array
+                        x-kubernetes-list-type: set
                         minItems: 1
                         maxItems: 9
                         items:
@@ -557,11 +572,14 @@ spec:
                         maxLength: 1024
                         pattern: ^https://[^/?#@\s]+[^#\s]*$
                         description: Where the browser goes after the logout.
-                      sessionSeconds:
-                        type: integer
-                        minimum: 60
-                        maximum: 2592000
-                        default: 28800
+                      sessionDuration:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1m') && duration(self) <= duration('720h') && duration(self).getMilliseconds() % 1000 == 0"
+                          message: must be between 1m and 720h, in whole seconds
+                        default: 8h
                         description: Longest time until the next login.
                       claimHeaders:
                         type: array

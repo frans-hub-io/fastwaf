@@ -222,7 +222,7 @@ fn a_policy_that_cannot_be_applied_refuses_its_rules() {
             ask(json!({"responseHeaders": ["X-Forwarded-For"]})),
             "responseHeaders",
         ),
-        (ask(json!({"timeoutSeconds": 0})), "timeoutMs"),
+        (ask(json!({"timeout": "0s"})), "timeoutMs"),
         (
             json!({"sessionAffinity": {"cookieName": "a b"}}),
             "cookieName",

@@ -58,13 +58,13 @@ spec:
                         properties:
                           action:
                             description: |-
-                              What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
-                              the anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to a request for one more: `Log`, `Tag` (tell the backend), `Score` (add to
+                              the anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           objects:
                             description: Different objects one caller may ask for in `period`.
@@ -83,6 +83,7 @@ spec:
                             maxItems: 32
                             minItems: 1
                             type: array
+                            x-kubernetes-list-type: set
                           period:
                             description: Period (duration, default 10m, at most 24h).
                             nullable: true
@@ -92,14 +93,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -109,10 +110,10 @@ spec:
                         - paths
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       rules:
                         description: |-
                           Rules; every rule for the path and method of a request applies. They need
@@ -123,8 +124,8 @@ spec:
                             action:
                               description: Action of a check that finds or does not.
                               enum:
-                              - block
-                              - log
+                              - Block
+                              - Log
                               nullable: true
                               type: string
                             methods:
@@ -136,6 +137,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `access-control.<name>`.
                               maxLength: 63
@@ -198,6 +200,7 @@ spec:
                                     minItems: 1
                                     nullable: true
                                     type: array
+                                    x-kubernetes-list-type: set
                                 required:
                                 - claim
                                 type: object
@@ -230,6 +233,7 @@ spec:
                                     maxItems: 32
                                     minItems: 1
                                     type: array
+                                    x-kubernetes-list-type: set
                                 required:
                                 - claim
                                 - values
@@ -284,9 +288,9 @@ spec:
                       contentType:
                         description: Block response content type.
                         enum:
-                        - json
-                        - html
-                        - text
+                        - JSON
+                        - HTML
+                        - Text
                         nullable: true
                         type: string
                       status:
@@ -318,11 +322,12 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       bodyMode:
                         description: Body mode.
                         enum:
-                        - bufferedPartial
-                        - streamed
+                        - BufferedPartial
+                        - Streamed
                         nullable: true
                         type: string
                       decompression:
@@ -343,9 +348,9 @@ spec:
                           mode:
                             description: Decompression mode.
                             enum:
-                            - decompress
-                            - block
-                            - passThrough
+                            - Decompress
+                            - Block
+                            - PassThrough
                             nullable: true
                             type: string
                         type: object
@@ -359,19 +364,19 @@ spec:
                       oversizeAction:
                         description: Oversize action.
                         enum:
-                        - block
-                        - allowUninspected
+                        - Block
+                        - AllowUninspected
                         nullable: true
                         type: string
                       oversizeComment:
-                        description: Why uninspected bodies are allowed (required with `allowUninspected`).
+                        description: Why uninspected bodies are allowed (required with `AllowUninspected`).
                         maxLength: 1024
                         nullable: true
                         type: string
                     type: object
                     x-kubernetes-validations:
-                    - message: oversizeAction allowUninspected requires oversizeComment
-                      rule: "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
+                    - message: oversizeAction AllowUninspected requires oversizeComment
+                      rule: "!has(self.oversizeAction) || self.oversizeAction != 'AllowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
@@ -381,7 +386,7 @@ spec:
                     nullable: true
                     properties:
                       challenge:
-                        description: Settings of the action `challenge`.
+                        description: Settings of the action `Challenge`.
                         nullable: true
                         properties:
                           difficulty:
@@ -415,15 +420,15 @@ spec:
                           properties:
                             action:
                               description: |-
-                                `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
-                                anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+                                `Allow` (skip the rules after it), `Log`, `Tag` (tell the backend), `Score` (add to the
+                                anomaly score), `Challenge` (a page in which a browser proves itself) or `Block`.
                               enum:
-                              - allow
-                              - log
-                              - tag
-                              - score
-                              - challenge
-                              - block
+                              - Allow
+                              - Log
+                              - Tag
+                              - Score
+                              - Challenge
+                              - Block
                               type: string
                             asns:
                               description: >-
@@ -438,6 +443,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             methods:
                               description: Methods.
                               items:
@@ -447,6 +453,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
                               maxLength: 63
@@ -464,8 +471,9 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
@@ -476,17 +484,18 @@ spec:
                               items:
                                 description: A sign of an automated client.
                                 enum:
-                                - noUserAgent
-                                - tool
-                                - crawler
-                                - fakeBrowser
+                                - NoUserAgent
+                                - Tool
+                                - Crawler
+                                - FakeBrowser
                                 type: string
                               maxItems: 4
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -500,15 +509,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                           required:
                           - action
                           - name
                           type: object
                           x-kubernetes-validations:
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -547,6 +557,7 @@ spec:
                                   maxItems: 16
                                   minItems: 1
                                   type: array
+                                  x-kubernetes-list-type: set
                                 issuer:
                                   description: Exact value of the claim `iss`.
                                   maxLength: 1024
@@ -641,8 +652,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -661,6 +672,7 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       trustedOrigins:
                         description: |-
                           Other origins that may send such requests, as `https://app.example.com`. A host that
@@ -672,11 +684,19 @@ spec:
                         maxItems: 64
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true
                     properties:
+                      action:
+                        description: What a failed check does.
+                        enum:
+                        - Log
+                        - Block
+                        nullable: true
+                        type: string
                       enabled:
                         description: Default true; `false` turns off what a less specific policy turned on.
                         nullable: true
@@ -688,13 +708,14 @@ spec:
                         minimum: 101.0
                         nullable: true
                         type: integer
-                      learningSeconds:
-                        description: Seconds of normal traffic before the baseline is used (default 600).
-                        format: int64
-                        maximum: 86400.0
-                        minimum: 10.0
+                      learningPeriod:
+                        description: Normal traffic before the baseline is used (duration, default 10m).
                         nullable: true
-                        type: integer
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: learningPeriod must be between 10s and 24h
+                          rule: duration(self) >= duration('10s') && duration(self) <= duration('24h')
                       minRequestsPerSecond:
                         description: A route is judged only above this many requests per second (default 50).
                         format: int64
@@ -702,13 +723,6 @@ spec:
                         minimum: 1.0
                         nullable: true
                         type: integer
-                      mode:
-                        description: Mode of `ddosProtection`.
-                        enum:
-                        - monitor
-                        - enforce
-                        nullable: true
-                        type: string
                       ratePercent:
                         description: "Rate in percent of the baseline that counts as an attack (default 300: three times)."
                         format: int64
@@ -716,13 +730,14 @@ spec:
                         minimum: 101.0
                         nullable: true
                         type: integer
-                      retryAfterSeconds:
-                        description: "`Retry-After` of a shed request in seconds (default 10)."
-                        format: int64
-                        maximum: 3600.0
-                        minimum: 1.0
+                      retryAfter:
+                        description: "`Retry-After` of a shed request (duration, default 10s)."
                         nullable: true
-                        type: integer
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: retryAfter must be between 1s and 1h
+                          rule: duration(self) >= duration('1s') && duration(self) <= duration('1h')
                     type: object
                   exclusions:
                     description: Rule exclusions.
@@ -743,6 +758,7 @@ spec:
                             type: string
                           maxItems: 16
                           type: array
+                          x-kubernetes-list-type: set
                         fields:
                           default: []
                           description: "Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
@@ -752,6 +768,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         name:
                           description: "Name (merge key). The audit event names the exclusion that acted: `excludedBy` is `exclusions/<name>`."
                           maxLength: 63
@@ -767,6 +784,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         paths:
                           default: []
                           description: "Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it."
@@ -777,6 +795,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         ruleIds:
                           default: []
                           description: Rule ids.
@@ -786,6 +805,7 @@ spec:
                             type: string
                           maxItems: 1000
                           type: array
+                          x-kubernetes-list-type: set
                         tags:
                           default: []
                           description: Rule tags.
@@ -795,6 +815,7 @@ spec:
                             type: string
                           maxItems: 64
                           type: array
+                          x-kubernetes-list-type: set
                       required:
                       - comment
                       - name
@@ -813,8 +834,8 @@ spec:
                   failureMode:
                     description: Failure mode.
                     enum:
-                    - failClosed
-                    - failOpen
+                    - FailClosed
+                    - FailOpen
                     nullable: true
                     type: string
                   fileScan:
@@ -824,8 +845,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -842,17 +863,17 @@ spec:
                         nullable: true
                         type: boolean
                       rules:
-                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        description: Rules; every one that matches acts, and one with `Block` refuses the request.
                         items:
                           description: "`geo.rules[]`. A rule matches when all its conditions do."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             asns:
                               description: The client is in one of these autonomous systems; 0 is an unknown one.
@@ -865,6 +886,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             countries:
                               description: |-
                                 The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
@@ -876,6 +898,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `geo.<name>`.
                               maxLength: 63
@@ -895,6 +918,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             notCountries:
                               description: |-
                                 The client is in none of these countries. An address without a known country matches,
@@ -906,15 +930,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -929,10 +954,10 @@ spec:
                               has(self.notAsns)
                           - message: use either a list or its not form
                             rule: "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))"
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -950,22 +975,22 @@ spec:
                           description: "`ipReputation.categories.<name>`."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -973,10 +998,10 @@ spec:
                           - action
                           type: object
                           x-kubernetes-validations:
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         description: Action per category; categories without an entry are ignored.
                         maxProperties: 64
                         minProperties: 1
@@ -1026,12 +1051,12 @@ spec:
                         properties:
                           caseVariantKeys:
                             description: |-
-                              Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
-                              `reject`. Default `reject` in `strict` mode, `score` otherwise.
+                              Objects with keys that are equal under case folding (`role` and `Role`): `Ignore`, `Score` or
+                              `Block`. Default `Block` in `Strict` mode, `Score` otherwise.
                             enum:
-                            - ignore
-                            - score
-                            - reject
+                            - Ignore
+                            - Score
+                            - Block
                             nullable: true
                             type: string
                           maxArrayLength:
@@ -1148,6 +1173,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             failureStatuses:
                               description: Statuses that say the login failed (default 401 and 403).
                               items:
@@ -1159,6 +1185,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             methods:
                               description: Methods (default `POST`).
                               items:
@@ -1168,6 +1195,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy.
                               maxLength: 63
@@ -1197,13 +1225,13 @@ spec:
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -1220,14 +1248,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -1236,23 +1264,23 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       perClient:
                         description: "Failures of one client address (IPv6: one /64) at an endpoint."
                         nullable: true
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -1269,14 +1297,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -1285,23 +1313,23 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       perEndpoint:
                         description: All failures at an endpoint.
                         nullable: true
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -1318,14 +1346,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -1334,17 +1362,18 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                     type: object
                   mode:
                     description: Policy mode.
                     enum:
-                    - monitor
-                    - enforce-known
-                    - strict
+                    - Monitor
+                    - Shadow
+                    - EnforceKnown
+                    - Strict
                     nullable: true
                     type: string
                   normalization:
@@ -1654,77 +1683,39 @@ spec:
                         x-kubernetes-list-map-keys:
                         - name
                         x-kubernetes-list-type: map
-                      violationActions:
+                      violations:
                         additionalProperties:
-                          type: string
-                        description: |-
-                          Action per violation class: `block` (a
-                          violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
-                          recorded). Classes not listed are scored.
+                          description: "`openapi.violations.<class>`."
+                          properties:
+                            action:
+                              description: Action of a violation class.
+                              enum:
+                              - Score
+                              - Block
+                              - Log
+                              - Ignore
+                              nullable: true
+                              type: string
+                            score:
+                              description: Score of a violation (default per class).
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
+                          type: object
+                          x-kubernetes-validations:
+                          - message: score is only used with action Score
+                            rule: "!has(self.score) || !has(self.action) || self.action == 'Score'"
+                        description: What a violation of a class does. A class that is not listed scores.
                         maxProperties: 7
                         nullable: true
                         type: object
                         x-kubernetes-validations:
-                        - message: actions are block, log or ignore
-                          rule: self.all(k, self[k] in ['block', 'log', 'ignore'])
                         - message: "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"
                           rule: >-
                             self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch',
                             'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])
-                      violationScores:
-                        description: Score per violation class.
-                        nullable: true
-                        properties:
-                          authMissing:
-                            description: Authentication missing.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          bodySchema:
-                            description: Body schema.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          contentType:
-                            description: Content type.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          requiredMissing:
-                            description: Required parameter missing.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          typeMismatch:
-                            description: Type mismatch.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          undefinedEndpoint:
-                            description: Undefined endpoint.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          undefinedParameter:
-                            description: Undefined parameter.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                        type: object
                     type: object
                   pageScripts:
                     description: The scripts that pages, such as the checkout, may carry.
@@ -1733,8 +1724,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -1752,6 +1743,7 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       requireIntegrity:
                         description: |-
                           Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
@@ -1787,6 +1779,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             url:
                               description: |-
                                 Address of the script, or a path on the host of the page; one that ends with `*` is a
@@ -1818,7 +1811,7 @@ spec:
                     properties:
                       enabled:
                         description: |-
-                          Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+                          Capture on. Required, so that nobody records request data by accident. A Gateway-level `overrides.payloadCapture.enabled:
                           false` turns it off for every route below.
                         nullable: true
                         type: boolean
@@ -1852,7 +1845,11 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
+                    x-kubernetes-validations:
+                    - message: enabled is required
+                      rule: has(self.enabled)
                   protocols:
                     description: GraphQL, gRPC, WebSocket and AI traffic.
                     nullable: true
@@ -1904,6 +1901,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               paths:
                                 description: |-
                                   Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
@@ -1917,6 +1915,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               tokenBudgets:
                                 description: |-
                                   How many tokens a caller may use in a period. The usage is read from the answers, so the
@@ -1927,8 +1926,8 @@ spec:
                                     action:
                                       description: Action of a check that finds or does not.
                                       enum:
-                                      - block
-                                      - log
+                                      - Block
+                                      - Log
                                       nullable: true
                                       type: string
                                     claim:
@@ -1951,11 +1950,11 @@ spec:
                                     key:
                                       description: |-
                                         Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or
-                                        `clientIP`. A request without the claim or header counts for its client address.
+                                        `ClientIP`. A request without the claim or header counts for its client address.
                                       enum:
-                                      - claim
-                                      - header
-                                      - clientIP
+                                      - Claim
+                                      - Header
+                                      - ClientIP
                                       type: string
                                     name:
                                       description: Name, unique in the policy; the audit log shows `llm-budget.<name>`.
@@ -1986,10 +1985,10 @@ spec:
                                   - tokens
                                   type: object
                                   x-kubernetes-validations:
-                                  - message: key claim requires claim, and claim requires key claim
-                                    rule: (self.key == 'claim') == has(self.claim)
-                                  - message: key header requires header, and header requires key header
-                                    rule: (self.key == 'header') == has(self.header)
+                                  - message: key Claim requires claim, and claim requires key Claim
+                                    rule: (self.key == 'Claim') == has(self.claim)
+                                  - message: key Header requires header, and header requires key Header
+                                    rule: (self.key == 'Header') == has(self.header)
                                 maxItems: 8
                                 minItems: 1
                                 nullable: true
@@ -2030,6 +2029,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               minProtocolVersion:
                                 description: |-
                                   Oldest protocol version, such as `2026-07-28`; a request with an older one or without
@@ -2048,6 +2048,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               toolRules:
                                 description: |-
                                   Tools that need claims of the caller. Every rule for a tool applies. Requires
@@ -2082,6 +2083,7 @@ spec:
                                             maxItems: 32
                                             minItems: 1
                                             type: array
+                                            x-kubernetes-list-type: set
                                         required:
                                         - claim
                                         - values
@@ -2098,6 +2100,7 @@ spec:
                                       maxItems: 64
                                       minItems: 1
                                       type: array
+                                      x-kubernetes-list-type: set
                                   required:
                                   - name
                                   - require
@@ -2120,6 +2123,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                             type: object
                             x-kubernetes-validations:
                             - message: maxBodyBytes must be between 1 and 16Mi
@@ -2133,9 +2137,9 @@ spec:
                               action:
                                 description: What a prompt-injection signal does.
                                 enum:
-                                - ignore
-                                - count
-                                - score
+                                - Ignore
+                                - Log
+                                - Score
                                 nullable: true
                                 type: string
                               score:
@@ -2147,8 +2151,8 @@ spec:
                                 type: integer
                             type: object
                             x-kubernetes-validations:
-                            - message: action score requires score, and score requires action score
-                              rule: (has(self.action) && self.action == 'score') == has(self.score)
+                            - message: action Score requires score, and score requires action Score
+                              rule: (has(self.action) && self.action == 'Score') == has(self.score)
                         type: object
                       graphql:
                         description: GraphQL endpoints.
@@ -2230,6 +2234,7 @@ spec:
                             minItems: 1
                             nullable: true
                             type: array
+                            x-kubernetes-list-type: set
                           persistedQueries:
                             description: >-
                               Allow requests that name a stored query by its hash without its text (default
@@ -2261,8 +2266,8 @@ spec:
                           unknownField:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
@@ -2322,22 +2327,22 @@ spec:
                           unknownField:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           unknownMethod:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
                         x-kubernetes-validations:
                         - message: maxMessageBytes must be between 1 and 16Mi
                           rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
-                      websocket:
+                      webSocket:
                         description: |-
                           Messages of WebSocket connections. Only FastWAF's own
                           gateway passes them.
@@ -2398,11 +2403,11 @@ spec:
                           nullable: true
                           type: boolean
                         identity:
-                          description: Where the identity of the keys `jwtClaim` and `apiKey` comes from.
+                          description: Where the identity of the keys `JWTClaim` and `APIKey` comes from.
                           nullable: true
                           properties:
                             apiKey:
-                              description: "Key `apiKey`: where the key is."
+                              description: "Key `APIKey`: where the key is."
                               nullable: true
                               properties:
                                 header:
@@ -2424,7 +2429,7 @@ spec:
                                 rule: has(self.header) != has(self.query)
                             claim:
                               description: |-
-                                Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+                                Key `JWTClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
                                 string or an integer: its name, or a JSON pointer when it begins with `/` (default
                                 `sub`).
                               maxLength: 256
@@ -2434,20 +2439,21 @@ spec:
                             fallbackKey:
                               description: Key of requests without an identity.
                               enum:
-                              - clientIP
-                              - route
-                              - clientIPAndRoute
+                              - ClientIP
+                              - Route
+                              - ClientIPAndRoute
                               nullable: true
                               type: string
                           type: object
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`)."
-                          maxLength: 32
-                          minLength: 1
+                          description: "`ClientIP` (the resolved client address), `Route` (the binding: route rule or glue object), `ClientIPAndRoute`, `JWTClaim` (a claim of the token of `callerIdentity`) or `APIKey` (with `identity.apiKey`)."
+                          enum:
+                          - ClientIP
+                          - Route
+                          - ClientIPAndRoute
+                          - JWTClaim
+                          - APIKey
                           type: string
-                          x-kubernetes-validations:
-                          - message: unknown key
-                            rule: self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']
                         name:
                           description: Name (merge key).
                           maxLength: 63
@@ -2474,10 +2480,10 @@ spec:
                       - requests
                       type: object
                       x-kubernetes-validations:
-                      - message: identity.claim requires key jwtClaim
-                        rule: self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)
-                      - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
-                        rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
+                      - message: identity.claim requires key JWTClaim
+                        rule: self.key == 'JWTClaim' || !has(self.identity) || !has(self.identity.claim)
+                      - message: key APIKey requires identity.apiKey, and identity.apiKey requires key APIKey
+                        rule: (self.key == 'APIKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16
                     nullable: true
                     type: array
@@ -2493,8 +2499,8 @@ spec:
                       bodyMode:
                         description: Delivery of response bodies.
                         enum:
-                        - buffered
-                        - streamed
+                        - Buffered
+                        - Streamed
                         nullable: true
                         type: string
                       contentTypes:
@@ -2509,6 +2515,7 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       dlp:
                         description: Data that must not leave, and error details of the application .
                         nullable: true
@@ -2524,9 +2531,9 @@ spec:
                               action:
                                 description: What a response with error details does.
                                 enum:
-                                - log
-                                - replace
-                                - block
+                                - Log
+                                - Replace
+                                - Block
                                 nullable: true
                                 type: string
                               anyStatus:
@@ -2550,23 +2557,22 @@ spec:
                               description: "`responseInspection.dlp.rules[]`."
                               properties:
                                 action:
-                                  description: What a data match does.
+                                  description: "`Log`, `Mask` (overwrite the match with `*`) or `Block` (refuse the response)."
                                   enum:
-                                  - log
-                                  - mask
-                                  - block
-                                  nullable: true
+                                  - Log
+                                  - Mask
+                                  - Block
                                   type: string
                                 detect:
                                   description: Built-in data detector.
                                   enum:
-                                  - cardNumber
-                                  - secrets
-                                  - signedTokens
+                                  - CardNumber
+                                  - Secrets
+                                  - SignedTokens
                                   nullable: true
                                   type: string
                                 keepLast:
-                                  description: "`mask`: characters left readable at the end, 0–4 (default 0)."
+                                  description: "`Mask`: characters left readable at the end, 0–4 (default 0)."
                                   format: int64
                                   maximum: 4.0
                                   minimum: 0.0
@@ -2598,13 +2604,14 @@ spec:
                                   - regex
                                   type: object
                               required:
+                              - action
                               - name
                               type: object
                               x-kubernetes-validations:
                               - message: exactly one of detect, pattern is required
                                 rule: has(self.detect) != has(self.pattern)
-                              - message: keepLast is only used with action mask
-                                rule: "!has(self.keepLast) || (has(self.action) && self.action == 'mask')"
+                              - message: keepLast is only used with action Mask
+                                rule: "!has(self.keepLast) || self.action == 'Mask'"
                             maxItems: 64
                             nullable: true
                             type: array
@@ -2614,7 +2621,7 @@ spec:
                         type: object
                       maxBodyBytes:
                         description: |-
-                          `buffered`: the longest body that is held back, as sent and after decompression,
+                          `Buffered`: the longest body that is held back, as sent and after decompression,
                           1Ki–16Mi (default 1Mi).
                         nullable: true
                         x-kubernetes-int-or-string: true
@@ -2628,8 +2635,8 @@ spec:
                       oversizeAction:
                         description: Oversize action.
                         enum:
-                        - block
-                        - allowUninspected
+                        - Block
+                        - AllowUninspected
                         nullable: true
                         type: string
                       validation:
@@ -2639,15 +2646,15 @@ spec:
                           body:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           contentType:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           enabled:
@@ -2657,8 +2664,8 @@ spec:
                           undocumentedStatus:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
@@ -2695,8 +2702,8 @@ spec:
                       frameOptions:
                         description: "`X-Frame-Options`."
                         enum:
-                        - deny
-                        - sameOrigin
+                        - Deny
+                        - SameOrigin
                         nullable: true
                         type: string
                       noSniff:
@@ -2725,6 +2732,7 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       replace:
                         description: Also replace the headers above when the backend sends its own (default false).
                         nullable: true
@@ -2754,10 +2762,6 @@ spec:
                         - message: preload needs includeSubDomains and maxAgeSeconds of at least 31536000
                           rule: "!has(self.preload) || !self.preload || (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)"
                     type: object
-                  shadow:
-                    description: "Shadow processing (only with `mode: monitor`)."
-                    nullable: true
-                    type: boolean
                   signatures:
                     description: Signature (rule set) settings.
                     nullable: true
@@ -2784,6 +2788,7 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       earlyBlocking:
                         description: Block after the head phase when the threshold is reached.
                         nullable: true
@@ -2864,11 +2869,11 @@ spec:
                       description: "`staticRules[]`."
                       properties:
                         action:
-                          description: "`deny`, `allow` or `tag`."
+                          description: "`Block`, `Allow` or `Tag`."
                           enum:
-                          - deny
-                          - allow
-                          - tag
+                          - Block
+                          - Allow
+                          - Tag
                           type: string
                         comment:
                           description: Why the rule exists.
@@ -2877,7 +2882,7 @@ spec:
                           type: string
                         match:
                           default: {}
-                          description: "Conditions; all must hold. Only a `deny` rule may have none: it refuses every request."
+                          description: "Conditions; all must hold. Only a `Block` rule may have none: it refuses every request."
                           properties:
                             headers:
                               description: Header matches.
@@ -2913,6 +2918,7 @@ spec:
                                 type: string
                               maxItems: 16
                               type: array
+                              x-kubernetes-list-type: set
                             paths:
                               description: Path matches.
                               items:
@@ -2942,6 +2948,7 @@ spec:
                                 type: string
                               maxItems: 256
                               type: array
+                              x-kubernetes-list-type: set
                               x-kubernetes-validations:
                               - message: sourceCIDRs must be CIDRs
                                 rule: self.all(c, isCIDR(c))
@@ -2953,7 +2960,7 @@ spec:
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         tags:
-                          description: "`tag` only: values added to `X-Fastwaf-Tags` towards the backend."
+                          description: "`Tag` only: values added to `X-Fastwaf-Tags` towards the backend."
                           items:
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -2961,17 +2968,18 @@ spec:
                           minItems: 1
                           nullable: true
                           type: array
+                          x-kubernetes-list-type: set
                       required:
                       - action
                       - comment
                       - name
                       type: object
                       x-kubernetes-validations:
-                      - message: action tag requires tags, and tags require action tag
-                        rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
-                      - message: actions allow and tag require at least one condition in match
+                      - message: action Tag requires tags, and tags require action Tag
+                        rule: "self.action == 'Tag' ? has(self.tags) : !has(self.tags)"
+                      - message: actions Allow and Tag require at least one condition in match
                         rule: >-
-                          self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
+                          self.action == 'Block' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
                           size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) &&
                           size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) ||
                           (has(self.match.headers) && size(self.match.headers) > 0)))
@@ -3011,17 +3019,17 @@ spec:
                         nullable: true
                         type: boolean
                       rules:
-                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        description: Rules; every one that matches acts, and one with `Block` refuses the request.
                         items:
                           description: "`tlsFingerprint.rules[]`."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             ja4:
                               description: |-
@@ -3034,6 +3042,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
                               maxLength: 63
@@ -3051,15 +3060,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -3070,10 +3080,10 @@ spec:
                           x-kubernetes-validations:
                           - message: a rule needs either ja4 or notJa4
                             rule: has(self.ja4) != has(self.notJa4)
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -3101,6 +3111,7 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       disabledRules:
                         description: Pack rule ids that do not apply.
                         items:
@@ -3109,6 +3120,7 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       enforcedPacks:
                         description: |-
                           Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules`
@@ -3120,6 +3132,7 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
                   virtualPatchRefs:
                     description: |-
@@ -3158,6 +3171,13 @@ spec:
                     items:
                       description: "`virtualPatches[]`."
                       properties:
+                        action:
+                          description: What a match of a CVE rule or of a rule set does.
+                          enum:
+                          - Log
+                          - Block
+                          nullable: true
+                          type: string
                         comment:
                           description: Why the patch exists.
                           maxLength: 1024
@@ -3208,6 +3228,7 @@ spec:
                                     type: string
                                   maxItems: 256
                                   type: array
+                                  x-kubernetes-list-type: set
                                 lengthGt:
                                   minimum: 0.0
                                   type: integer
@@ -3217,12 +3238,14 @@ spec:
                                     type: string
                                   maxItems: 1024
                                   type: array
+                                  x-kubernetes-list-type: set
                                 prefilter:
                                   items:
                                     maxLength: 256
                                     type: string
                                   maxItems: 64
                                   type: array
+                                  x-kubernetes-list-type: set
                                 rx:
                                   maxLength: 4096
                                   type: string
@@ -3260,13 +3283,6 @@ spec:
                           - match
                           - targets
                           type: object
-                        stage:
-                          description: Virtual patch stage.
-                          enum:
-                          - count
-                          - block
-                          nullable: true
-                          type: string
                       required:
                       - comment
                       - id
@@ -3294,19 +3310,19 @@ spec:
                             action:
                               description: Action of a check that finds or does not.
                               enum:
-                              - block
-                              - log
+                              - Block
+                              - Log
                               nullable: true
                               type: string
                             custom:
-                              description: "`custom`: how the signature looks."
+                              description: "`Custom`: how the signature looks."
                               nullable: true
                               properties:
                                 encoding:
                                   description: "`webhooks.endpoints[].custom.encoding`."
                                   enum:
-                                  - hex
-                                  - base64
+                                  - Hex
+                                  - Base64
                                   nullable: true
                                   type: string
                                 hash:
@@ -3352,6 +3368,32 @@ spec:
                                 rule: >-
                                   has(self.timestampHeader) == (has(self.signed) &&
                                   self.signed.contains('{timestamp}'))
+                            mountedSecret:
+                              description: The shared secret.
+                              properties:
+                                keys:
+                                  description: |-
+                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
+                                    secret.
+                                  items:
+                                    maxLength: 253
+                                    minLength: 1
+                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
+                                    type: string
+                                  maxItems: 4
+                                  minItems: 1
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                name:
+                                  description: A Secret that the chart value `webhooks.secrets` mounts.
+                                  maxLength: 253
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                                  type: string
+                              required:
+                              - keys
+                              - name
+                              type: object
                             name:
                               description: Name, unique in the policy.
                               maxLength: 63
@@ -3368,40 +3410,16 @@ spec:
                               maxItems: 16
                               minItems: 1
                               type: array
-                            secret:
-                              description: The shared secret.
-                              properties:
-                                keys:
-                                  description: |-
-                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
-                                    secret.
-                                  items:
-                                    maxLength: 253
-                                    minLength: 1
-                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
-                                    type: string
-                                  maxItems: 4
-                                  minItems: 1
-                                  type: array
-                                name:
-                                  description: A Secret that the chart value `webhooks.secrets` mounts.
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
-                                  type: string
-                              required:
-                              - keys
-                              - name
-                              type: object
+                              x-kubernetes-list-type: set
                             sender:
                               description: Who sends, which tells how the signature looks.
                               enum:
-                              - github
-                              - shopify
-                              - slack
-                              - standard
-                              - stripe
-                              - custom
+                              - GitHub
+                              - Shopify
+                              - Slack
+                              - Standard
+                              - Stripe
+                              - Custom
                               type: string
                             tolerance:
                               description: |-
@@ -3414,14 +3432,14 @@ spec:
                               - message: tolerance must be between 1s and 24h
                                 rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           required:
+                          - mountedSecret
                           - name
                           - paths
-                          - secret
                           - sender
                           type: object
                           x-kubernetes-validations:
-                          - message: sender custom requires custom, and custom requires sender custom
-                            rule: (self.sender == 'custom') == has(self.custom)
+                          - message: sender Custom requires custom, and custom requires sender Custom
+                            rule: (self.sender == 'Custom') == has(self.custom)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -3431,9 +3449,6 @@ spec:
                         x-kubernetes-list-type: map
                     type: object
                 type: object
-                x-kubernetes-validations:
-                - message: shadow requires mode monitor
-                  rule: "!has(self.shadow) || !self.shadow || (has(self.mode) && self.mode == 'monitor')"
               overrides:
                 description: Settings that win over every more specific policy.
                 nullable: true
@@ -3452,13 +3467,13 @@ spec:
                         properties:
                           action:
                             description: |-
-                              What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to
-                              the anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to a request for one more: `Log`, `Tag` (tell the backend), `Score` (add to
+                              the anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           objects:
                             description: Different objects one caller may ask for in `period`.
@@ -3477,6 +3492,7 @@ spec:
                             maxItems: 32
                             minItems: 1
                             type: array
+                            x-kubernetes-list-type: set
                           period:
                             description: Period (duration, default 10m, at most 24h).
                             nullable: true
@@ -3486,14 +3502,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -3503,10 +3519,10 @@ spec:
                         - paths
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       rules:
                         description: |-
                           Rules; every rule for the path and method of a request applies. They need
@@ -3517,8 +3533,8 @@ spec:
                             action:
                               description: Action of a check that finds or does not.
                               enum:
-                              - block
-                              - log
+                              - Block
+                              - Log
                               nullable: true
                               type: string
                             methods:
@@ -3530,6 +3546,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `access-control.<name>`.
                               maxLength: 63
@@ -3592,6 +3609,7 @@ spec:
                                     minItems: 1
                                     nullable: true
                                     type: array
+                                    x-kubernetes-list-type: set
                                 required:
                                 - claim
                                 type: object
@@ -3624,6 +3642,7 @@ spec:
                                     maxItems: 32
                                     minItems: 1
                                     type: array
+                                    x-kubernetes-list-type: set
                                 required:
                                 - claim
                                 - values
@@ -3678,9 +3697,9 @@ spec:
                       contentType:
                         description: Block response content type.
                         enum:
-                        - json
-                        - html
-                        - text
+                        - JSON
+                        - HTML
+                        - Text
                         nullable: true
                         type: string
                       status:
@@ -3712,11 +3731,12 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       bodyMode:
                         description: Body mode.
                         enum:
-                        - bufferedPartial
-                        - streamed
+                        - BufferedPartial
+                        - Streamed
                         nullable: true
                         type: string
                       decompression:
@@ -3737,9 +3757,9 @@ spec:
                           mode:
                             description: Decompression mode.
                             enum:
-                            - decompress
-                            - block
-                            - passThrough
+                            - Decompress
+                            - Block
+                            - PassThrough
                             nullable: true
                             type: string
                         type: object
@@ -3753,19 +3773,19 @@ spec:
                       oversizeAction:
                         description: Oversize action.
                         enum:
-                        - block
-                        - allowUninspected
+                        - Block
+                        - AllowUninspected
                         nullable: true
                         type: string
                       oversizeComment:
-                        description: Why uninspected bodies are allowed (required with `allowUninspected`).
+                        description: Why uninspected bodies are allowed (required with `AllowUninspected`).
                         maxLength: 1024
                         nullable: true
                         type: string
                     type: object
                     x-kubernetes-validations:
-                    - message: oversizeAction allowUninspected requires oversizeComment
-                      rule: "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
+                    - message: oversizeAction AllowUninspected requires oversizeComment
+                      rule: "!has(self.oversizeAction) || self.oversizeAction != 'AllowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)"
                     - message: maxBodyBytes must be between 1Ki and 16Mi
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*
@@ -3775,7 +3795,7 @@ spec:
                     nullable: true
                     properties:
                       challenge:
-                        description: Settings of the action `challenge`.
+                        description: Settings of the action `Challenge`.
                         nullable: true
                         properties:
                           difficulty:
@@ -3809,15 +3829,15 @@ spec:
                           properties:
                             action:
                               description: |-
-                                `allow` (skip the rules after it), `log`, `tag` (tell the backend), `score` (add to the
-                                anomaly score), `challenge` (a page in which a browser proves itself) or `block`.
+                                `Allow` (skip the rules after it), `Log`, `Tag` (tell the backend), `Score` (add to the
+                                anomaly score), `Challenge` (a page in which a browser proves itself) or `Block`.
                               enum:
-                              - allow
-                              - log
-                              - tag
-                              - score
-                              - challenge
-                              - block
+                              - Allow
+                              - Log
+                              - Tag
+                              - Score
+                              - Challenge
+                              - Block
                               type: string
                             asns:
                               description: >-
@@ -3832,6 +3852,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             methods:
                               description: Methods.
                               items:
@@ -3841,6 +3862,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `bot-protection.<name>`.
                               maxLength: 63
@@ -3858,8 +3880,9 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
@@ -3870,17 +3893,18 @@ spec:
                               items:
                                 description: A sign of an automated client.
                                 enum:
-                                - noUserAgent
-                                - tool
-                                - crawler
-                                - fakeBrowser
+                                - NoUserAgent
+                                - Tool
+                                - Crawler
+                                - FakeBrowser
                                 type: string
                               maxItems: 4
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -3894,15 +3918,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                           required:
                           - action
                           - name
                           type: object
                           x-kubernetes-validations:
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -3941,6 +3966,7 @@ spec:
                                   maxItems: 16
                                   minItems: 1
                                   type: array
+                                  x-kubernetes-list-type: set
                                 issuer:
                                   description: Exact value of the claim `iss`.
                                   maxLength: 1024
@@ -4035,8 +4061,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -4055,6 +4081,7 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       trustedOrigins:
                         description: |-
                           Other origins that may send such requests, as `https://app.example.com`. A host that
@@ -4066,11 +4093,19 @@ spec:
                         maxItems: 64
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true
                     properties:
+                      action:
+                        description: What a failed check does.
+                        enum:
+                        - Log
+                        - Block
+                        nullable: true
+                        type: string
                       enabled:
                         description: Default true; `false` turns off what a less specific policy turned on.
                         nullable: true
@@ -4082,13 +4117,14 @@ spec:
                         minimum: 101.0
                         nullable: true
                         type: integer
-                      learningSeconds:
-                        description: Seconds of normal traffic before the baseline is used (default 600).
-                        format: int64
-                        maximum: 86400.0
-                        minimum: 10.0
+                      learningPeriod:
+                        description: Normal traffic before the baseline is used (duration, default 10m).
                         nullable: true
-                        type: integer
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: learningPeriod must be between 10s and 24h
+                          rule: duration(self) >= duration('10s') && duration(self) <= duration('24h')
                       minRequestsPerSecond:
                         description: A route is judged only above this many requests per second (default 50).
                         format: int64
@@ -4096,13 +4132,6 @@ spec:
                         minimum: 1.0
                         nullable: true
                         type: integer
-                      mode:
-                        description: Mode of `ddosProtection`.
-                        enum:
-                        - monitor
-                        - enforce
-                        nullable: true
-                        type: string
                       ratePercent:
                         description: "Rate in percent of the baseline that counts as an attack (default 300: three times)."
                         format: int64
@@ -4110,13 +4139,14 @@ spec:
                         minimum: 101.0
                         nullable: true
                         type: integer
-                      retryAfterSeconds:
-                        description: "`Retry-After` of a shed request in seconds (default 10)."
-                        format: int64
-                        maximum: 3600.0
-                        minimum: 1.0
+                      retryAfter:
+                        description: "`Retry-After` of a shed request (duration, default 10s)."
                         nullable: true
-                        type: integer
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        type: string
+                        x-kubernetes-validations:
+                        - message: retryAfter must be between 1s and 1h
+                          rule: duration(self) >= duration('1s') && duration(self) <= duration('1h')
                     type: object
                   exclusions:
                     description: Rule exclusions.
@@ -4137,6 +4167,7 @@ spec:
                             type: string
                           maxItems: 16
                           type: array
+                          x-kubernetes-list-type: set
                         fields:
                           default: []
                           description: "Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`."
@@ -4146,6 +4177,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         name:
                           description: "Name (merge key). The audit event names the exclusion that acted: `excludedBy` is `exclusions/<name>`."
                           maxLength: 63
@@ -4161,6 +4193,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         paths:
                           default: []
                           description: "Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it."
@@ -4171,6 +4204,7 @@ spec:
                             type: string
                           maxItems: 256
                           type: array
+                          x-kubernetes-list-type: set
                         ruleIds:
                           default: []
                           description: Rule ids.
@@ -4180,6 +4214,7 @@ spec:
                             type: string
                           maxItems: 1000
                           type: array
+                          x-kubernetes-list-type: set
                         tags:
                           default: []
                           description: Rule tags.
@@ -4189,6 +4224,7 @@ spec:
                             type: string
                           maxItems: 64
                           type: array
+                          x-kubernetes-list-type: set
                       required:
                       - comment
                       - name
@@ -4207,8 +4243,8 @@ spec:
                   failureMode:
                     description: Failure mode.
                     enum:
-                    - failClosed
-                    - failOpen
+                    - FailClosed
+                    - FailOpen
                     nullable: true
                     type: string
                   fileScan:
@@ -4218,8 +4254,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -4236,17 +4272,17 @@ spec:
                         nullable: true
                         type: boolean
                       rules:
-                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        description: Rules; every one that matches acts, and one with `Block` refuses the request.
                         items:
                           description: "`geo.rules[]`. A rule matches when all its conditions do."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             asns:
                               description: The client is in one of these autonomous systems; 0 is an unknown one.
@@ -4259,6 +4295,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             countries:
                               description: |-
                                 The client is in one of these countries: two-letter ISO 3166-1 codes, `ZZ` for an
@@ -4270,6 +4307,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `geo.<name>`.
                               maxLength: 63
@@ -4289,6 +4327,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             notCountries:
                               description: |-
                                 The client is in none of these countries. An address without a known country matches,
@@ -4300,15 +4339,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -4323,10 +4363,10 @@ spec:
                               has(self.notAsns)
                           - message: use either a list or its not form
                             rule: "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))"
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -4344,22 +4384,22 @@ spec:
                           description: "`ipReputation.categories.<name>`."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -4367,10 +4407,10 @@ spec:
                           - action
                           type: object
                           x-kubernetes-validations:
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         description: Action per category; categories without an entry are ignored.
                         maxProperties: 64
                         minProperties: 1
@@ -4420,12 +4460,12 @@ spec:
                         properties:
                           caseVariantKeys:
                             description: |-
-                              Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
-                              `reject`. Default `reject` in `strict` mode, `score` otherwise.
+                              Objects with keys that are equal under case folding (`role` and `Role`): `Ignore`, `Score` or
+                              `Block`. Default `Block` in `Strict` mode, `Score` otherwise.
                             enum:
-                            - ignore
-                            - score
-                            - reject
+                            - Ignore
+                            - Score
+                            - Block
                             nullable: true
                             type: string
                           maxArrayLength:
@@ -4542,6 +4582,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             failureStatuses:
                               description: Statuses that say the login failed (default 401 and 403).
                               items:
@@ -4553,6 +4594,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             methods:
                               description: Methods (default `POST`).
                               items:
@@ -4562,6 +4604,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy.
                               maxLength: 63
@@ -4591,13 +4634,13 @@ spec:
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -4614,14 +4657,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -4630,23 +4673,23 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       perClient:
                         description: "Failures of one client address (IPv6: one /64) at an endpoint."
                         nullable: true
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -4663,14 +4706,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -4679,23 +4722,23 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                       perEndpoint:
                         description: All failures at an endpoint.
                         nullable: true
                         properties:
                           action:
                             description: |-
-                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
-                              anomaly score) or `block` (429 with `Retry-After`).
+                              What happens to further attempts: `Log`, `Tag` (tell the backend), `Score` (add to the
+                              anomaly score) or `Block` (429 with `Retry-After`).
                             enum:
-                            - log
-                            - tag
-                            - score
-                            - block
+                            - Log
+                            - Tag
+                            - Score
+                            - Block
                             type: string
                           failures:
                             description: Failed logins allowed in `period`.
@@ -4712,14 +4755,14 @@ spec:
                             - message: period must be between 1s and 24h
                               rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           score:
-                            description: "`score`: points."
+                            description: "`Score`: points."
                             format: int64
                             maximum: 1000.0
                             minimum: 1.0
                             nullable: true
                             type: integer
                           tag:
-                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            description: "`Tag`: value added to `X-Fastwaf-Tags`."
                             nullable: true
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -4728,17 +4771,18 @@ spec:
                         - failures
                         type: object
                         x-kubernetes-validations:
-                        - message: action tag requires tag, and tag requires action tag
-                          rule: (self.action == 'tag') == has(self.tag)
-                        - message: action score requires score, and score requires action score
-                          rule: (self.action == 'score') == has(self.score)
+                        - message: action Tag requires tag, and tag requires action Tag
+                          rule: (self.action == 'Tag') == has(self.tag)
+                        - message: action Score requires score, and score requires action Score
+                          rule: (self.action == 'Score') == has(self.score)
                     type: object
                   mode:
                     description: Policy mode.
                     enum:
-                    - monitor
-                    - enforce-known
-                    - strict
+                    - Monitor
+                    - Shadow
+                    - EnforceKnown
+                    - Strict
                     nullable: true
                     type: string
                   normalization:
@@ -5048,77 +5092,39 @@ spec:
                         x-kubernetes-list-map-keys:
                         - name
                         x-kubernetes-list-type: map
-                      violationActions:
+                      violations:
                         additionalProperties:
-                          type: string
-                        description: |-
-                          Action per violation class: `block` (a
-                          violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
-                          recorded). Classes not listed are scored.
+                          description: "`openapi.violations.<class>`."
+                          properties:
+                            action:
+                              description: Action of a violation class.
+                              enum:
+                              - Score
+                              - Block
+                              - Log
+                              - Ignore
+                              nullable: true
+                              type: string
+                            score:
+                              description: Score of a violation (default per class).
+                              format: int64
+                              maximum: 1000.0
+                              minimum: 0.0
+                              nullable: true
+                              type: integer
+                          type: object
+                          x-kubernetes-validations:
+                          - message: score is only used with action Score
+                            rule: "!has(self.score) || !has(self.action) || self.action == 'Score'"
+                        description: What a violation of a class does. A class that is not listed scores.
                         maxProperties: 7
                         nullable: true
                         type: object
                         x-kubernetes-validations:
-                        - message: actions are block, log or ignore
-                          rule: self.all(k, self[k] in ['block', 'log', 'ignore'])
                         - message: "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"
                           rule: >-
                             self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch',
                             'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])
-                      violationScores:
-                        description: Score per violation class.
-                        nullable: true
-                        properties:
-                          authMissing:
-                            description: Authentication missing.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          bodySchema:
-                            description: Body schema.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          contentType:
-                            description: Content type.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          requiredMissing:
-                            description: Required parameter missing.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          typeMismatch:
-                            description: Type mismatch.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          undefinedEndpoint:
-                            description: Undefined endpoint.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                          undefinedParameter:
-                            description: Undefined parameter.
-                            format: int64
-                            maximum: 1000.0
-                            minimum: 0.0
-                            nullable: true
-                            type: integer
-                        type: object
                     type: object
                   pageScripts:
                     description: The scripts that pages, such as the checkout, may carry.
@@ -5127,8 +5133,8 @@ spec:
                       action:
                         description: Action of a check that finds or does not.
                         enum:
-                        - block
-                        - log
+                        - Block
+                        - Log
                         nullable: true
                         type: string
                       enabled:
@@ -5146,6 +5152,7 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       requireIntegrity:
                         description: |-
                           Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
@@ -5181,6 +5188,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             url:
                               description: |-
                                 Address of the script, or a path on the host of the page; one that ends with `*` is a
@@ -5212,7 +5220,7 @@ spec:
                     properties:
                       enabled:
                         description: |-
-                          Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+                          Capture on. Required, so that nobody records request data by accident. A Gateway-level `overrides.payloadCapture.enabled:
                           false` turns it off for every route below.
                         nullable: true
                         type: boolean
@@ -5246,7 +5254,11 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
+                    x-kubernetes-validations:
+                    - message: enabled is required
+                      rule: has(self.enabled)
                   protocols:
                     description: GraphQL, gRPC, WebSocket and AI traffic.
                     nullable: true
@@ -5298,6 +5310,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               paths:
                                 description: |-
                                   Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
@@ -5311,6 +5324,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               tokenBudgets:
                                 description: |-
                                   How many tokens a caller may use in a period. The usage is read from the answers, so the
@@ -5321,8 +5335,8 @@ spec:
                                     action:
                                       description: Action of a check that finds or does not.
                                       enum:
-                                      - block
-                                      - log
+                                      - Block
+                                      - Log
                                       nullable: true
                                       type: string
                                     claim:
@@ -5345,11 +5359,11 @@ spec:
                                     key:
                                       description: |-
                                         Whose tokens count together: `claim` (of the token of `callerIdentity`), `header` or
-                                        `clientIP`. A request without the claim or header counts for its client address.
+                                        `ClientIP`. A request without the claim or header counts for its client address.
                                       enum:
-                                      - claim
-                                      - header
-                                      - clientIP
+                                      - Claim
+                                      - Header
+                                      - ClientIP
                                       type: string
                                     name:
                                       description: Name, unique in the policy; the audit log shows `llm-budget.<name>`.
@@ -5380,10 +5394,10 @@ spec:
                                   - tokens
                                   type: object
                                   x-kubernetes-validations:
-                                  - message: key claim requires claim, and claim requires key claim
-                                    rule: (self.key == 'claim') == has(self.claim)
-                                  - message: key header requires header, and header requires key header
-                                    rule: (self.key == 'header') == has(self.header)
+                                  - message: key Claim requires claim, and claim requires key Claim
+                                    rule: (self.key == 'Claim') == has(self.claim)
+                                  - message: key Header requires header, and header requires key Header
+                                    rule: (self.key == 'Header') == has(self.header)
                                 maxItems: 8
                                 minItems: 1
                                 nullable: true
@@ -5424,6 +5438,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               minProtocolVersion:
                                 description: |-
                                   Oldest protocol version, such as `2026-07-28`; a request with an older one or without
@@ -5442,6 +5457,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                               toolRules:
                                 description: |-
                                   Tools that need claims of the caller. Every rule for a tool applies. Requires
@@ -5476,6 +5492,7 @@ spec:
                                             maxItems: 32
                                             minItems: 1
                                             type: array
+                                            x-kubernetes-list-type: set
                                         required:
                                         - claim
                                         - values
@@ -5492,6 +5509,7 @@ spec:
                                       maxItems: 64
                                       minItems: 1
                                       type: array
+                                      x-kubernetes-list-type: set
                                   required:
                                   - name
                                   - require
@@ -5514,6 +5532,7 @@ spec:
                                 minItems: 1
                                 nullable: true
                                 type: array
+                                x-kubernetes-list-type: set
                             type: object
                             x-kubernetes-validations:
                             - message: maxBodyBytes must be between 1 and 16Mi
@@ -5527,9 +5546,9 @@ spec:
                               action:
                                 description: What a prompt-injection signal does.
                                 enum:
-                                - ignore
-                                - count
-                                - score
+                                - Ignore
+                                - Log
+                                - Score
                                 nullable: true
                                 type: string
                               score:
@@ -5541,8 +5560,8 @@ spec:
                                 type: integer
                             type: object
                             x-kubernetes-validations:
-                            - message: action score requires score, and score requires action score
-                              rule: (has(self.action) && self.action == 'score') == has(self.score)
+                            - message: action Score requires score, and score requires action Score
+                              rule: (has(self.action) && self.action == 'Score') == has(self.score)
                         type: object
                       graphql:
                         description: GraphQL endpoints.
@@ -5624,6 +5643,7 @@ spec:
                             minItems: 1
                             nullable: true
                             type: array
+                            x-kubernetes-list-type: set
                           persistedQueries:
                             description: >-
                               Allow requests that name a stored query by its hash without its text (default
@@ -5655,8 +5675,8 @@ spec:
                           unknownField:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
@@ -5716,22 +5736,22 @@ spec:
                           unknownField:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           unknownMethod:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
                         x-kubernetes-validations:
                         - message: maxMessageBytes must be between 1 and 16Mi
                           rule: "!has(self.maxMessageBytes) || (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))"
-                      websocket:
+                      webSocket:
                         description: |-
                           Messages of WebSocket connections. Only FastWAF's own
                           gateway passes them.
@@ -5792,11 +5812,11 @@ spec:
                           nullable: true
                           type: boolean
                         identity:
-                          description: Where the identity of the keys `jwtClaim` and `apiKey` comes from.
+                          description: Where the identity of the keys `JWTClaim` and `APIKey` comes from.
                           nullable: true
                           properties:
                             apiKey:
-                              description: "Key `apiKey`: where the key is."
+                              description: "Key `APIKey`: where the key is."
                               nullable: true
                               properties:
                                 header:
@@ -5818,7 +5838,7 @@ spec:
                                 rule: has(self.header) != has(self.query)
                             claim:
                               description: |-
-                                Key `jwtClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
+                                Key `JWTClaim`: the claim of the token of `callerIdentity` that tells callers apart, a
                                 string or an integer: its name, or a JSON pointer when it begins with `/` (default
                                 `sub`).
                               maxLength: 256
@@ -5828,20 +5848,21 @@ spec:
                             fallbackKey:
                               description: Key of requests without an identity.
                               enum:
-                              - clientIP
-                              - route
-                              - clientIPAndRoute
+                              - ClientIP
+                              - Route
+                              - ClientIPAndRoute
                               nullable: true
                               type: string
                           type: object
                         key:
-                          description: "`clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`)."
-                          maxLength: 32
-                          minLength: 1
+                          description: "`ClientIP` (the resolved client address), `Route` (the binding: route rule or glue object), `ClientIPAndRoute`, `JWTClaim` (a claim of the token of `callerIdentity`) or `APIKey` (with `identity.apiKey`)."
+                          enum:
+                          - ClientIP
+                          - Route
+                          - ClientIPAndRoute
+                          - JWTClaim
+                          - APIKey
                           type: string
-                          x-kubernetes-validations:
-                          - message: unknown key
-                            rule: self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']
                         name:
                           description: Name (merge key).
                           maxLength: 63
@@ -5868,10 +5889,10 @@ spec:
                       - requests
                       type: object
                       x-kubernetes-validations:
-                      - message: identity.claim requires key jwtClaim
-                        rule: self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)
-                      - message: key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey
-                        rule: (self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))
+                      - message: identity.claim requires key JWTClaim
+                        rule: self.key == 'JWTClaim' || !has(self.identity) || !has(self.identity.claim)
+                      - message: key APIKey requires identity.apiKey, and identity.apiKey requires key APIKey
+                        rule: (self.key == 'APIKey') == (has(self.identity) && has(self.identity.apiKey))
                     maxItems: 16
                     nullable: true
                     type: array
@@ -5887,8 +5908,8 @@ spec:
                       bodyMode:
                         description: Delivery of response bodies.
                         enum:
-                        - buffered
-                        - streamed
+                        - Buffered
+                        - Streamed
                         nullable: true
                         type: string
                       contentTypes:
@@ -5903,6 +5924,7 @@ spec:
                         minItems: 1
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       dlp:
                         description: Data that must not leave, and error details of the application .
                         nullable: true
@@ -5918,9 +5940,9 @@ spec:
                               action:
                                 description: What a response with error details does.
                                 enum:
-                                - log
-                                - replace
-                                - block
+                                - Log
+                                - Replace
+                                - Block
                                 nullable: true
                                 type: string
                               anyStatus:
@@ -5944,23 +5966,22 @@ spec:
                               description: "`responseInspection.dlp.rules[]`."
                               properties:
                                 action:
-                                  description: What a data match does.
+                                  description: "`Log`, `Mask` (overwrite the match with `*`) or `Block` (refuse the response)."
                                   enum:
-                                  - log
-                                  - mask
-                                  - block
-                                  nullable: true
+                                  - Log
+                                  - Mask
+                                  - Block
                                   type: string
                                 detect:
                                   description: Built-in data detector.
                                   enum:
-                                  - cardNumber
-                                  - secrets
-                                  - signedTokens
+                                  - CardNumber
+                                  - Secrets
+                                  - SignedTokens
                                   nullable: true
                                   type: string
                                 keepLast:
-                                  description: "`mask`: characters left readable at the end, 0–4 (default 0)."
+                                  description: "`Mask`: characters left readable at the end, 0–4 (default 0)."
                                   format: int64
                                   maximum: 4.0
                                   minimum: 0.0
@@ -5992,13 +6013,14 @@ spec:
                                   - regex
                                   type: object
                               required:
+                              - action
                               - name
                               type: object
                               x-kubernetes-validations:
                               - message: exactly one of detect, pattern is required
                                 rule: has(self.detect) != has(self.pattern)
-                              - message: keepLast is only used with action mask
-                                rule: "!has(self.keepLast) || (has(self.action) && self.action == 'mask')"
+                              - message: keepLast is only used with action Mask
+                                rule: "!has(self.keepLast) || self.action == 'Mask'"
                             maxItems: 64
                             nullable: true
                             type: array
@@ -6008,7 +6030,7 @@ spec:
                         type: object
                       maxBodyBytes:
                         description: |-
-                          `buffered`: the longest body that is held back, as sent and after decompression,
+                          `Buffered`: the longest body that is held back, as sent and after decompression,
                           1Ki–16Mi (default 1Mi).
                         nullable: true
                         x-kubernetes-int-or-string: true
@@ -6022,8 +6044,8 @@ spec:
                       oversizeAction:
                         description: Oversize action.
                         enum:
-                        - block
-                        - allowUninspected
+                        - Block
+                        - AllowUninspected
                         nullable: true
                         type: string
                       validation:
@@ -6033,15 +6055,15 @@ spec:
                           body:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           contentType:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                           enabled:
@@ -6051,8 +6073,8 @@ spec:
                           undocumentedStatus:
                             description: What a failed check does.
                             enum:
-                            - log
-                            - block
+                            - Log
+                            - Block
                             nullable: true
                             type: string
                         type: object
@@ -6089,8 +6111,8 @@ spec:
                       frameOptions:
                         description: "`X-Frame-Options`."
                         enum:
-                        - deny
-                        - sameOrigin
+                        - Deny
+                        - SameOrigin
                         nullable: true
                         type: string
                       noSniff:
@@ -6119,6 +6141,7 @@ spec:
                         maxItems: 32
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       replace:
                         description: Also replace the headers above when the backend sends its own (default false).
                         nullable: true
@@ -6148,10 +6171,6 @@ spec:
                         - message: preload needs includeSubDomains and maxAgeSeconds of at least 31536000
                           rule: "!has(self.preload) || !self.preload || (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)"
                     type: object
-                  shadow:
-                    description: "Shadow processing (only with `mode: monitor`)."
-                    nullable: true
-                    type: boolean
                   signatures:
                     description: Signature (rule set) settings.
                     nullable: true
@@ -6178,6 +6197,7 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       earlyBlocking:
                         description: Block after the head phase when the threshold is reached.
                         nullable: true
@@ -6258,11 +6278,11 @@ spec:
                       description: "`staticRules[]`."
                       properties:
                         action:
-                          description: "`deny`, `allow` or `tag`."
+                          description: "`Block`, `Allow` or `Tag`."
                           enum:
-                          - deny
-                          - allow
-                          - tag
+                          - Block
+                          - Allow
+                          - Tag
                           type: string
                         comment:
                           description: Why the rule exists.
@@ -6271,7 +6291,7 @@ spec:
                           type: string
                         match:
                           default: {}
-                          description: "Conditions; all must hold. Only a `deny` rule may have none: it refuses every request."
+                          description: "Conditions; all must hold. Only a `Block` rule may have none: it refuses every request."
                           properties:
                             headers:
                               description: Header matches.
@@ -6307,6 +6327,7 @@ spec:
                                 type: string
                               maxItems: 16
                               type: array
+                              x-kubernetes-list-type: set
                             paths:
                               description: Path matches.
                               items:
@@ -6336,6 +6357,7 @@ spec:
                                 type: string
                               maxItems: 256
                               type: array
+                              x-kubernetes-list-type: set
                               x-kubernetes-validations:
                               - message: sourceCIDRs must be CIDRs
                                 rule: self.all(c, isCIDR(c))
@@ -6347,7 +6369,7 @@ spec:
                           pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                           type: string
                         tags:
-                          description: "`tag` only: values added to `X-Fastwaf-Tags` towards the backend."
+                          description: "`Tag` only: values added to `X-Fastwaf-Tags` towards the backend."
                           items:
                             pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                             type: string
@@ -6355,17 +6377,18 @@ spec:
                           minItems: 1
                           nullable: true
                           type: array
+                          x-kubernetes-list-type: set
                       required:
                       - action
                       - comment
                       - name
                       type: object
                       x-kubernetes-validations:
-                      - message: action tag requires tags, and tags require action tag
-                        rule: "self.action == 'tag' ? has(self.tags) : !has(self.tags)"
-                      - message: actions allow and tag require at least one condition in match
+                      - message: action Tag requires tags, and tags require action Tag
+                        rule: "self.action == 'Tag' ? has(self.tags) : !has(self.tags)"
+                      - message: actions Allow and Tag require at least one condition in match
                         rule: >-
-                          self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
+                          self.action == 'Block' || (has(self.match) && ((has(self.match.sourceCIDRs) &&
                           size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) &&
                           size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) ||
                           (has(self.match.headers) && size(self.match.headers) > 0)))
@@ -6405,17 +6428,17 @@ spec:
                         nullable: true
                         type: boolean
                       rules:
-                        description: Rules; every one that matches acts, and one with `block` refuses the request.
+                        description: Rules; every one that matches acts, and one with `Block` refuses the request.
                         items:
                           description: "`tlsFingerprint.rules[]`."
                           properties:
                             action:
-                              description: "`log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block`."
+                              description: "`Log`, `Tag` (tell the backend), `Score` (add to the anomaly score) or `Block`."
                               enum:
-                              - log
-                              - tag
-                              - score
-                              - block
+                              - Log
+                              - Tag
+                              - Score
+                              - Block
                               type: string
                             ja4:
                               description: |-
@@ -6428,6 +6451,7 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             name:
                               description: Name, unique in the policy; the audit log shows `tls-fingerprint.<name>`.
                               maxLength: 63
@@ -6445,15 +6469,16 @@ spec:
                               minItems: 1
                               nullable: true
                               type: array
+                              x-kubernetes-list-type: set
                             score:
-                              description: "`score`: points."
+                              description: "`Score`: points."
                               format: int64
                               maximum: 1000.0
                               minimum: 1.0
                               nullable: true
                               type: integer
                             tag:
-                              description: "`tag`: value added to `X-Fastwaf-Tags`."
+                              description: "`Tag`: value added to `X-Fastwaf-Tags`."
                               nullable: true
                               pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
                               type: string
@@ -6464,10 +6489,10 @@ spec:
                           x-kubernetes-validations:
                           - message: a rule needs either ja4 or notJa4
                             rule: has(self.ja4) != has(self.notJa4)
-                          - message: action tag requires tag, and tag requires action tag
-                            rule: (self.action == 'tag') == has(self.tag)
-                          - message: action score requires score, and score requires action score
-                            rule: (self.action == 'score') == has(self.score)
+                          - message: action Tag requires tag, and tag requires action Tag
+                            rule: (self.action == 'Tag') == has(self.tag)
+                          - message: action Score requires score, and score requires action Score
+                            rule: (self.action == 'Score') == has(self.score)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -6495,6 +6520,7 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       disabledRules:
                         description: Pack rule ids that do not apply.
                         items:
@@ -6503,6 +6529,7 @@ spec:
                         maxItems: 1000
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                       enforcedPacks:
                         description: |-
                           Pack ids that apply in full, referenced or installed: `disabledPacks`, `disabledRules`
@@ -6514,6 +6541,7 @@ spec:
                         maxItems: 16
                         nullable: true
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
                   virtualPatchRefs:
                     description: |-
@@ -6552,6 +6580,13 @@ spec:
                     items:
                       description: "`virtualPatches[]`."
                       properties:
+                        action:
+                          description: What a match of a CVE rule or of a rule set does.
+                          enum:
+                          - Log
+                          - Block
+                          nullable: true
+                          type: string
                         comment:
                           description: Why the patch exists.
                           maxLength: 1024
@@ -6602,6 +6637,7 @@ spec:
                                     type: string
                                   maxItems: 256
                                   type: array
+                                  x-kubernetes-list-type: set
                                 lengthGt:
                                   minimum: 0.0
                                   type: integer
@@ -6611,12 +6647,14 @@ spec:
                                     type: string
                                   maxItems: 1024
                                   type: array
+                                  x-kubernetes-list-type: set
                                 prefilter:
                                   items:
                                     maxLength: 256
                                     type: string
                                   maxItems: 64
                                   type: array
+                                  x-kubernetes-list-type: set
                                 rx:
                                   maxLength: 4096
                                   type: string
@@ -6654,13 +6692,6 @@ spec:
                           - match
                           - targets
                           type: object
-                        stage:
-                          description: Virtual patch stage.
-                          enum:
-                          - count
-                          - block
-                          nullable: true
-                          type: string
                       required:
                       - comment
                       - id
@@ -6688,19 +6719,19 @@ spec:
                             action:
                               description: Action of a check that finds or does not.
                               enum:
-                              - block
-                              - log
+                              - Block
+                              - Log
                               nullable: true
                               type: string
                             custom:
-                              description: "`custom`: how the signature looks."
+                              description: "`Custom`: how the signature looks."
                               nullable: true
                               properties:
                                 encoding:
                                   description: "`webhooks.endpoints[].custom.encoding`."
                                   enum:
-                                  - hex
-                                  - base64
+                                  - Hex
+                                  - Base64
                                   nullable: true
                                   type: string
                                 hash:
@@ -6746,6 +6777,32 @@ spec:
                                 rule: >-
                                   has(self.timestampHeader) == (has(self.signed) &&
                                   self.signed.contains('{timestamp}'))
+                            mountedSecret:
+                              description: The shared secret.
+                              properties:
+                                keys:
+                                  description: |-
+                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
+                                    secret.
+                                  items:
+                                    maxLength: 253
+                                    minLength: 1
+                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
+                                    type: string
+                                  maxItems: 4
+                                  minItems: 1
+                                  type: array
+                                  x-kubernetes-list-type: set
+                                name:
+                                  description: A Secret that the chart value `webhooks.secrets` mounts.
+                                  maxLength: 253
+                                  minLength: 1
+                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
+                                  type: string
+                              required:
+                              - keys
+                              - name
+                              type: object
                             name:
                               description: Name, unique in the policy.
                               maxLength: 63
@@ -6762,40 +6819,16 @@ spec:
                               maxItems: 16
                               minItems: 1
                               type: array
-                            secret:
-                              description: The shared secret.
-                              properties:
-                                keys:
-                                  description: |-
-                                    Keys of the Secret; each may have signed. Name the new and the old one to change a
-                                    secret.
-                                  items:
-                                    maxLength: 253
-                                    minLength: 1
-                                    pattern: ^[A-Za-z0-9_-][A-Za-z0-9._-]*$
-                                    type: string
-                                  maxItems: 4
-                                  minItems: 1
-                                  type: array
-                                name:
-                                  description: A Secret that the chart value `webhooks.secrets` mounts.
-                                  maxLength: 253
-                                  minLength: 1
-                                  pattern: ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$
-                                  type: string
-                              required:
-                              - keys
-                              - name
-                              type: object
+                              x-kubernetes-list-type: set
                             sender:
                               description: Who sends, which tells how the signature looks.
                               enum:
-                              - github
-                              - shopify
-                              - slack
-                              - standard
-                              - stripe
-                              - custom
+                              - GitHub
+                              - Shopify
+                              - Slack
+                              - Standard
+                              - Stripe
+                              - Custom
                               type: string
                             tolerance:
                               description: |-
@@ -6808,14 +6841,14 @@ spec:
                               - message: tolerance must be between 1s and 24h
                                 rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
                           required:
+                          - mountedSecret
                           - name
                           - paths
-                          - secret
                           - sender
                           type: object
                           x-kubernetes-validations:
-                          - message: sender custom requires custom, and custom requires sender custom
-                            rule: (self.sender == 'custom') == has(self.custom)
+                          - message: sender Custom requires custom, and custom requires sender Custom
+                            rule: (self.sender == 'Custom') == has(self.custom)
                         maxItems: 32
                         minItems: 1
                         nullable: true
@@ -6825,9 +6858,6 @@ spec:
                         x-kubernetes-list-type: map
                     type: object
                 type: object
-                x-kubernetes-validations:
-                - message: shadow requires mode monitor
-                  rule: "!has(self.shadow) || !self.shadow || (has(self.mode) && self.mode == 'monitor')"
               targetRefs:
                 description: |-
                   Targets: Gateways (or one listener with `sectionName`), HTTPRoutes and GRPCRoutes (or
@@ -6950,6 +6980,9 @@ spec:
                         type: object
                       maxItems: 8
                       type: array
+                      x-kubernetes-list-map-keys:
+                      - type
+                      x-kubernetes-list-type: map
                     controllerName:
                       description: "`fastwaf.franshub.io/controller`."
                       type: string
@@ -7042,11 +7075,11 @@ spec:
                       format: int64
                       type: integer
                     source:
-                      default: explicit
-                      description: "`explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF)."
+                      default: Explicit
+                      description: "`Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF)."
                       enum:
-                      - explicit
-                      - default
+                      - Explicit
+                      - Default
                       type: string
                     version:
                       description: Pack version.

@@ -21,12 +21,12 @@ spec:
           paths: [/v1/chat/completions]
           models: ["small-*"]
           maxOutputTokens: 4096
-        promptInjection: {action: count}
+        promptInjection: {action: Log}
 ```
 
 `paths` are compared without case, `;` parameters and a `/` at the end. An entry that ends with `/*` also covers
 everything below it. A body at these paths must be read whole: one that is too large, or compressed when `decompression` is
-`passThrough`, is refused, also with `oversizeAction: allowUninspected`.
+`PassThrough`, is refused, also with `oversizeAction: AllowUninspected`.
 
 ## MCP
 
@@ -70,7 +70,7 @@ spec:
 
 Every rule for a tool must be satisfied; tools without a rule are open to all callers that `tools` allows. A call without a
 valid token is answered with 401, one without the claims with 403. The rules do not change the answer to `tools/list`: a
-client still sees the names of tools it may not call. A static rule with `allow` turns the checks of MCP and LLM traffic off,
+client still sees the names of tools it may not call. A static rule with `Allow` turns the checks of MCP and LLM traffic off,
 so do not write one for these paths. See [Access to own data](access-control.md) for `callerIdentity`.
 
 ## LLM APIs
@@ -91,11 +91,11 @@ spec:
         llm:
           paths: [/v1/chat/completions]
           tokenBudgets:
-            - {name: per-user, key: claim, claim: sub, tokens: 200000, period: 24h}
-            - {name: per-key, key: header, header: X-Api-Key, tokens: 5000000, period: 744h, action: log}
+            - {name: per-user, key: Claim, claim: sub, tokens: 200000, period: 24h}
+            - {name: per-key, key: Header, header: X-Api-Key, tokens: 5000000, period: 744h, action: Log}
 ```
 
-`key` is `claim` (of the token that `callerIdentity` verifies), `header` or `clientIP`. A request without the claim or header
+`key` is `Claim` (of the token that `callerIdentity` verifies), `Header` or `ClientIP`. A request without the claim or header
 counts for its client address. FastWAF does not check whether an API key is valid; it counts only answers with a 2xx status. A
 request that sends the header more than once is refused with 403.
 
@@ -114,6 +114,6 @@ Traefik.
 
 ## Prompt injection
 
-`promptInjection` looks for typical phrases in tool arguments and prompts. `count` (default) records a finding,
-`score` adds `score` points to the anomaly score, `ignore` turns it off. These are signals, not proof: watch the findings
-of your own traffic before you use `score`, and keep the checks of your application.
+`promptInjection` looks for typical phrases in tool arguments and prompts. `Log` (default) records a finding,
+`Score` adds `score` points to the anomaly score, `Ignore` turns it off. These are signals, not proof: watch the findings
+of your own traffic before you use `Score`, and keep the checks of your application.

@@ -7,7 +7,7 @@ findings are added up and decided at the end.
 |---|---|---|---|
 | 0 | headers | Parse the path and query; normalize the path; parse cookies; collect protocol facts | facts; hard errors with strict normalization |
 | 1 | headers | Static rules: deny (CIDR, method, path, header) blocks; allow skips steps 4 to 7; tag adds tags for the backend | `static_deny`, or inspection skipped |
-| 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `allow`; a pack rule with a `scope` runs only on matching requests | `virtual_patch` |
+| 2 | headers | Virtual patches and [CVE rule packs](cve-packs.md), before routing; not skipped by a static `Allow`; a pack rule with a `scope` runs only on matching requests | `virtual_patch` |
 | 3 | headers | Protocol checks, header limits, then [local rate limits](#rate-limits) | hard reasons; `rate_limited` |
 | 4 | headers | Route match against the OpenAPI model; validate path, query, header and cookie parameters and security presence | violations (scored) |
 | 5 | headers | Signatures on header-side free-text fields | findings (scored) |
@@ -22,19 +22,19 @@ decides after step 5. Body presence comes from the gateway's end-of-stream flag,
 `Transfer-Encoding`, so HTTP/2 and HTTP/3 bodies without a length are handled.
 
 !!! note "Static allow is limited"
-    A static `allow` rule skips route validation and signatures, but never the protocol checks or the limits. It
+    A static `Allow` rule skips route validation and signatures, but never the protocol checks or the limits. It
     never applies to a path that servers can resolve in more than one way (see [Normalization](#normalization)).
 
-A static `tag` rule changes nothing in the inspection: when the request is not blocked, the decision is `tag` (logged
-like `log`) and the tags of every matching `tag` rule, without duplicates, go to the backend in `x-fastwaf-tags` (see
-[Request id](request-id.md#headers-fastwaf-adds-and-removes)). In `monitor` or `shadow` mode a request that would be
-blocked keeps the decision `log` and is tagged as well. Like `allow`, a `tag` rule does not apply to a path that
+A static `Tag` rule changes nothing in the inspection: when the request is not blocked, the decision is `tag` (logged
+like `log`) and the tags of every matching `Tag` rule, without duplicates, go to the backend in `x-fastwaf-tags` (see
+[Request id](request-id.md#headers-fastwaf-adds-and-removes)). In `Monitor` or `Shadow` mode a request that would be
+blocked keeps the decision `log` and is tagged as well. Like `Allow`, a `Tag` rule does not apply to a path that
 servers can resolve in more than one way.
 
 ```yaml
 staticRules:
   - name: office
-    action: tag
+    action: Tag
     comment: requests from the office network
     tags: [office]
     match:
@@ -45,20 +45,20 @@ staticRules:
 
 FastWAF normalizes the path itself, independent of the gateway's settings: it decodes `%XX` once, removes dot
 segments, merges repeated slashes and keeps case. `%2F` is never turned into a separator. With
-`normalization.strict: true` (the default in `strict` mode) double encoding, overlong or invalid UTF-8,
+`normalization.strict: true` (the default in `Strict` mode) double encoding, overlong or invalid UTF-8,
 NUL, backslash and encoded slash are blocked (`path_normalization`); otherwise they are scored findings.
 
 Some servers strip `;` path parameters from each segment before they resolve dot segments, or treat `\` as a
 separator. A `.` or `..` segment followed by `;` parameters (`..;`, also written `..%3B`) is a finding in every
 mode (blocked with strict normalization). For static rules, a path with a `;` in a segment, a backslash or an
-encoded slash is ambiguous: `allow` rules do not apply to it, and `deny` rules match the normalized path
+encoded slash is ambiguous: `Allow` rules do not apply to it, and `Block` rules match the normalized path
 and the ways such servers resolve it.
 
 Relaxations that follow from the path apply only when the path as sent is already in its normalized form, so that
 a gateway or backend that normalizes differently cannot route the request to a handler other than the one the
 relaxation was written for. When FastWAF had to remove dot segments (literal or percent-encoded, such as
-`/a/%2e%2e/b`) or merge repeated slashes, or the path is ambiguous as above, static `allow` and `tag` rules do not
-apply, and the matched operation keeps its validation but not its relaxations: `x-fastwaf-mode: monitor`,
+`/a/%2e%2e/b`) or merge repeated slashes, or the path is ambiguous as above, static `Allow` and `tag` rules do not
+apply, and the matched operation keeps its validation but not its relaxations: `x-fastwaf-mode: Monitor`,
 `x-fastwaf-skip-signatures` and an `x-fastwaf-max-body` above the policy's `maxBodyBytes` are ignored for that
 request. Gateways that normalize the path before routing (Envoy Gateway does by default) send the normalized form,
 so this only changes requests the gateway passes on unnormalized.
@@ -78,33 +78,33 @@ The content type decides the parser; it is never sniffed. A body that does not p
 ## Rate limits
 
 `rateLimits` run at step 3, after the protocol checks and header limits and before route matching, parameter
-validation and signatures, so refusing a client that is over its limit costs almost nothing. A static `allow` does not
+validation and signatures, so refusing a client that is over its limit costs almost nothing. A static `Allow` does not
 skip them. A request that fails a protocol check or a header limit is not counted.
 
 - **Algorithm.** A token bucket per key (GCRA): a key may send `burst` requests at once (default: `requests`), and the
   bucket refills at `requests` per `period` (default `1s`). A refused request does not use a token, so a client that
   keeps sending while limited gets through again at the configured rate.
-- **Keys** (Community): `clientIP` is the [resolved client address](client-ip.md), never a client-sent header that the
-  data plane does not trust; `route` is the binding the request resolved to, the audit event's `binding.ref`: an HTTPRoute or
+- **Keys** (Community): `ClientIP` is the [resolved client address](client-ip.md), never a client-sent header that the
+  data plane does not trust; `Route` is the binding the request resolved to, the audit event's `binding.ref`: an HTTPRoute or
   GRPCRoute rule on Envoy Gateway, and on Istio when the route's policy differs from its Gateway's; otherwise the glue
   object (kgateway `TrafficPolicy`, Istio `EnvoyFilter`, Traefik
-  `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `clientIPAndRoute` is both. In a
-  `clientIP` or `clientIPAndRoute` limit, all requests without a client address share one key, so they are limited together
+  `Middleware`, the `ExternalAuth` or ext_authz binding), which may cover several routes; `ClientIPAndRoute` is both. In a
+  `ClientIP` or `ClientIPAndRoute` limit, all requests without a client address share one key, so they are limited together
   (`fastwaf_rate_limit_no_client_total` counts them). IPv6 clients count by their /64 prefix; an IPv6 address that carries an
   IPv4 address (IPv4-mapped or -compatible, NAT64 `64:ff9b::/96` and `64:ff9b:1::/96`, 6to4, Teredo) counts as that IPv4
-  address. `jwtClaim` and `apiKey` count per user or API key, see
+  address. `JWTClaim` and `APIKey` count per user or API key, see
   [Rate limits per user or API key](../guides/rate-limit-identity.md).
 - **Scope.** Limits count per effective policy: routes whose effective policy differs (another policy merged on top)
-  count separately, even for a `clientIP` limit inherited from the Gateway. They count per data-plane pod: see
+  count separately, even for a `ClientIP` limit inherited from the Gateway. They count per data-plane pod: see
   [Rate limits and replicas](../operations/sizing.md#rate-limits-and-replicas).
-- **Order.** Limits keyed by the client (`clientIPAndRoute`, `clientIP`) are checked before `route` limits, each group
+- **Order.** Limits keyed by the client (`ClientIPAndRoute`, `ClientIP`) are checked before `Route` limits, each group
   in policy order. The first limit that refuses the request decides it, and the limits after it do not count it, so
   one client over its own limit does not use up a route's shared budget.
 - **Per operation.** A limit that an OpenAPI operation names in `x-fastwaf-rate-limit` counts only the requests of the
   operations that name it, each operation on its own, and is checked right after route matching instead of at step 3;
   see [OpenAPI extensions](../reference/openapi-extensions.md#x-fastwaf-rate-limit).
 - **Outcome.** Reason `rate_limited`: 429 with `Retry-After`, the seconds until the key may send again, rounded up.
-  The block body follows `blockResponse` (a custom template gets `{status}` 429). In `monitor` mode or with `shadow`
+  The block body follows `blockResponse` (a custom template gets `{status}` 429). In `Monitor` mode or `Shadow` mode
   the request passes and is logged with `wouldBe: block`; it still counts, so the log shows what enforcement would
   do. The audit event carries the limit in `hardContext` (see [Audit log](../reference/audit-log.md#hard-rule-context)),
   and `fastwaf_rate_limited_total` counts refusals by policy, limit and binding.
@@ -121,7 +121,7 @@ Body size is limited per policy (`bodyLimits.maxBodyBytes`) and per operation (`
 
 ## Request bodies
 
-"Strict parsing" below means `strict` mode or `normalization.strict: true`.
+"Strict parsing" below means `Strict` mode or `normalization.strict: true`.
 
 | Body | Behaviour |
 |---|---|
@@ -133,7 +133,7 @@ Body size is limited per policy (`bodyLimits.maxBodyBytes`) and per operation (`
 | multipart file parts | a part is a file part when it has a non-empty `filename` and, if `filename*` is also present, that decodes to a non-empty name; file contents are not inspected (file names and part headers are). A part with other file name parameters (only `filename*`, an empty `filename`, an empty or malformed `filename*`) is still a file part for the schema, and its leading text is also inspected as the field's value |
 | XML encodings | UTF-8, UTF-16 (byte order mark, byte pattern, `charset` or the XML declaration) and ISO-8859-1 are decoded before parsing. Other ASCII-compatible encodings are a parse issue (score 3, `parse_error` in strict parsing) and the body is parsed with markup and ASCII text intact. Encodings that are not ASCII-compatible (UTF-7, UTF-32, EBCDIC) are a `parse_error` |
 | XML `DOCTYPE` | only a root element name is accepted. A `DOCTYPE` with an external identifier (`SYSTEM`, `PUBLIC`) or an internal subset is a `parse_error` in every mode (`xml.doctype`, `xml.entityDeclaration`), so external entities and external DTDs are never in play. An ill-formed document is a parse issue (score 3, `parse_error` in strict parsing) and the body is then inspected as raw text |
-| JSON keys | duplicate keys are a `parse_error`. Keys of one object that are equal under case folding (`role`, `Role`) are a finding `json.caseVariantKey` (score 3) and a `parse_error` in strict parsing; `limits.json.caseVariantKeys` (`ignore`, `score`, `reject`) overrides the default (`reject` in `strict` mode, `score` otherwise) |
+| JSON keys | duplicate keys are a `parse_error`. Keys of one object that are equal under case folding (`role`, `Role`) are a finding `json.caseVariantKey` (score 3) and a `parse_error` in strict parsing; `limits.json.caseVariantKeys` (`Ignore`, `Score`, `Block`) overrides the default (`reject` in `Strict` mode, `score` otherwise) |
 
 ## Reasons
 
@@ -142,7 +142,7 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | Reason | Kind | Default status |
 |---|---|---|
 | `static_deny` | hard | policy block status (403) |
-| `virtual_patch` | hard (stage `block`), log (stage `count`) | 403 |
+| `virtual_patch` | hard (action `Block`), log (action `Log`) | 403 |
 | `protocol_violation` | hard | 400 |
 | `path_normalization` | hard in strict normalization, otherwise scored | 400 |
 | `header_limit` | hard | 431 |
@@ -158,9 +158,9 @@ Every decision carries a reason. The same names are the `reason` label of the me
 | `unauthenticated` | hard, a rule of `accessControl` without a valid token, or a request to an endpoint of `webhooks` without a valid signature | 401 |
 | `access_denied` | hard | 403, also for a webhook delivered twice; 429 with `Retry-After` for `accessControl.enumeration` |
 | `content_policy`, `response_violation` | hard | 403 |
-| `unmapped` | baseline policy decides; set only for the `failClosed` unmapped action | 503 |
+| `unmapped` | baseline policy decides; set only for the `FailClosed` unmapped action | 503 |
 | `budget_exceeded`, `overloaded`, `internal_error` | failure mode | 503 (closed) or allow (open) |
-| `no_snapshot` | data-plane `snapshot.noSnapshotAction` (no policy is known yet) | `gateway` (default): the gateway's own fail mode for the route; 503 (`failClosed`) or allow |
+| `no_snapshot` | data-plane `snapshot.noSnapshotAction` (no policy is known yet) | `gateway` (default): the gateway's own fail mode for the route; 503 (`FailClosed`) or allow |
 | `allowed` | | |
 
 ## Budgets

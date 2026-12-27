@@ -105,6 +105,20 @@ fn topic_and_client_patterns_match_the_policy_compiler() {
     }
 }
 
+/// The bounds of a duration, in milliseconds, from its CEL rule.
+fn duration_bounds(field: &Value) -> (u64, u64) {
+    let rule = field["x-kubernetes-validations"][0]["rule"]
+        .as_str()
+        .unwrap();
+    let bound = |op: &str| {
+        let text = rule
+            .split_once(&format!("duration(self) {op} duration('"))?
+            .1;
+        fastwaf_controller::crd::parse_duration_ms(text.split_once('\'')?.0)
+    };
+    (bound(">=").unwrap_or(0), bound("<=").unwrap())
+}
+
 #[test]
 fn listener_policy_fields_are_the_ones_the_controller_reads() {
     let doc = crd("fastwaf-gateway-listenerpolicies.yaml");
@@ -112,22 +126,22 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
     assert_eq!(
         keys(&spec["limits"]["properties"]),
         [
-            "allowCidrs",
+            "allowCIDRs",
             "connectionRatePerSource",
-            "denyCidrs",
-            "idleTimeoutMs",
+            "denyCIDRs",
+            "idleTimeout",
             "maxConnections",
             "maxConnectionsPerSource",
             "maxMemoryPercentPerSource",
             "maxSilentConnectionsPerSource",
             "socketBufferBytes",
-            "writeStallTimeoutMs"
+            "writeStallTimeout"
         ]
     );
     assert_eq!(
         keys(&spec["udp"]["properties"]),
         [
-            "idleTimeoutMs",
+            "idleTimeout",
             "maxDatagramBytes",
             "maxSessions",
             "maxSessionsPerSource",
@@ -157,12 +171,11 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
         fastwaf_gw_model::ir::MAX_LISTENER_CONNECTIONS
     );
     assert_eq!(
-        spec["udp"]["properties"]["idleTimeoutMs"]["minimum"],
-        fastwaf_gw_model::ir::MIN_UDP_IDLE_MS
-    );
-    assert_eq!(
-        spec["udp"]["properties"]["idleTimeoutMs"]["maximum"],
-        fastwaf_gw_model::ir::MAX_UDP_IDLE_MS
+        duration_bounds(&spec["udp"]["properties"]["idleTimeout"]),
+        (
+            fastwaf_gw_model::ir::MIN_UDP_IDLE_MS.into(),
+            fastwaf_gw_model::ir::MAX_UDP_IDLE_MS.into()
+        )
     );
     assert_eq!(
         spec["udp"]["properties"]["maxDatagramBytes"]["maximum"],
@@ -182,15 +195,15 @@ fn http_fields_have_the_bounds_of_the_model() {
     let http = &spec["properties"]["http"]["properties"];
     let defaults = serde_json::to_value(m::HttpListenerIr::default()).unwrap();
     for part in ["timeouts", "http2", "headers"] {
-        assert_eq!(
-            keys(&http[part]["properties"]),
-            keys(&defaults[part]),
-            "{part}"
-        );
+        let mut model: Vec<String> = keys(&defaults[part])
+            .iter()
+            .map(|k| k.strip_suffix("Ms").unwrap_or(k).to_owned())
+            .collect();
+        model.sort();
+        assert_eq!(keys(&http[part]["properties"]), model, "{part}");
     }
     let bound = |part: &str, field: &str, b: &str| http[part]["properties"][field][b].clone();
     for (part, field, min, max) in [
-        ("timeouts", "requestMs", 0, m::MAX_HTTP_TIMEOUT_MS),
         (
             "http2",
             "maxConcurrentStreams",
@@ -223,7 +236,6 @@ fn http_fields_have_the_bounds_of_the_model() {
     }
     for (part, field, min, max) in [
         ("cache", "maxBytes", 1, m::MAX_CACHE_BYTES),
-        ("cache", "maxTtlSeconds", 1, m::MAX_CACHE_TTL_SECONDS.into()),
         (
             "http3",
             "maxConnections",
@@ -240,6 +252,14 @@ fn http_fields_have_the_bounds_of_the_model() {
         assert_eq!(bound(part, field, "minimum"), min, "{field}");
         assert_eq!(bound(part, field, "maximum"), max, "{field}");
     }
+    assert_eq!(
+        duration_bounds(&http["timeouts"]["properties"]["request"]),
+        (0, m::MAX_HTTP_TIMEOUT_MS.into())
+    );
+    assert_eq!(
+        duration_bounds(&http["cache"]["properties"]["maxTTL"]),
+        (1000, u64::from(m::MAX_CACHE_TTL_SECONDS) * 1000)
+    );
     let client = &http["clientAddress"]["properties"];
     assert_eq!(client["trustedProxies"]["maxItems"], m::MAX_TRUSTED_PROXIES);
     assert_eq!(client["trustedHops"]["maximum"], m::MAX_TRUSTED_HOPS);
@@ -319,8 +339,8 @@ fn route_policy_bounds_are_those_of_the_model() {
     assert_eq!(issuers["maxItems"], m::MAX_JWT_ISSUERS);
     let issuer = &issuers["items"]["properties"];
     assert_eq!(
-        issuer["clockSkewSeconds"]["maximum"],
-        m::MAX_CLOCK_SKEW_SECONDS
+        duration_bounds(&issuer["clockSkew"]),
+        (0, u64::from(m::MAX_CLOCK_SKEW_SECONDS) * 1000)
     );
     assert_eq!(
         issuer["jwks"]["properties"]["inline"]["maxLength"],
@@ -329,8 +349,8 @@ fn route_policy_bounds_are_those_of_the_model() {
     for a in issuer["algorithms"]["items"]["enum"].as_array().unwrap() {
         serde_json::from_value::<m::JwtAlgorithmIr>(a.clone()).unwrap();
     }
-    let session = &auth["oidc"]["properties"]["sessionSeconds"];
-    assert_eq!(session["maximum"], m::MAX_SESSION_SECONDS);
+    let session = duration_bounds(&auth["oidc"]["properties"]["sessionDuration"]);
+    assert_eq!(session.1, u64::from(m::MAX_SESSION_SECONDS) * 1000);
     let affinity = &spec["sessionAffinity"]["properties"];
     assert_eq!(
         affinity["maxAgeSeconds"]["maximum"],
@@ -338,8 +358,8 @@ fn route_policy_bounds_are_those_of_the_model() {
     );
     let external = &auth["external"]["properties"];
     assert_eq!(
-        external["timeoutSeconds"]["maximum"],
-        m::MAX_EXTERNAL_TIMEOUT_MS / 1000
+        duration_bounds(&external["timeout"]).1,
+        u64::from(m::MAX_EXTERNAL_TIMEOUT_MS)
     );
     for list in ["requestHeaders", "responseHeaders"] {
         assert_eq!(external[list]["maxItems"], m::MAX_FEATURE_LIST);

@@ -12,25 +12,25 @@ spec:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
   defaults:
     ddosProtection:
-      mode: monitor
+      action: Log
       minRequestsPerSecond: 100
       ratePercent: 300
       latencyPercent: 300
-      learningSeconds: 600
+      learningPeriod: 10m
 ```
 
 ## How it works
 
-1. For `learningSeconds` of normal traffic FastWAF only learns.
+1. For `learningPeriod` of normal traffic FastWAF only learns.
 2. A route is judged above `minRequestsPerSecond`. A rate over `ratePercent` of the normal rate counts as high; a
    response time over `latencyPercent` of the normal one counts as distress.
 3. While both last, FastWAF first limits the clients that send the most, then the route as a whole.
-4. A refused request gets `429` with `Retry-After: <retryAfterSeconds>` (default 10).
+4. A refused request gets `429` with `Retry-After: <seconds>`, set with `retryAfter` (default `10s`).
 5. When the rate is normal again, FastWAF steps back.
 
 A sale or a campaign raises the rate, but as long as the backend answers well nothing is refused.
 
-Start with `mode: monitor`, which records what would be refused. Switch to `mode: enforce` when the findings look right.
+Start with `action: Log`, which records what would be refused. Switch to `action: Block` when the findings look right.
 
 Requests that other checks refuse do not count as missing responses. During a flood from very many addresses, clients can
 share a counter, so a normal client may get `429` as well until the flood ends.

@@ -209,7 +209,7 @@ feed:
     packs: {}
   ipReputation:
     enabled: false
-    stage: block
+    action: Block
     version: ""
     except: []
   resources:
@@ -296,22 +296,22 @@ cvePacks:
   packs:
     drupal:
       enabled: true
-      stage: block
+      action: Block
     gitlab:
       enabled: true
-      stage: block
+      action: Block
     nextjs:
       enabled: true
-      stage: block
+      action: Block
     spring:
       enabled: true
-      stage: block
+      action: Block
     strapi:
       enabled: true
-      stage: block
+      action: Block
     wordpress:
       enabled: true
-      stage: block
+      action: Block
   referenceGrantNamespaces: []
 
 console:

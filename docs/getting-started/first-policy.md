@@ -1,6 +1,6 @@
 # First policy
 
-A `FastWafPolicy` attaches to a Gateway, a listener, a route or a route rule. Start in `monitor` mode: the
+A `FastWafPolicy` attaches to a Gateway, a listener, a route or a route rule. Start in `Monitor` mode: the
 policy inspects traffic and logs what it would block, but never blocks.
 
 ## 1. A route and a backend
@@ -72,7 +72,7 @@ spec:
       kind: Gateway
       name: shop-gateway
   defaults:
-    mode: monitor
+    mode: Monitor
 YAML
 kubectl -n shop get fastwafpolicies
 ```
@@ -169,7 +169,7 @@ spec:
       kind: HTTPRoute
       name: orders
   defaults:
-    mode: monitor
+    mode: Monitor
     openapi:
       sources:
         - name: orders
@@ -191,7 +191,7 @@ warnings per source.
 
 ## 4. Watch, then enforce
 
-Run in `monitor` mode while real traffic flows. The audit log (one JSON line per non-allow decision) shows
+Run in `Monitor` mode while real traffic flows. The audit log (one JSON line per non-allow decision) shows
 what would be blocked, with `decision.wouldBe: "block"`:
 
 ```sh
@@ -201,7 +201,7 @@ kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-
 The selector reads every data-plane pod; `kubectl logs deployment/...` would read only one of them.
 
 Deal with false positives using [exclusions](../operations/tuning-exclusions.md). When the log is quiet for
-your normal traffic, change `mode` to `enforce-known`:
+your normal traffic, change `mode` to `EnforceKnown`:
 
 ```sh
 kubectl -n shop patch fastwafpolicy orders-api --type merge -p '{"spec":{"defaults":{"mode":"enforce-known"}}}'

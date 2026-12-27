@@ -41,7 +41,7 @@ spec:
 ```
 
 No `response` block is written unless a policy needs response processing, so Envoy Gateway sends no response
-headers or bodies to FastWAF. With `shadow: true`, `shadowMode: true` is set and the request body is streamed
+headers or bodies to FastWAF. With `mode: Shadow`, `shadowMode: true` is set and the request body is streamed
 (Envoy's observability mode needs streaming).
 
 Per Gateway that has at least one policy at any level:
@@ -113,7 +113,7 @@ Envoy Gateway can call the data plane over mutual TLS through a `Backend`; see
 
 ## Limitations
 
-- `shadow` streams the request body.
+- The mode `Shadow` streams the request body.
 - The request id on allowed responses depends on the `lateResponseHeaders` command operator; blocks always carry it.
 - Gateway API `ExternalAuth` filters are not supported by Envoy Gateway 1.10; do not use them with FastWAF there, and
   never with `forwardBody.maxSize` above 65535 (see [ExternalAuth](external-auth.md)).

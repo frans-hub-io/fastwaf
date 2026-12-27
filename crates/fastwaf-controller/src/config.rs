@@ -406,7 +406,7 @@ pub struct CvePackSettings {
     pub default: OnOff,
     /// Who writes the rule sets.
     pub source: PackSource,
-    /// Settings per built-in pack; a pack that is not listed is installed with stage `block`.
+    /// Settings per built-in pack; a pack that is not listed is installed with action `Block`.
     pub packs: BTreeMap<String, PackSettings>,
 }
 
@@ -427,15 +427,15 @@ pub enum PackSource {
 pub struct PackSettings {
     /// Installed.
     pub enabled: bool,
-    /// Stage of the rule set.
-    pub stage: crate::crd::PatchStageSpec,
+    /// Action of the rule set.
+    pub action: crate::crd::PatchActionSpec,
 }
 
 impl Default for PackSettings {
     fn default() -> Self {
         PackSettings {
             enabled: true,
-            stage: crate::crd::PatchStageSpec::Block,
+            action: crate::crd::PatchActionSpec::Block,
         }
     }
 }

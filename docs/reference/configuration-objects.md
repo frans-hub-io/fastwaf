@@ -79,13 +79,13 @@ The condition `Accepted` in the status says whether the document parsed. A polic
 
 ### Other document types
 
-`type` says what the object holds; the default is `openapi`.
+`type` says what the object holds; the default is `OpenAPI`.
 
 | `type` | Content | Used by |
 |---|---|---|
-| `openapi` | an OpenAPI or Swagger document | `openapi.sources[].apiSpecRef` |
-| `graphqlSchema` | a GraphQL schema in SDL | `protocols.graphql.schemaRef`, see [GraphQL](../guides/graphql.md) |
-| `protobufDescriptorSet` | a compiled `FileDescriptorSet`, only in `gzip` | `protocols.grpc.descriptorSetRef`, see [gRPC messages](../guides/grpc.md) |
+| `OpenAPI` | an OpenAPI or Swagger document | `openapi.sources[].apiSpecRef` |
+| `GraphQLSchema` | a GraphQL schema in SDL | `protocols.graphql.schemaRef`, see [GraphQL](../guides/graphql.md) |
+| `ProtobufDescriptorSet` | a compiled `FileDescriptorSet`, only in `gzip` | `protocols.grpc.descriptorSetRef`, see [gRPC messages](../guides/grpc.md) |
 
 ## FastWafRuleSet
 
@@ -96,8 +96,8 @@ metadata:
   name: shop-rules
   namespace: shop
 spec:
-  type: signatures
-  stage: count
+  type: Signatures
+  action: Log
   rules:
     - id: shop-0001
       family: custom
@@ -110,8 +110,8 @@ spec:
 
 | Field | Meaning |
 |---|---|
-| `type` | `signatures`: scored rules for `signatures.ruleSetRefs`. `virtualPatches`: a CVE rule pack for `virtualPatchRefs`, one match blocks |
-| `stage` | `block` (default) or `count`: matches are reported and never change the decision |
+| `type` | `Signatures`: scored rules for `signatures.ruleSetRefs`. `VirtualPatches`: a CVE rule pack for `virtualPatchRefs`, one match blocks |
+| `action` | `Block` (default) or `Log`: matches are reported and never change the decision |
 | `version` | shown in statuses and audit events; required for a CVE rule pack |
 | `product` | the protected product; required for a CVE rule pack and only used there |
 | `rules` | 1 to 1000 rules in the [native rule format](rule-format.md) |
@@ -124,7 +124,7 @@ The controller installs the shipped packs this way; see [CVE rule packs](../conc
 
 ### Address lists
 
-A rule set of type `ipReputation` has `addresses` instead of `rules`: IPv4 and IPv6 addresses and networks by category.
+A rule set of type `IPReputation` has `addresses` instead of `rules`: IPv4 and IPv6 addresses and networks by category.
 See [IP reputation](../guides/ip-reputation.md).
 
 ```yaml
@@ -132,7 +132,7 @@ apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafRuleSet
 metadata: {name: scanners, namespace: shop}
 spec:
-  type: ipReputation
+  type: IPReputation
   addresses:
     scanner: [198.51.100.0/25, "2001:db8:10::/48"]
 ```
@@ -149,14 +149,14 @@ metadata:
   name: default
 spec:
   integrations:
-    traefik: disabled
+    traefik: Disabled
   unmapped:
-    action: baseline
+    action: Baseline
   engine:
-    queueTimeoutMillis: 100
+    queueTimeout: 100ms
   audit:
     stdout: true
-  clientIp:
+  clientAddress:
     default:
       trustedProxies: [203.0.113.0/24]
 ```
@@ -166,12 +166,12 @@ spec:
 | `integrations.envoyGateway`, `kgateway`, `istio`, `traefik` | `auto`, `enabled` or `disabled` |
 | `traefik.routeAttachment` | `manual` or `patch`; `patch` needs `controller.allowRoutePatch` in the Helm values |
 | `istio.rootNamespace` | the root namespace of the Istio mesh |
-| `unmapped.action` | what happens to requests without a policy: `baseline`, `failClosed` or `allow` |
+| `unmapped.action` | what happens to requests without a policy: `Baseline`, `FailClosed` or `Allow` |
 | `tenancy.maxTenantBodyBytes` | the largest body limit a route policy can ask for |
 | `engine.queueTimeoutMillis`, `wallCeilingMillis` | how long an evaluation may wait and run |
 | `audit.stdout`, `payloadEnvelopes` | the audit log on standard output, and encrypted payloads in it |
-| `clientIp.default`, `clientIp.gateways.<kind>` | how the [client address](../concepts/client-ip.md) is found, per gateway kind |
-| `clientIp.istioGateways[]` | the same for one Istio Gateway: `namespace`, `name` and `rule`; replaces the rule of the kind; at most 64 |
+| `clientAddress.default`, `clientAddress.gateways.<kind>` | how the [client address](../concepts/client-ip.md) is found, per gateway kind |
+| `clientAddress.istioGateways[]` | the same for one Istio Gateway: `namespace`, `name` and `rule`; replaces the rule of the kind; at most 64 |
 
 What changes the deployment stays in the Helm values: images, replicas, RBAC, the namespace list, TLS, addresses, the log
 format, OTLP, limits tied to pod resources and the restrictions on remote sources. An integration that the Helm values turn

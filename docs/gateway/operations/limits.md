@@ -8,10 +8,10 @@
 | Open connections per source (IPv6 per /64) | 256 | `gateway.proxy.limits.maxConnectionsPerSource`, `limits.maxConnectionsPerSource` |
 | New connections per source | none | `limits.connectionRatePerSource` |
 | Source allow and deny lists | none | `limits.allowCidrs`, `limits.denyCidrs` |
-| Idle TCP connection (no byte in either direction) | 10 min; an MQTT session at least 1.5 × its Keep Alive | `limits.idleTimeoutMs` |
-| No write progress | 30 s | `limits.writeStallTimeoutMs` |
+| Idle TCP connection (no byte in either direction) | 10 min; an MQTT session at least 1.5 × its Keep Alive | `limits.idleTimeout` |
+| No write progress | 30 s | `limits.writeStallTimeout` |
 | UDP sessions per listener, per source | 10 000, 64 | `gateway.proxy.limits.udpMaxSessions`, `udpMaxSessionsPerSource`, then `udp.maxSessions`, `udp.maxSessionsPerSource` |
-| UDP idle session | 30 s | `gateway.proxy.limits.udpIdleTimeoutMs`, then `udp.idleTimeoutMs` |
+| UDP idle session | 30 s | `gateway.proxy.limits.udpIdleTimeoutMs`, then `udp.idleTimeout` |
 | UDP sessions without a two-way exchange yet, per listener | a quarter of `udpMaxSessions` (at least 1) | `gateway.proxy.limits.udpMaxUnconfirmedSessions`, then `udp.maxUnconfirmedSessions` |
 | UDP datagram size, reply ratio | 8 KiB; before the client sends again after a reply, at most the smaller of 3 and `replyRatio` × received; then `replyRatio` × received + 4 KiB | `udp.maxDatagramBytes`, `udp.replyRatio`, `udp.replyAllowanceBytes` |
 | TLS first record, handshake | 1 s, 5 s | fixed |
@@ -85,7 +85,7 @@ one of the listener. When memory is short, it may belong to any TCP or TLS liste
 Otherwise the new connection is refused (`listener_full`, or `admission` when memory is short). For a listener that
 untrusted networks can reach, set `allowCidrs`, client certificates or `connectionRatePerSource`.
 
-**Minimum idle time.** 90 seconds, or half of `idleTimeoutMs` when that is shorter. While new connections find no room, it
+**Minimum idle time.** 90 seconds, or half of `idleTimeout` when that is shorter. While new connections find no room, it
 halves every 5 seconds down to 10 seconds, so a full listener keeps admitting new clients unless its connections all
 carry traffic more often than that. It rises again by one step for every minute without such a shortage. While it is
 lowered, idle connections go before connections that have been silent for less than 2 seconds, so that a new client has
@@ -115,7 +115,7 @@ A UDP listener that holds `maxSessions`, or finds the memory budget spent, follo
   idle connection.
 - While the listener holds `maxUnconfirmedSessions` unconfirmed sessions, only an unconfirmed one is closed for a new
   one, also when the listener is full or memory is short.
-- The minimum idle time is 30 seconds, or half of `udp.idleTimeoutMs` when that is shorter (15 seconds by default), and
+- The minimum idle time is 30 seconds, or half of `udp.idleTimeout` when that is shorter (15 seconds by default), and
   goes down to 2 seconds. While it is lowered and there are fewer unconfirmed sessions than `maxUnconfirmedSessions`,
   an unconfirmed session younger than 2 seconds goes after the idle confirmed ones, so that its first answer can arrive.
 - Displaced sessions are not counted against a source, because the source address of a datagram is not verified. For the
@@ -138,7 +138,7 @@ other [admission caps](../reference/listenerpolicy.md#several-listeners-on-one-p
 
 ## Idle connections
 
-A TCP or TLS connection with no byte in either direction for `idleTimeoutMs` (10 minutes by default) is closed
+A TCP or TLS connection with no byte in either direction for `idleTimeout` (10 minutes by default) is closed
 (`idle`). That is above the keep-alive interval of common protocols and the idle timeouts of common cloud load
 balancers, so clients that keep their connections alive stay connected. A parsed MQTT session gets at least 1.5 × its
 Keep Alive (the client's, or the Server Keep Alive of an MQTT 5 CONNACK), so a client with a long Keep Alive is not cut.
@@ -152,7 +152,7 @@ the backend's.
 
 - Until then the connection keeps its slot, its place in `maxConnectionsPerSource` and its fixed memory reservation, and
   `fastwaf_gw_connections_open` counts it.
-- A peer that takes no data for `writeStallTimeoutMs` (30 seconds by default) gets a TCP reset. So does one that takes less
+- A peer that takes no data for `writeStallTimeout` (30 seconds by default) gets a TCP reset. So does one that takes less
   than 1 KiB per second on average over the time after that. At the default buffer size a finished connection is therefore
   kept for at most 94 seconds, with larger buffers for at most 5 minutes.
 - A connection that the proxy decided to close, to make room or because the client's certificate expired, is kept for at most
@@ -163,7 +163,7 @@ the backend's.
 The proxy reads the length of the send queue over a `sock_diag` netlink socket, which needs no privileges. Where the
 kernel or a sandbox does not offer it, the proxy logs `no sock_diag for TCP` once at the start. It then cannot see whether the
 data has arrived. A finished connection ends when the peer has closed its side too. Otherwise it is kept, and counted, for
-`writeStallTimeoutMs` at most, and then reset. On such a node a client that needs longer than that for the last data loses the rest.
+`writeStallTimeout` at most, and then reset. On such a node a client that needs longer than that for the last data loses the rest.
 
 ## Memory
 
@@ -197,7 +197,7 @@ reserved as well; a certificate with more names than the limit in the table is r
   room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).
 - A direction whose destination does not read stops reading (backpressure); without write progress for
-  `writeStallTimeoutMs` the connection closes (`stalled`). The side that does not read gets a TCP reset, so that the
+  `writeStallTimeout` the connection closes (`stalled`). The side that does not read gets a TCP reset, so that the
   kernel does not keep the unsent data; the other side is closed in order and gets everything that was written to it.
 
 Watch the budget with `fastwaf_gw_budget_bytes{kind="reserved"}` against `{kind="limit"}`, and size the memory limit

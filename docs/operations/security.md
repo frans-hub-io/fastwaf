@@ -6,11 +6,11 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
 
 - `FastWafPolicy` controls what is blocked and what is allowed. Grant `create`, `update` and `patch` on
   `fastwafpolicies` only to the teams that own the target routes, and limit Gateway-level policies to the platform team.
-- Use `overrides` at the Gateway for settings that route owners must not weaken, such as `failureMode: failClosed`.
+- Use `overrides` at the Gateway for settings that route owners must not weaken, such as `failureMode: FailClosed`.
   A route attached to several Gateways or listeners keeps the `overrides` of every parent, and the controller denies
   a route whose parents' `overrides` conflict (see [Routes with several parents](../concepts/merging.md#routes-with-several-parents)).
   Limit who may create Gateways of FastWAF-covered classes, and use `allowedRoutes` on platform Gateways.
-- Review changes to `staticRules` with action `allow`, `exclusions` and `oversizeAction: allowUninspected`: they
+- Review changes to `staticRules` with action `Allow`, `exclusions` and `oversizeAction: AllowUninspected`: they
   reduce protection. All of them require a `comment` so reviewers see the intent.
 - Grant write access to `fastwafapispecs` and `fastwafrulesets` only to the teams that own the policies using them.
 - Only platform administrators may write the cluster-scoped `FastWafInstallation`: it changes the settings of every team.
@@ -75,7 +75,7 @@ Do not run test mode outside a test environment.
 
 ## Failure mode
 
-Decide per route whether `failOpen` is acceptable; the default `failClosed` is safer. Alert on
+Decide per route whether `FailOpen` is acceptable; the default `FailClosed` is safer. Alert on
 `fastwaf_failure_mode_applied_total`, `fastwaf_unmapped_requests_total` and a growing `fastwaf_snapshot_age_seconds`.
 
 ## Images and supply chain

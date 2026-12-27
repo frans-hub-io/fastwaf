@@ -565,7 +565,7 @@ fn listener_policies_set_http_per_gateway_and_listener() {
         .unwrap()
     };
     w.listener_policies = vec![
-        policy("all", None, json!({"timeouts": {"requestMs": 5000}})),
+        policy("all", None, json!({"timeouts": {"request": "5s"}})),
         policy(
             "one",
             Some("web"),
@@ -739,7 +739,7 @@ fn http3_and_caches_need_a_free_port_and_memory() {
     w.listener_policies = vec![policy(
         "fast",
         None,
-        json!({"http3": {}, "cache": {"maxBytes": 200000000}, "timeouts": {"requestMs": 9}}),
+        json!({"http3": {}, "cache": {"maxBytes": 200000000}, "timeouts": {"request": "9ms"}}),
     )];
     let listeners = &mut w.gateways.get_mut(&k).unwrap().listeners;
     let udp = listeners.iter_mut().find(|l| l.name == "udp").unwrap();

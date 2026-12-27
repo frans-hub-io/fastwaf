@@ -168,7 +168,7 @@ fn test_compares_with_a_baseline() {
         dir.join("off.yaml"),
         std::fs::read_to_string(&strict)
             .unwrap()
-            .replace("mode: strict", "mode: monitor\n    inboundThreshold: 1000"),
+            .replace("mode: Strict", "mode: Monitor\n    inboundThreshold: 1000"),
     )
     .unwrap();
     let compare = |policy: &str, baseline: &str| {
@@ -274,8 +274,8 @@ fn conformance_expectations_do_not_depend_on_rate_limits_between_candidates() {
     let policy = std::fs::read_to_string(f.join("policy.yaml"))
         .unwrap()
         .replace(
-            "    mode: strict\n",
-            "    mode: strict\n    rateLimits:\n      - {name: per-client, key: clientIP, requests: 1, period: 1m, burst: 1}\n",
+            "    mode: Strict\n",
+            "    mode: Strict\n    rateLimits:\n      - {name: per-client, key: ClientIP, requests: 1, period: 1m, burst: 1}\n",
         );
     assert!(policy.contains("rateLimits"));
     std::fs::write(dir.join("policy.yaml"), policy).unwrap();
@@ -383,7 +383,7 @@ fn migrate_ingress_nginx_from_files() {
     let p = &docs[0];
     assert_eq!(p["kind"], "FastWafPolicy");
     assert_eq!(p["spec"]["targetRefs"][0]["name"], "shop");
-    assert_eq!(p["spec"]["defaults"]["mode"], "enforce-known");
+    assert_eq!(p["spec"]["defaults"]["mode"], "EnforceKnown");
     assert_eq!(p["spec"]["defaults"]["signatures"]["blockingParanoia"], 2);
     assert_eq!(
         p["spec"]["defaults"]["signatures"]["disabledRules"][0],

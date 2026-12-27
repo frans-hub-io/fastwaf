@@ -33,8 +33,8 @@ policies to those routes.
     fastwaf compile --policy policies.yaml --policy routes.yaml
     ```
 
-5. Apply in `monitor` mode first, watch the audit log and tune with [exclusions](tuning-exclusions.md), then switch to
-   `enforce-known`.
+5. Apply in `Monitor` mode first, watch the audit log and tune with [exclusions](tuning-exclusions.md), then switch to
+   `EnforceKnown`.
 
 ## Where settings come from
 
@@ -49,14 +49,14 @@ policies to those routes.
 | annotation `nginx.ingress.kubernetes.io/modsecurity-transaction-id` | Ingress | reported: FastWAF uses the gateway's `x-request-id` |
 
 The `modsecurity.conf` bundled with ingress-nginx sets `SecRuleEngine DetectionOnly`. An Ingress whose snippets do not
-set `SecRuleEngine On` therefore becomes `mode: monitor`, which is what it did before. ModSecurity without the CRS
+set `SecRuleEngine On` therefore becomes `mode: Monitor`, which is what it did before. ModSecurity without the CRS
 becomes `signatures.enabled: false` (custom rules are reported).
 
 ## Directives
 
 | Directive | Policy (`spec.defaults`) |
 |---|---|
-| `SecRuleEngine On` / `DetectionOnly` | `mode: enforce-known` / `mode: monitor` |
+| `SecRuleEngine On` / `DetectionOnly` | `mode: EnforceKnown` / `mode: Monitor` |
 | `SecRuleEngine Off` | no policy for the Ingress (reported) |
 | `SecRuleRemoveById 942100 920350` | `signatures.disabledRules` |
 | `SecRuleRemoveById 942100-942199` | `signatures.disabledRules` with the ids of the embedded CRS inside the range |
@@ -70,7 +70,7 @@ becomes `signatures.enabled: false` (custom rules are reported).
 | `... ctl:ruleRemoveTargetById=942100;ARGS:password` | an exclusion with `ruleIds`, `paths` and `fields` |
 | `... ctl:ruleRemoveByTag=attack-xss`, `ctl:ruleRemoveTargetByTag=attack-xss;ARGS:q` | an exclusion with `tags` (and `fields`) |
 | `SecRequestBodyLimit 2097152` | `bodyLimits.maxBodyBytes` (limited to 1Ki..16Mi) |
-| `SecRequestBodyLimitAction Reject` / `ProcessPartial` | `bodyLimits.oversizeAction: block` / `allowUninspected` |
+| `SecRequestBodyLimitAction Reject` / `ProcessPartial` | `bodyLimits.oversizeAction: Block` / `AllowUninspected` |
 | `Include .../owasp-modsecurity-crs/...` | the CRS is on |
 
 A detection paranoia level below the blocking level is raised to it, as FastWAF requires.

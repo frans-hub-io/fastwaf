@@ -210,10 +210,10 @@ metadata:
   namespace: fastwaf-console
 spec:
   bindings:
-    - subject: group:waf-admins
+    - subject: {kind: Group, name: waf-admins}
       role: admin
       global: true
-    - subject: group:shop-developers
+    - subject: {kind: Group, name: shop-developers}
       role: viewer
       scopes: [shop]
   roles:
@@ -222,7 +222,7 @@ spec:
       permissions: [events:read, events:export]
 ```
 
-- `subject` is `user:<name>`, `group:<name>` (as the identity provider sends them) or `token:<id>`.
+- `subject.kind` is `User` or `Group`, with the `name` the identity provider sends, or `Token`, with the id of an API token.
 - A binding applies to the whole cluster (`global: true`) or to namespaces (`scopes`, or `["*"]` for every namespace).
 - Built-in roles: `support`, `viewer`, `security-engineer`, `platform-engineer`, `approver`, `auditor`, `admin`. They
   cannot be redefined. The **Access** page lists their permissions.

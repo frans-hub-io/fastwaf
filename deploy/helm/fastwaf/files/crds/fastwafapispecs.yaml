@@ -58,22 +58,22 @@ spec:
                 pattern: ^[A-Za-z0-9+/\s]+={0,2}\s*$
                 type: string
               type:
-                default: openapi
+                default: OpenAPI
                 description: |-
-                  `openapi` (default), `protobufDescriptorSet` (a serialized `FileDescriptorSet` with its
-                  imports, always in `gzip`) or `graphqlSchema` (a schema in the GraphQL schema
+                  `OpenAPI` (default), `ProtobufDescriptorSet` (a serialized `FileDescriptorSet` with its
+                  imports, always in `gzip`) or `GraphQLSchema` (a schema in the GraphQL schema
                   language).
                 enum:
-                - openapi
-                - protobufDescriptorSet
-                - graphqlSchema
+                - OpenAPI
+                - ProtobufDescriptorSet
+                - GraphQLSchema
                 type: string
             type: object
             x-kubernetes-validations:
             - message: exactly one of document, gzip is required
               rule: has(self.document) != has(self.gzip)
-            - message: type protobufDescriptorSet requires gzip
-              rule: self.type != 'protobufDescriptorSet' || has(self.gzip)
+            - message: type ProtobufDescriptorSet requires gzip
+              rule: self.type != 'ProtobufDescriptorSet' || has(self.gzip)
           status:
             description: "`FastWafApiSpec` status."
             nullable: true
@@ -113,6 +113,9 @@ spec:
                   type: object
                 maxItems: 8
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               digest:
                 description: sha256 of the stored document (of the gzip stream for `gzip`).
                 nullable: true

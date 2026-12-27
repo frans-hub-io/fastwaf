@@ -211,7 +211,7 @@ e4_grpc_check() {
 
 e3_check() {
   local st rid line mode
-  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"mode":"monitor","shadow":true}}}' > /dev/null
+  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"mode":"Shadow"}}}' > /dev/null
   wait_policy web || true
   sleep 5
   st=$(wait_code 200 30 e3-shadow -H "Host: $host" -H 'Accept: application/json' "$sqli_q") || true
@@ -225,8 +225,8 @@ e3_check() {
   done
   printf '%s\n' "$line" > "$ev/e3-shadow.audit.json"
   mode=$(k get envoyextensionpolicy -n shop fastwaf-web -o jsonpath='{.spec.extProc[0].shadowMode} {.spec.extProc[0].processingMode.request.body}')
-  record e3 "EG shadowMode (E3): monitor + shadow lets SQLi through and still audits it" "200, audit wouldBe block, shadowMode true Streamed" "$st, glue ${mode:-none}, audit $(printf '%s' "$line" | grep -o '"decision":{[^}]*}' | head -1)" "$( [ "$st" = 200 ] && printf '%s' "$mode" | grep -q 'true Streamed' && printf '%s' "$line" | grep -q '"wouldBe":"block"' && echo PASS || echo FAIL)"
-  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"mode":"enforce-known","shadow":null}}}' > /dev/null
+  record e3 "EG shadowMode (E3): mode Shadow lets SQLi through and still audits it" "200, audit wouldBe block, shadowMode true Streamed" "$st, glue ${mode:-none}, audit $(printf '%s' "$line" | grep -o '"decision":{[^}]*}' | head -1)" "$( [ "$st" = 200 ] && printf '%s' "$mode" | grep -q 'true Streamed' && printf '%s' "$line" | grep -q '"wouldBe":"block"' && echo PASS || echo FAIL)"
+  k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"mode":"EnforceKnown"}}}' > /dev/null
   wait_policy web || true
   wait_code 403 30 e3-restored -H "Host: $host" -H 'Accept: application/json' "$sqli_q" > /dev/null || true
 }

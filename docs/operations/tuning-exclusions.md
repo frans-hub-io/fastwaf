@@ -6,7 +6,7 @@ rule everywhere.
 
 ## Workflow
 
-1. Run the policy in `monitor` mode, or with `blockingParanoia` below `detectionParanoia`.
+1. Run the policy in `Monitor` mode, or with `blockingParanoia` below `detectionParanoia`.
 2. Let `fastwaf tune` propose exclusions from what the rules would have refused.
 3. Check each proposed field, write the reason into `comment`, and add the exclusion to the policy.
 4. Compare the new policy with the old one on recorded requests.
@@ -48,7 +48,7 @@ fastwaf test --policy new.yaml --baseline current.yaml --requests session.har
 
 It exits with 1 when the new policy refuses a request that the current one passes, so a CI job can stop the change. The
 requests are a HAR file from the developer tools of a browser, a test run or a proxy. To check a policy on live traffic,
-use `mode: monitor`.
+use `mode: Monitor`.
 
 The audit `location` and `field` of a finding map directly to an exclusion field: `location: body`, `field: /notes`
 is `/body/notes`; `location: query`, `field: id` is `/query/id`; `header` and `cookie` become `/headers/<name>` and

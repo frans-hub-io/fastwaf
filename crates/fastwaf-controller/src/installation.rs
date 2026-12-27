@@ -72,7 +72,7 @@ pub struct FastWafInstallationSpec {
     pub audit: Option<AuditOutputSpec>,
     /// How the client address is found behind proxies, per gateway kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_ip: Option<ClientIpSpec>,
+    pub client_address: Option<ClientIpSpec>,
 }
 
 /// `integrations`.
@@ -96,7 +96,6 @@ pub struct IntegrationsSpec {
 /// State of one integration. An integration that the Helm values turn off cannot be turned on
 /// here: the controller has no rights for its objects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum IntegrationSwitch {
     /// On when the gateway's CRDs exist.
     Auto,
@@ -120,7 +119,7 @@ impl IntegrationSwitch {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TraefikSpec {
-    /// `manual`: the route owner adds the `ExtensionRef` filter. `patch`: the controller adds
+    /// `Manual`: the route owner adds the `ExtensionRef` filter. `Patch`: the controller adds
     /// it; the Helm values must grant the right to patch routes
     /// (`controller.allowRoutePatch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,7 +128,6 @@ pub struct TraefikSpec {
 
 /// `traefik.routeAttachment`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum RouteAttachmentSpec {
     /// The route owner adds the filter.
     Manual,
@@ -152,7 +150,7 @@ pub struct IstioSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct UnmappedSpec {
-    /// `baseline` runs the baseline policy, `failClosed` answers 503, `allow` lets the request
+    /// `Baseline` runs the baseline policy, `FailClosed` answers 503, `Allow` lets the request
     /// pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<UnmappedActionSpec>,
@@ -160,7 +158,6 @@ pub struct UnmappedSpec {
 
 /// `unmapped.action`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum UnmappedActionSpec {
     /// Run the baseline policy.
     Baseline,
@@ -184,14 +181,16 @@ pub struct TenancySpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineSpec {
-    /// Longest wait for an evaluation slot in milliseconds.
+    /// Longest wait for an evaluation slot (duration).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 60000))]
-    pub queue_timeout_millis: Option<i64>,
-    /// Wall-clock ceiling of one request's evaluation in milliseconds.
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1ms') && duration(self) <= duration('1m')", "message": "queueTimeout must be between 1ms and 1m"}]))]
+    pub queue_timeout: Option<String>,
+    /// Wall-clock ceiling of one request's evaluation (duration).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 1, max = 600000))]
-    pub wall_ceiling_millis: Option<i64>,
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1ms') && duration(self) <= duration('10m')", "message": "wallCeiling must be between 1ms and 10m"}]))]
+    pub wall_ceiling: Option<String>,
 }
 
 /// `audit`.
@@ -206,7 +205,7 @@ pub struct AuditOutputSpec {
     pub payload_envelopes: Option<bool>,
 }
 
-/// `clientIp`.
+/// `clientAddress`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientIpSpec {
@@ -238,7 +237,7 @@ pub struct ClientIpIstioGatewaySpec {
     pub rule: ClientIpRuleSpec,
 }
 
-/// `clientIp.gateways`.
+/// `clientAddress.gateways`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientIpGatewaysSpec {
@@ -263,7 +262,7 @@ pub struct ClientIpGatewaysSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "(has(self.header) && self.header == 'custom') == has(self.customHeader)", "message": "customHeader is required with header custom and only used with it"}
+    {"rule": "(has(self.header) && self.header == 'Custom') == has(self.customHeader)", "message": "customHeader is required with header Custom and only used with it"}
 ]))]
 pub struct ClientIpRuleSpec {
     /// CIDRs (or single addresses) of the proxies in front of the gateway.
@@ -275,10 +274,10 @@ pub struct ClientIpRuleSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0, max = 16))]
     pub trusted_hops: Option<i64>,
-    /// Header that carries the chain or the client address (default `xForwardedFor`).
+    /// Header that carries the chain or the client address (default `XForwardedFor`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub header: Option<ForwardHeaderSpec>,
-    /// Header name with `header: custom` (lowercase).
+    /// Header name with `header: Custom` (lowercase).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(regex(pattern = r"^[a-z0-9-]{1,64}$"))]
     pub custom_header: Option<String>,
@@ -287,15 +286,15 @@ pub struct ClientIpRuleSpec {
     pub proxy_protocol: Option<bool>,
 }
 
-/// `clientIp.*.header`.
+/// `clientAddress.*.header`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum ForwardHeaderSpec {
     /// `X-Forwarded-For`.
     XForwardedFor,
     /// `Forwarded` (RFC 7239).
     Forwarded,
     /// `X-Real-IP`.
+    #[serde(rename = "XRealIP")]
     XRealIp,
     /// `customHeader`.
     Custom,
@@ -479,21 +478,20 @@ pub fn apply(base: &ControllerConfig, spec: &FastWafInstallationSpec) -> Result<
     })
 }
 
-fn millis(v: Option<i64>, max: u64, path: &str) -> Result<Option<u64>, String> {
-    v.map(|n| {
-        u64::try_from(n)
-            .ok()
+fn millis(v: Option<&String>, max: u64, path: &str) -> Result<Option<u64>, String> {
+    v.map(|text| {
+        crate::crd::parse_duration_ms(text)
             .filter(|n| (1..=max).contains(n))
-            .ok_or_else(|| format!("{path}: must be 1 to {max}"))
+            .ok_or_else(|| format!("{path}: must be a duration of 1 to {max} ms"))
     })
     .transpose()
 }
 
 fn runtime(spec: &FastWafInstallationSpec) -> Result<RuntimeSettingsIr, String> {
     let mut out = RuntimeSettingsIr::default();
-    if let Some(c) = &spec.client_ip {
+    if let Some(c) = &spec.client_address {
         if let Some(r) = &c.default {
-            out.client_ip_default = Some(r.rule("spec.clientIp.default")?);
+            out.client_ip_default = Some(r.rule("spec.clientAddress.default")?);
         }
         let g = c.gateways.clone().unwrap_or_default();
         let kinds: BTreeMap<GatewayKind, (&str, Option<ClientIpRuleSpec>)> = BTreeMap::from([
@@ -505,12 +503,14 @@ fn runtime(spec: &FastWafInstallationSpec) -> Result<RuntimeSettingsIr, String> 
         ]);
         for (kind, (name, rule)) in kinds {
             if let Some(r) = rule {
-                out.client_ip_gateways
-                    .insert(kind, r.rule(&format!("spec.clientIp.gateways.{name}"))?);
+                out.client_ip_gateways.insert(
+                    kind,
+                    r.rule(&format!("spec.clientAddress.gateways.{name}"))?,
+                );
             }
         }
         for (i, g) in c.istio_gateways.iter().enumerate() {
-            let path = format!("spec.clientIp.istioGateways[{i}]");
+            let path = format!("spec.clientAddress.istioGateways[{i}]");
             let rule = ClientIpGatewayIr {
                 namespace: g.namespace.clone(),
                 name: g.name.clone(),
@@ -527,16 +527,10 @@ fn runtime(spec: &FastWafInstallationSpec) -> Result<RuntimeSettingsIr, String> 
         }
     }
     if let Some(e) = &spec.engine {
-        out.queue_timeout_millis = millis(
-            e.queue_timeout_millis,
-            60_000,
-            "spec.engine.queueTimeoutMillis",
-        )?;
-        out.wall_ceiling_millis = millis(
-            e.wall_ceiling_millis,
-            600_000,
-            "spec.engine.wallCeilingMillis",
-        )?;
+        out.queue_timeout_millis =
+            millis(e.queue_timeout.as_ref(), 60_000, "spec.engine.queueTimeout")?;
+        out.wall_ceiling_millis =
+            millis(e.wall_ceiling.as_ref(), 600_000, "spec.engine.wallCeiling")?;
     }
     if let Some(a) = &spec.audit {
         out.audit_stdout = a.stdout;
@@ -587,15 +581,15 @@ pub fn effective_settings(
         ),
     ] {
         let shown = match v {
-            Switch::Auto => "auto",
-            Switch::On => "enabled",
-            Switch::Off => "disabled",
+            Switch::Auto => "Auto",
+            Switch::On => "Enabled",
+            Switch::Off => "Disabled",
         };
         add(name, shown.to_owned(), crd);
     }
     add(
         "traefik.routeAttachment",
-        json_text(&cfg.traefik.route_attachment),
+        format!("{:?}", cfg.traefik.route_attachment),
         s.traefik
             .as_ref()
             .is_some_and(|t| t.route_attachment.is_some()),
@@ -607,7 +601,7 @@ pub fn effective_settings(
     );
     add(
         "unmapped.action",
-        json_text(&cfg.unmapped.action),
+        format!("{:?}", cfg.unmapped.action),
         s.unmapped.as_ref().is_some_and(|t| t.action.is_some()),
     );
     add(
@@ -621,17 +615,17 @@ pub fn effective_settings(
     let r = in_force.runtime.clone().unwrap_or_default();
     for (name, crd, helm) in [
         (
-            "engine.queueTimeoutMillis",
+            "engine.queueTimeout",
             r.queue_timeout_millis,
             d.queue_timeout_millis,
         ),
         (
-            "engine.wallCeilingMillis",
+            "engine.wallCeiling",
             r.wall_ceiling_millis,
             d.wall_ceiling_millis,
         ),
     ] {
-        add(name, crd.unwrap_or(helm).to_string(), crd.is_some());
+        add(name, format!("{}ms", crd.unwrap_or(helm)), crd.is_some());
     }
     for (name, crd, helm) in [
         ("audit.stdout", r.audit_stdout, d.audit_stdout),
@@ -644,7 +638,7 @@ pub fn effective_settings(
         add(name, crd.unwrap_or(helm).to_string(), crd.is_some());
     }
     add(
-        "clientIp.default",
+        "clientAddress.default",
         json_text(r.client_ip_default.as_ref().unwrap_or(&d.client_ip_default)),
         r.client_ip_default.is_some(),
     );
@@ -658,7 +652,7 @@ pub fn effective_settings(
         let crd = r.client_ip_gateways.get(&kind);
         if let Some(rule) = crd.or_else(|| d.client_ip_gateways.get(&kind)) {
             add(
-                &format!("clientIp.gateways.{name}"),
+                &format!("clientAddress.gateways.{name}"),
                 json_text(rule),
                 crd.is_some(),
             );
@@ -666,7 +660,7 @@ pub fn effective_settings(
     }
     if !r.client_ip_istio_gateways.is_empty() {
         add(
-            "clientIp.istioGateways",
+            "clientAddress.istioGateways",
             json_text(&r.client_ip_istio_gateways),
             true,
         );
@@ -708,7 +702,7 @@ mod tests {
         assert_eq!(f, InForce::helm(&base));
         let f = apply(
             &base,
-            &spec("integrations: {istio: disabled}\ntenancy: {maxTenantBodyBytes: 1Mi}\nengine: {wallCeilingMillis: 700}"),
+            &spec("integrations: {istio: Disabled}\ntenancy: {maxTenantBodyBytes: 1Mi}\nengine: {wallCeiling: 700ms}"),
         )
         .unwrap();
         assert_eq!(f.config.gateways.istio, Switch::Off);
@@ -722,23 +716,23 @@ mod tests {
             &base,
             &f,
             Some(&spec(
-                "integrations: {istio: disabled}\ntenancy: {maxTenantBodyBytes: 1Mi}",
+                "integrations: {istio: Disabled}\ntenancy: {maxTenantBodyBytes: 1Mi}",
             )),
         );
         let get = |n: &str| s.iter().find(|x| x.name == n).unwrap();
-        assert_eq!(get("integrations.istio").value, "disabled");
+        assert_eq!(get("integrations.istio").value, "Disabled");
         assert_eq!(get("integrations.istio").source, SettingSource::Crd);
-        assert_eq!(get("unmapped.action").value, "failClosed");
+        assert_eq!(get("unmapped.action").value, "FailClosed");
         assert_eq!(get("unmapped.action").source, SettingSource::Helm);
-        assert_eq!(get("engine.wallCeilingMillis").source, SettingSource::Crd);
-        assert_eq!(get("engine.queueTimeoutMillis").value, "100");
+        assert_eq!(get("engine.wallCeiling").source, SettingSource::Crd);
+        assert_eq!(get("engine.queueTimeout").value, "100ms");
     }
 
     #[test]
     fn client_address_rules_reach_the_data_plane_settings() {
         let f = apply(
             &ControllerConfig::default(),
-            &spec("clientIp: {gateways: {traefik: {trustedProxies: [198.51.100.0/24], header: xRealIp}}}"),
+            &spec("clientAddress: {gateways: {traefik: {trustedProxies: [198.51.100.0/24], header: XRealIP}}}"),
         )
         .unwrap();
         let r = f.runtime.unwrap();
@@ -751,8 +745,7 @@ mod tests {
 
     #[test]
     fn istio_gateways_have_rules_of_their_own() {
-        let yaml =
-            "clientIp: {istioGateways: [{namespace: infra, name: public, rule: {trustedHops: 1}}]}";
+        let yaml = "clientAddress: {istioGateways: [{namespace: infra, name: public, rule: {trustedHops: 1}}]}";
         let base = ControllerConfig::default();
         let f = apply(&base, &spec(yaml)).unwrap();
         let r = f.runtime.clone().unwrap();
@@ -762,18 +755,18 @@ mod tests {
         let s = effective_settings(&base, &f, Some(&spec(yaml)));
         let shown = s
             .iter()
-            .find(|x| x.name == "clientIp.istioGateways")
+            .find(|x| x.name == "clientAddress.istioGateways")
             .unwrap();
         assert!(shown.value.contains("\"public\""), "{}", shown.value);
 
         for (yaml, want) in [
             (
-                "clientIp: {istioGateways: [{namespace: a, name: b, rule: {trustedHops: 17}}]}",
-                "spec.clientIp.istioGateways[0].rule.trustedHops",
+                "clientAddress: {istioGateways: [{namespace: a, name: b, rule: {trustedHops: 17}}]}",
+                "spec.clientAddress.istioGateways[0].rule.trustedHops",
             ),
             (
-                "clientIp: {istioGateways: [{namespace: a, name: b, rule: {}}, {namespace: a, name: b, rule: {}}]}",
-                "spec.clientIp.istioGateways[1]",
+                "clientAddress: {istioGateways: [{namespace: a, name: b, rule: {}}, {namespace: a, name: b, rule: {}}]}",
+                "spec.clientAddress.istioGateways[1]",
             ),
         ] {
             let e = apply(&base, &spec(yaml)).unwrap_err();
@@ -788,9 +781,9 @@ mod tests {
         base.watch_namespaces = vec!["shop".into()];
         base.pod.namespace = "waf".into();
         for (yaml, field) in [
-            ("integrations: {istio: enabled}", "spec.integrations.istio"),
+            ("integrations: {istio: Enabled}", "spec.integrations.istio"),
             (
-                "traefik: {routeAttachment: patch}",
+                "traefik: {routeAttachment: Patch}",
                 "spec.traefik.routeAttachment",
             ),
             ("istio: {rootNamespace: mesh}", "spec.istio.rootNamespace"),
@@ -799,18 +792,15 @@ mod tests {
                 "spec.tenancy.maxTenantBodyBytes",
             ),
             (
-                "clientIp: {default: {trustedProxies: [0.0.0.0/0]}}",
-                "spec.clientIp.default.trustedProxies[0]",
+                "clientAddress: {default: {trustedProxies: [0.0.0.0/0]}}",
+                "spec.clientAddress.default.trustedProxies[0]",
             ),
-            (
-                "engine: {queueTimeoutMillis: 0}",
-                "spec.engine.queueTimeoutMillis",
-            ),
+            ("engine: {queueTimeout: 0s}", "spec.engine.queueTimeout"),
         ] {
             let e = apply(&base, &spec(yaml)).unwrap_err();
             assert!(e.starts_with(field), "{yaml}: {e}");
         }
         base.traefik.allow_patch = true;
-        assert!(apply(&base, &spec("traefik: {routeAttachment: patch}")).is_ok());
+        assert!(apply(&base, &spec("traefik: {routeAttachment: Patch}")).is_ok());
     }
 }

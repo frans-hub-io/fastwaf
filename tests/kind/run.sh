@@ -685,7 +685,7 @@ fortio_load update 50 40s 4 /get &
 lp=$!
 sleep 5
 t0=$(date +%s)
-k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"staticRules":[{"name":"deny-blocked","action":"deny","comment":"kind matrix update check","match":{"paths":[{"type":"PathPrefix","value":"/blocked"}]}}]}}}' > /dev/null
+k patch fastwafpolicy -n shop web --type merge -p '{"spec":{"defaults":{"staticRules":[{"name":"deny-blocked","action":"Block","comment":"kind matrix update check","match":{"paths":[{"type":"PathPrefix","value":"/blocked"}]}}]}}}' > /dev/null
 got=$(wait_code 403 30 update-effective -H "Host: $host" -H 'Accept: application/json' "$(url_for /blocked/x)") || true
 dt=$(( $(date +%s) - t0 ))
 wait "$lp" || true

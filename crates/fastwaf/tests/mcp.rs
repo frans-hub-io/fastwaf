@@ -31,7 +31,7 @@ fn policy() -> Value {
                      "creationTimestamp": "2026-12-01T00:00:00Z"},
         "spec": {
             "targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders"}],
-            "defaults": {"mode": "enforce-known", "exclusions": [
+            "defaults": {"mode": "EnforceKnown", "exclusions": [
                 {"name": "search-box", "comment": "search box takes free text", "families": ["sqli"], "fields": ["/query/q"], "paths": ["/search"]}
             ]},
         },
@@ -321,7 +321,7 @@ async fn stdio_session_calls_every_tool() {
     assert_eq!(v["total"], 1, "{v}");
     let p = &v["policies"][0];
     assert_eq!(p["name"], "orders-api");
-    assert_eq!(p["mode"], "enforce-known");
+    assert_eq!(p["mode"], "EnforceKnown");
     assert_eq!(p["state"], "programmed");
     assert_eq!(p["targets"][0], "HTTPRoute orders");
     assert_eq!(p["ancestors"][0]["conditions"][0]["type"], "Accepted");
@@ -506,7 +506,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
   defaults:
-    mode: monitor
+    mode: Monitor
     openapi:
       sources:
         - name: orders
@@ -536,7 +536,7 @@ kind: FastWafPolicy
 metadata: {name: shop-baseline, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: public}]
-  defaults: {mode: monitor}
+  defaults: {mode: Monitor}
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -544,7 +544,7 @@ metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     exclusions:
       - {name: search-box, comment: "search box takes free text", families: [sqli], fields: ["/query/q"], paths: ["/search"]}
 "#;

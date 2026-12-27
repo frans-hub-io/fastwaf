@@ -114,7 +114,7 @@ as "no match" for that rule on that field: the request is not failed, the rule m
 ## Virtual patches in a policy
 
 A virtual patch embeds one rule in `FastWafPolicy.spec.*.virtualPatches[]`, with a required `comment`, an optional
-`owner` and `expires`, and a stage: `count` (log only) or `block`. Patches run before routing, so they protect endpoints
+`owner` and `expires`, and an action: `Log` or `Block`. Patches run before routing, so they protect endpoints
 that the specification does not describe. Expired patches drop out with a warning.
 
 ```yaml
@@ -123,7 +123,7 @@ virtualPatches:
     comment: "Known-bad parameter in the import endpoint until the fix ships"
     owner: team-orders
     expires: "2027-01-31T00:00:00Z"
-    stage: block
+    action: Block
     rule:
       targets: [body.names]
       transforms: [lowercase]
@@ -134,7 +134,7 @@ virtualPatches:
 ## CVE rule packs
 
 A CVE rule pack (`kind: VirtualPatchPack`) is a versioned set of virtual patches for one product, held by a
-`FastWafRuleSet` of type `virtualPatches` and applied by default or with `virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
+`FastWafRuleSet` of type `VirtualPatches` and applied by default or with `virtualPatchRefs` into the virtual-patch stage (see [CVE rule packs](../concepts/cve-packs.md)). A pack cannot be
 loaded as a signature rule set, and a rule set cannot be loaded as a pack.
 
 ```yaml

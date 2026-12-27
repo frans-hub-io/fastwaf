@@ -15,13 +15,13 @@ spec:
       grpc:
         descriptorSetRef: {name: stock-grpc}
         maxMessageBytes: 1Mi
-        unknownMethod: block
+        unknownMethod: Block
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafApiSpec
 metadata: {name: stock-grpc, namespace: shop}
 spec:
-  type: protobufDescriptorSet
+  type: ProtobufDescriptorSet
   gzip: H4sIAAAAAAACA+NayMjFXVySn5ytV1CUX5IvxAHhlBkqyXBxuaeWBKUWlqYWlwjxcTFlpkgwKjBqcAYBWUo6XCyeJam56OJCIlysyfmleSUSTEAh1iAIx8iEizUYZK6QNhcz0FAhET2YNXoIO6T4EKIgs5PYwE4yBgBZvPtOpAAAAA==
 ```
 
@@ -39,8 +39,8 @@ keeps its last valid version in force.
 
 - `maxDepth` (32), `maxMessageBytes` (4Mi, as sent and decompressed), `maxMessages` per request (no limit) and
   `maxFields` per message (100000): a message over a limit is refused;
-- `unknownMethod`: a method that the descriptors do not have, `log` (default) or `block`;
-- `unknownField`: a field that the message type does not have, `log` (default) or `block`.
+- `unknownMethod`: a method that the descriptors do not have, `Log` (default) or `Block`;
+- `unknownField`: a field that the message type does not have, `Log` (default) or `Block`.
 
 Messages may be protobuf or JSON (`application/grpc+json`, Connect with JSON); a Connect `GET` request is read from its
 URL. A framed message in another codec is refused. The decompressed messages of one request, or of one part of a stream,

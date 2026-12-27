@@ -27,12 +27,13 @@ use crate::config::GeoDatabases;
 use crate::crd::{
     AccessControlSpec, AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec,
     BudgetKeySpec, CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, ClaimValuesSpec,
-    CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
-    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, LeakActionSpec, LlmSpec,
-    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PageScriptsSpec, PolicySettings,
-    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec, SignatureHashSpec,
-    TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec, WebhooksSpec,
+    CsrfSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec, FrameOptions,
+    GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, LeakActionSpec, LlmSpec, LoginLimitSpec,
+    LoginProtectionSpec, OversizeActionSpec, PageScriptsSpec, PolicySettings,
+    PromptInjectionActionSpec, RateLimitKeySpec, ReputationActionKind, ResponseBodyModeSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec,
+    SignatureHashSpec, TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec,
+    WebhooksSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -96,7 +97,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::RATE_LIMIT_IDENTITY => "rateLimits[].identity",
         ids::GRAPHQL => "protocols.graphql",
         ids::GRPC => "protocols.grpc",
-        ids::WEBSOCKET => "protocols.websocket",
+        ids::WEBSOCKET => "protocols.webSocket",
         ids::AI_TRAFFIC => "protocols.ai",
         ids::LLM_BUDGET | ids::LLM_USAGE => "protocols.ai.llm.tokenBudgets",
         ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
@@ -421,11 +422,11 @@ impl Builder {
             }
         };
         let action = match r.action {
-            None | Some(DlpActionSpec::Log) => DlpActionIr::Log,
-            Some(DlpActionSpec::Mask) => DlpActionIr::Mask {
+            DlpActionSpec::Log => DlpActionIr::Log,
+            DlpActionSpec::Mask => DlpActionIr::Mask {
                 keep_last: self.cx.int(r.keep_last, &format!("{at}/keepLast"), 0),
             },
-            Some(DlpActionSpec::Block) => DlpActionIr::Block,
+            DlpActionSpec::Block => DlpActionIr::Block,
         };
         Some(DlpRuleIr {
             name: r.name.clone(),
@@ -439,19 +440,19 @@ impl Builder {
         for (i, r) in s.rate_limits.iter().flatten().enumerate() {
             let id = r.identity.as_ref();
             let at = format!("/rateLimits/{i}");
-            let key = match (r.key.as_str(), id.and_then(|i| i.api_key.as_ref())) {
-                ("jwtClaim", _) if s.caller_identity.is_none() => {
+            let key = match (r.key, id.and_then(|i| i.api_key.as_ref())) {
+                (RateLimitKeySpec::JwtClaim, _) if s.caller_identity.is_none() => {
                     self.cx.errors.push(bad(
                         &format!("{at}/key"),
-                        "key jwtClaim needs callerIdentity",
+                        "key JWTClaim needs callerIdentity",
                     ));
                     continue;
                 }
-                ("jwtClaim", _) => IdentityKeyIr::JwtClaim(
+                (RateLimitKeySpec::JwtClaim, _) => IdentityKeyIr::JwtClaim(
                     id.and_then(|i| i.claim.clone())
                         .unwrap_or_else(|| "sub".into()),
                 ),
-                ("apiKey", Some(k)) => match (&k.header, &k.query) {
+                (RateLimitKeySpec::ApiKey, Some(k)) => match (&k.header, &k.query) {
                     (Some(h), None) => IdentityKeyIr::ApiKey(ApiKeyIr::Header(h.clone())),
                     (None, Some(q)) => IdentityKeyIr::ApiKey(ApiKeyIr::Query(q.clone())),
                     _ => {
@@ -522,17 +523,17 @@ impl Builder {
         self.push(ids::GRPC, &ir);
     }
 
-    fn websocket(&mut self, w: &WebSocketSpec) {
+    fn web_socket(&mut self, w: &WebSocketSpec) {
         let d = WebSocketIr::default();
         let ir = WebSocketIr {
             max_message_bytes: self.bytes(
                 &w.max_message_bytes,
-                "/protocols/websocket/maxMessageBytes",
+                "/protocols/webSocket/maxMessageBytes",
                 d.max_message_bytes,
             ),
             max_messages_per_second: self.cx.int(
                 w.max_messages_per_second,
-                "/protocols/websocket/maxMessagesPerSecond",
+                "/protocols/webSocket/maxMessagesPerSecond",
                 d.max_messages_per_second,
             ),
             binary: w.binary.unwrap_or(d.binary),
@@ -602,7 +603,7 @@ impl Builder {
         let score = a.prompt_injection.as_ref();
         let prompt_injection = match score.and_then(|p| p.action) {
             Some(PromptInjectionActionSpec::Ignore) => PromptInjectionIr::Off,
-            None | Some(PromptInjectionActionSpec::Count) => PromptInjectionIr::Count,
+            None | Some(PromptInjectionActionSpec::Log) => PromptInjectionIr::Count,
             Some(PromptInjectionActionSpec::Score) => {
                 let at = "/protocols/ai/promptInjection/score";
                 match score.and_then(|p| p.score) {
@@ -1144,13 +1145,13 @@ impl Builder {
                 ));
             }
             let mounted = docs.webhook_secrets.as_ref();
-            if mounted.is_some_and(|all| !all.contains(&e.secret.name)) {
+            if mounted.is_some_and(|all| !all.contains(&e.mounted_secret.name)) {
                 self.out.warnings.push(
                     Diagnostic::warning(
                         codes::POLICY_FEATURE_INACTIVE,
                         format!(
                             "webhooks: the data plane does not mount Secret {}, so endpoint {} accepts nothing; add it to webhooks.secrets in the Helm values",
-                            e.secret.name, e.name
+                            e.mounted_secret.name, e.name
                         ),
                     )
                     .with_source("policy")
@@ -1161,8 +1162,8 @@ impl Builder {
                 name: e.name.clone(),
                 paths: e.paths.clone(),
                 signature,
-                secret: e.secret.name.clone(),
-                keys: e.secret.keys.clone(),
+                secret: e.mounted_secret.name.clone(),
+                keys: e.mounted_secret.keys.clone(),
                 tolerance_ms,
                 block: e.action.unwrap_or_default() == BlockOrLog::Block,
             });
@@ -1329,8 +1330,8 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
         b.grpc(g, docs);
     }
     if let Some(p) = &s.protocols {
-        if let Some(w) = p.websocket.as_ref().filter(|w| on(w.enabled)) {
-            b.websocket(w);
+        if let Some(w) = p.web_socket.as_ref().filter(|w| on(w.enabled)) {
+            b.web_socket(w);
         }
         if let Some(a) = p.ai.as_ref().filter(|a| on(a.enabled)) {
             b.ai(a, docs, s.caller_identity.is_some());
@@ -1380,7 +1381,7 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
         let at = |f: &str| format!("/ddosProtection/{f}");
         let cx = &mut b.cx;
         let ir = AdaptiveIr {
-            enforce: d.mode == Some(DdosModeSpec::Enforce),
+            enforce: d.action == Some(CheckActionSpec::Block),
             min_requests_per_second: cx.int(
                 d.min_requests_per_second,
                 &at("minRequestsPerSecond"),
@@ -1388,14 +1389,14 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
             ),
             rate_percent: cx.int(d.rate_percent, &at("ratePercent"), v.rate_percent),
             latency_percent: cx.int(d.latency_percent, &at("latencyPercent"), v.latency_percent),
-            learning_seconds: cx.int(
-                d.learning_seconds,
-                &at("learningSeconds"),
+            learning_seconds: cx.seconds(
+                &d.learning_period,
+                &at("learningPeriod"),
                 v.learning_seconds,
             ),
-            retry_after_seconds: cx.int(
-                d.retry_after_seconds,
-                &at("retryAfterSeconds"),
+            retry_after_seconds: cx.seconds(
+                &d.retry_after,
+                &at("retryAfter"),
                 v.retry_after_seconds,
             ),
         };
@@ -1426,68 +1427,68 @@ mod tests {
     fn every_block_becomes_its_object() {
         let s = settings(json!({
             "responseInspection": {
-                "bodyMode": "streamed", "maxBodyBytes": "2Mi", "maxRatio": 20,
-                "validation": {"body": "block"},
+                "bodyMode": "Streamed", "maxBodyBytes": "2Mi", "maxRatio": 20,
+                "validation": {"body": "Block"},
                 "dlp": {"rules": [
-                    {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
-                    {"name": "ids", "pattern": {"regex": "EMP-[0-9]{6}"}, "action": "block"}
-                ], "leaks": {"action": "replace"}}
+                    {"name": "cards", "detect": "CardNumber", "action": "Mask", "keepLast": 4},
+                    {"name": "ids", "pattern": {"regex": "EMP-[0-9]{6}"}, "action": "Block"}
+                ], "leaks": {"action": "Replace"}}
             },
             "rateLimits": [
-                {"name": "per-user", "key": "jwtClaim", "requests": 5,
+                {"name": "per-user", "key": "JWTClaim", "requests": 5,
                  "identity": {"claim": "sub"}},
-                {"name": "per-key", "key": "apiKey", "requests": 5, "identity": {"apiKey": {"header": "X-Api-Key"}}}
+                {"name": "per-key", "key": "APIKey", "requests": 5, "identity": {"apiKey": {"header": "X-Api-Key"}}}
             ],
             "protocols": {
                 "graphql": {"maxDepth": 7, "fieldCosts": {"Query.search": 50}},
-                "grpc": {"maxMessageBytes": "1Mi", "unknownMethod": "block"},
-                "websocket": {"requireJson": true},
+                "grpc": {"maxMessageBytes": "1Mi", "unknownMethod": "Block"},
+                "webSocket": {"requireJson": true},
                 "ai": {"mcp": {"tools": ["search*"], "minProtocolVersion": "2026-07-28", "toolRules": [
                         {"name": "refunds", "tools": ["refund*"], "require": [{"claim": "scope", "values": ["refund"]}]}
                     ]}, "llm": {"tokenBudgets": [
-                        {"name": "user", "key": "claim", "claim": "sub", "tokens": 1000, "period": "1h", "distributed": true},
-                        {"name": "key", "key": "header", "header": "X-Api-Key", "tokens": 5, "action": "log"}
-                    ]}, "promptInjection": {"action": "score", "score": 4}}
+                        {"name": "user", "key": "Claim", "claim": "sub", "tokens": 1000, "period": "1h", "distributed": true},
+                        {"name": "key", "key": "Header", "header": "X-Api-Key", "tokens": 5, "action": "Log"}
+                    ]}, "promptInjection": {"action": "Score", "score": 4}}
             },
-            "ipReputation": {"categories": {"tor": {"action": "tag", "tag": "tor"}, "gone": {"action": "block"}}},
+            "ipReputation": {"categories": {"tor": {"action": "Tag", "tag": "tor"}, "gone": {"action": "Block"}}},
             "geo": {"rules": [
-                {"name": "here", "notCountries": ["UA", "ZZ"], "action": "block"},
-                {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
+                {"name": "here", "notCountries": ["UA", "ZZ"], "action": "Block"},
+                {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "Score", "score": 3}
             ]},
-            "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
+            "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "Tag", "tag": "tool"}]},
             "apiDiscovery": {},
             "webhooks": {"endpoints": [
-                {"name": "code", "paths": ["/github"], "sender": "github", "secret": {"name": "hooks", "keys": ["a", "b"]}},
-                {"name": "own", "paths": ["/own/*"], "sender": "custom", "action": "log", "tolerance": "1h",
-                 "custom": {"header": "X-Sign", "hash": "SHA512", "encoding": "base64", "timestampHeader": "X-Time",
+                {"name": "code", "paths": ["/github"], "sender": "GitHub", "mountedSecret": {"name": "hooks", "keys": ["a", "b"]}},
+                {"name": "own", "paths": ["/own/*"], "sender": "Custom", "action": "Log", "tolerance": "1h",
+                 "custom": {"header": "X-Sign", "hash": "SHA512", "encoding": "Base64", "timestampHeader": "X-Time",
                             "signed": "{timestamp}.{body}"},
-                 "secret": {"name": "gone", "keys": ["a"]}}
+                 "mountedSecret": {"name": "gone", "keys": ["a"]}}
             ]},
             "pageScripts": {"pages": ["/checkout/*"], "requireIntegrity": true, "scripts": [
                 {"name": "card", "url": "https://js.example.com/v3/*", "reason": "card form"},
                 {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
             ]},
-            "fileScan": {"action": "log"},
+            "fileScan": {"action": "Log"},
             "callerIdentity": {"jwt": {"issuers": [{"issuer": "https://id.example.com", "audiences": ["shop"], "jwks": {"inline": "{}"}}]}},
             "accessControl": {
                 "rules": [{"name": "own", "path": "/users/{id}/*", "require": [
                     {"claim": "sub", "path": "id"}, {"claim": "tenant", "field": "/tenant", "optional": true}
                 ], "unless": [{"claim": "scope", "values": ["admin"]}]}],
-                "enumeration": {"paths": ["/users/{id}"], "objects": 50, "action": "block"}
+                "enumeration": {"paths": ["/users/{id}"], "objects": 50, "action": "Block"}
             },
             "csrf": {"trustedOrigins": ["https://*.example.com"]},
             "securityHeaders": {"strictTransportSecurity": {"maxAgeSeconds": 300, "includeSubDomains": true},
-                "noSniff": true, "frameOptions": "sameOrigin", "remove": ["Server"]},
+                "noSniff": true, "frameOptions": "SameOrigin", "remove": ["Server"]},
             "botProtection": {"rules": [
-                {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "allow"},
-                {"name": "tools", "signs": ["tool", "fakeBrowser"], "action": "challenge"}
+                {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "Allow"},
+                {"name": "tools", "signs": ["Tool", "FakeBrowser"], "action": "Challenge"}
             ], "challenge": {"validity": "30m"}},
             "loginProtection": {
                 "endpoints": [{"name": "web", "path": "/login"}],
-                "perClient": {"failures": 10, "action": "block"},
-                "perAccount": {"failures": 20, "period": "1h", "action": "score", "score": 5}
+                "perClient": {"failures": 10, "action": "Block"},
+                "perAccount": {"failures": 20, "period": "1h", "action": "Score", "score": 5}
             },
-            "ddosProtection": {"mode": "enforce", "ratePercent": 400}
+            "ddosProtection": {"action": "Block", "ratePercent": 400}
         }));
         let docs = Documents {
             responses: vec![ResponseModelIr::default()],
@@ -1657,9 +1658,9 @@ mod tests {
     fn incomplete_blocks_warn_and_disabled_blocks_are_silent() {
         let b = build(
             &settings(json!({
-                "responseInspection": {"bodyMode": "buffered", "validation": {}, "dlp": {}},
+                "responseInspection": {"bodyMode": "Buffered", "validation": {}, "dlp": {}},
                 "protocols": {"grpc": {}, "ai": {}},
-                "ipReputation": {"categories": {"tor": {"action": "block"}}}
+                "ipReputation": {"categories": {"tor": {"action": "Block"}}}
             })),
             &Documents::default(),
         )
@@ -1669,8 +1670,8 @@ mod tests {
         assert_eq!(b.warnings.len(), 5, "{:?}", b.warnings);
         let b = build(
             &settings(json!({
-                "responseInspection": {"bodyMode": "buffered", "validation": {"enabled": false}, "dlp": {"enabled": false}},
-                "protocols": {"graphql": {"enabled": false}, "grpc": {"enabled": false}, "websocket": {"enabled": false}, "ai": {"enabled": false}},
+                "responseInspection": {"bodyMode": "Buffered", "validation": {"enabled": false}, "dlp": {"enabled": false}},
+                "protocols": {"graphql": {"enabled": false}, "grpc": {"enabled": false}, "webSocket": {"enabled": false}, "ai": {"enabled": false}},
                 "ipReputation": {"enabled": false}, "ddosProtection": {"enabled": false}
             })),
             &Documents::default(),
@@ -1691,14 +1692,14 @@ mod tests {
             )
         };
         let b =
-            llm(json!({"name": "a", "key": "clientIP", "tokens": 9, "distributed": true})).unwrap();
+            llm(json!({"name": "a", "key": "ClientIP", "tokens": 9, "distributed": true})).unwrap();
         assert!(b.warnings.is_empty(), "{:?}", b.warnings);
         assert_eq!(b.response.unwrap().body_mode, ResponseBodyMode::Streamed);
         assert_eq!(b.extensions[1].config["budgets"][0]["shared"], true);
         for wrong in [
-            json!({"name": "a", "key": "claim", "claim": "sub", "tokens": 9}),
-            json!({"name": "a", "key": "header", "tokens": 9}),
-            json!({"name": "a", "key": "clientIP", "claim": "sub", "tokens": 9}),
+            json!({"name": "a", "key": "Claim", "claim": "sub", "tokens": 9}),
+            json!({"name": "a", "key": "Header", "tokens": 9}),
+            json!({"name": "a", "key": "ClientIP", "claim": "sub", "tokens": 9}),
         ] {
             let e = llm(wrong).unwrap_err();
             assert_eq!(
@@ -1719,8 +1720,8 @@ mod tests {
     fn wrong_values_are_errors_with_their_place() {
         let e = build(
             &settings(json!({
-                "responseInspection": {"dlp": {"rules": [{"name": "a"}], "leaks": {}}},
-                "protocols": {"websocket": {"maxMessageBytes": "1Gi"}},
+                "responseInspection": {"dlp": {"rules": [{"name": "a", "action": "Log"}], "leaks": {}}},
+                "protocols": {"webSocket": {"maxMessageBytes": "1Gi"}},
                 "ddosProtection": {"ratePercent": -1}
             })),
             &Documents::default(),
@@ -1732,7 +1733,7 @@ mod tests {
             [
                 "/responseInspection/dlp/rules/0",
                 "/responseInspection/bodyMode",
-                "/protocols/websocket/maxMessageBytes",
+                "/protocols/webSocket/maxMessageBytes",
                 "/ddosProtection/ratePercent"
             ]
         );
@@ -1776,14 +1777,14 @@ mod tests {
         let fields =
             |g| -> Vec<&str> { unsupported(&plugins, g).into_iter().map(|x| x.0).collect() };
         assert!(fields(GatewayKind::Fastwaf).is_empty());
-        assert_eq!(fields(GatewayKind::Istio), ["protocols.websocket"]);
+        assert_eq!(fields(GatewayKind::Istio), ["protocols.webSocket"]);
         for g in [GatewayKind::Traefik, GatewayKind::ExternalAuth] {
             assert_eq!(
                 fields(g),
                 [
                     "responseInspection.dlp",
                     "ddosProtection",
-                    "protocols.websocket",
+                    "protocols.webSocket",
                     "webhooks"
                 ]
             );

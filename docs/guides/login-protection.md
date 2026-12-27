@@ -14,9 +14,9 @@ spec:
     loginProtection:
       endpoints:
         - {name: web, path: /api/login, accountField: /username}
-      perClient: {failures: 10, period: 10m, action: block}
-      perAccount: {failures: 20, period: 1h, action: tag, tag: login-suspicious}
-      perEndpoint: {failures: 500, period: 10m, action: tag, tag: login-attack}
+      perClient: {failures: 10, period: 10m, action: Block}
+      perAccount: {failures: 20, period: 1h, action: Tag, tag: login-suspicious}
+      perEndpoint: {failures: 500, period: 10m, action: Tag, tag: login-attack}
 ```
 
 ## Endpoints
@@ -41,14 +41,14 @@ its attempts with [rate limits](rate-limit-identity.md) instead.
 | `perEndpoint` | of the endpoint | many machines that try one password on many accounts |
 
 Each limit has `failures`, a `period` (default 10 minutes) over which the count drains evenly, and an `action` for the
-attempts over it: `log`, `tag`, `score` or `block`. `block` answers 429 with `Retry-After`; successful logins are refused
+attempts over it: `Log`, `Tag`, `Score` or `Block`. `Block` answers 429 with `Retry-After`; successful logins are refused
 as well until there is room again.
 
 An attempt counts when it is forwarded and is given back when the login succeeds, so a client cannot send many attempts at
 once. An attempt that the backend does not answer stays counted.
 
 **Choosing an action.** Block per client, but leave room for offices and mobile networks where many people share one
-address. Prefer `tag` for `perAccount` and `perEndpoint`: with `block`, anyone could lock an account or the whole login by
+address. Prefer `Tag` for `perAccount` and `perEndpoint`: with `Block`, anyone could lock an account or the whole login by
 failing on purpose. The backend reads the tag from `X-Fastwaf-Tags` and can ask for a second factor.
 
 ## Where it works
@@ -56,7 +56,7 @@ failing on purpose. The backend reads the tag from `X-Fastwaf-Tags` and can ask 
 The gateway must pass responses to FastWAF: FastWAF's own gateway, Envoy Gateway, kgateway and Istio do. Every pod counts
 on its own. The check uses the client address that FastWAF resolved; see [Client IP](../concepts/client-ip.md).
 
-A static `allow` rule does not switch the limits off. A login that names several accounts counts for each of them, and one
+A static `Allow` rule does not switch the limits off. A login that names several accounts counts for each of them, and one
 that names more than eight counts as over the limit. Bodies that FastWAF cannot read count per client address.
 
 Account names are trimmed, compared without case and kept only as keyed hashes in memory. The audit log names the limit,

@@ -253,7 +253,7 @@ When the data plane cannot take a request, the gateway's configured failure mode
 | Situation | What the data plane does | What the client sees |
 |---|---|---|
 | Stream limit reached | refuses the stream with `RESOURCE_EXHAUSTED`; counted in `fastwaf_shed_total` | the gateway applies its own fail mode: a closed route answers 5xx, an open route lets the request through |
-| No evaluation slot in time (queue full or wait timeout), or the message deadline passed while the evaluation waited for CPU | decides `overloaded` under the policy's failure mode: `failClosed` gives 503, `failOpen` allows; counted in `fastwaf_shed_total`, `fastwaf_eval_rejected_total` and `fastwaf_failure_mode_applied_total` | 503 or the request passes |
+| No evaluation slot in time (queue full or wait timeout), or the message deadline passed while the evaluation waited for CPU | decides `overloaded` under the policy's failure mode: `FailClosed` gives 503, `FailOpen` allows; counted in `fastwaf_shed_total`, `fastwaf_eval_rejected_total` and `fastwaf_failure_mode_applied_total` | 503 or the request passes |
 | No snapshot yet | follows `noSnapshotAction` (default: the call fails and the gateway's fail mode applies) | see [Failure modes](../concepts/failure-modes.md) |
 
 Alerts to set: a rising `fastwaf_shed_total`, any `fastwaf_eval_rejected_total`, a high `fastwaf_streams_active`

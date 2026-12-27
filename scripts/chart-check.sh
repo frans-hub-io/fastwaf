@@ -223,8 +223,8 @@ for f in "$root"/rules/cve/*.yaml; do
   name="$(basename "$f" .yaml)"
   grep -q "^          \"$name\": {$" "$packs_out/config.yaml" || fail "cvePacks.packs has no entry for the pack $name"
 done
-config_render --set cvePacks.packs.strapi.stage=count --set cvePacks.packs.drupal.enabled=false
-grep -q '"stage": "count"' "$packs_out/config.yaml" || fail "cvePacks.packs.strapi.stage=count does not reach the controller"
+config_render --set cvePacks.packs.strapi.action=Log --set cvePacks.packs.drupal.enabled=false
+grep -q '"action": "Log"' "$packs_out/config.yaml" || fail "cvePacks.packs.strapi.action=Log does not reach the controller"
 grep -q '"enabled": false' "$packs_out/config.yaml" || fail "cvePacks.packs.drupal.enabled=false does not reach the controller"
 for off in cvePacks.default=false cvePacks.install=false; do
   config_render --set "$off"
@@ -441,7 +441,7 @@ reject "existingSecrets mode without names" --set tls.internal.mode=existingSecr
 reject "license on community" --set license.existingSecret=fastwaf-license
 reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
-reject "CVE pack stage allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.stage=allow
+reject "CVE pack action Allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.action=Allow
 reject "unknown CVE pack" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
 reject "removed CVE pack ConfigMap name" -f "$chart/ci/default-values.yaml" --set cvePacks.configMapName=packs
 reject "CVE pack source neither builtin nor external" -f "$chart/ci/default-values.yaml" --set cvePacks.source=other

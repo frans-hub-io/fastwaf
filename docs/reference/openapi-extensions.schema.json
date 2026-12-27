@@ -6,7 +6,7 @@
   "$defs": {
     "x-fastwaf-mode": {
       "description": "Policy mode for the requests routed to this operation; replaces the policy mode after route matching.",
-      "enum": ["monitor", "enforce-known", "strict"]
+      "enum": ["Monitor", "EnforceKnown", "Strict"]
     },
     "x-fastwaf-max-body": {
       "description": "Largest request body of this operation, from 1 byte to 16Mi; replaces bodyLimits.maxBodyBytes. A byte count or a quantity with the suffix k, M, G, Ki, Mi or Gi.",
@@ -50,7 +50,7 @@
           "operationId": "login",
           "x-fastwaf-rate-limit": "login",
           "x-fastwaf-max-body": "4Ki",
-          "x-fastwaf-mode": "strict",
+          "x-fastwaf-mode": "Strict",
           "responses": {"204": {"description": "signed in"}}
         },
         {

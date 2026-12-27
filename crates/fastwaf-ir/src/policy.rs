@@ -731,6 +731,19 @@ pub struct ViolationScoresIr {
 }
 
 impl ViolationScoresIr {
+    /// The score of a class.
+    pub fn of_mut(&mut self, class: ViolationClass) -> &mut u32 {
+        match class {
+            ViolationClass::UndefinedEndpoint => &mut self.undefined_endpoint,
+            ViolationClass::UndefinedParameter => &mut self.undefined_parameter,
+            ViolationClass::TypeMismatch => &mut self.type_mismatch,
+            ViolationClass::RequiredMissing => &mut self.required_missing,
+            ViolationClass::BodySchema => &mut self.body_schema,
+            ViolationClass::ContentType => &mut self.content_type,
+            ViolationClass::AuthMissing => &mut self.auth_missing,
+        }
+    }
+
     /// Every score with its field name.
     pub fn entries(&self) -> [(&'static str, u32); 7] {
         [

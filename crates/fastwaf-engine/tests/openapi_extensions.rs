@@ -92,7 +92,7 @@ paths:
   /legacy:
     get:
       operationId: legacy
-      x-fastwaf-mode: monitor
+      x-fastwaf-mode: Monitor
       parameters:
         - {name: term, in: query, schema: {type: string}}
   /tokens:
@@ -715,7 +715,7 @@ fn relaxations_do_not_apply_to_paths_fastwaf_resolved_itself() {
         assert_eq!(
             (v.action, v.would_be),
             (Action::Block, None),
-            "x-fastwaf-mode: monitor does not apply: {t}"
+            "x-fastwaf-mode: Monitor does not apply: {t}"
         );
     }
     let (v, tx) = drive(&p, req("GET", &format!("/v1/x/../search?q={SQLI_Q}")));

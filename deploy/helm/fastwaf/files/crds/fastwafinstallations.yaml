@@ -48,7 +48,7 @@ spec:
                     nullable: true
                     type: boolean
                 type: object
-              clientIp:
+              clientAddress:
                 description: How the client address is found behind proxies, per gateway kind.
                 nullable: true
                 properties:
@@ -57,17 +57,17 @@ spec:
                     nullable: true
                     properties:
                       customHeader:
-                        description: "Header name with `header: custom` (lowercase)."
+                        description: "Header name with `header: Custom` (lowercase)."
                         nullable: true
                         pattern: ^[a-z0-9-]{1,64}$
                         type: string
                       header:
-                        description: "`clientIp.*.header`."
+                        description: "`clientAddress.*.header`."
                         enum:
-                        - xForwardedFor
-                        - forwarded
-                        - xRealIp
-                        - custom
+                        - XForwardedFor
+                        - Forwarded
+                        - XRealIP
+                        - Custom
                         nullable: true
                         type: string
                       proxyProtocol:
@@ -89,10 +89,11 @@ spec:
                           type: string
                         maxItems: 64
                         type: array
+                        x-kubernetes-list-type: set
                     type: object
                     x-kubernetes-validations:
-                    - message: customHeader is required with header custom and only used with it
-                      rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                    - message: customHeader is required with header Custom and only used with it
+                      rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                   gateways:
                     description: Rules per gateway kind. One rule applies to every Gateway of the kind.
                     nullable: true
@@ -102,17 +103,17 @@ spec:
                         nullable: true
                         properties:
                           customHeader:
-                            description: "Header name with `header: custom` (lowercase)."
+                            description: "Header name with `header: Custom` (lowercase)."
                             nullable: true
                             pattern: ^[a-z0-9-]{1,64}$
                             type: string
                           header:
-                            description: "`clientIp.*.header`."
+                            description: "`clientAddress.*.header`."
                             enum:
-                            - xForwardedFor
-                            - forwarded
-                            - xRealIp
-                            - custom
+                            - XForwardedFor
+                            - Forwarded
+                            - XRealIP
+                            - Custom
                             nullable: true
                             type: string
                           proxyProtocol:
@@ -134,26 +135,27 @@ spec:
                               type: string
                             maxItems: 64
                             type: array
+                            x-kubernetes-list-type: set
                         type: object
                         x-kubernetes-validations:
-                        - message: customHeader is required with header custom and only used with it
-                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                        - message: customHeader is required with header Custom and only used with it
+                          rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                       externalAuth:
                         description: Gateway API `ExternalAuth` over HTTP.
                         nullable: true
                         properties:
                           customHeader:
-                            description: "Header name with `header: custom` (lowercase)."
+                            description: "Header name with `header: Custom` (lowercase)."
                             nullable: true
                             pattern: ^[a-z0-9-]{1,64}$
                             type: string
                           header:
-                            description: "`clientIp.*.header`."
+                            description: "`clientAddress.*.header`."
                             enum:
-                            - xForwardedFor
-                            - forwarded
-                            - xRealIp
-                            - custom
+                            - XForwardedFor
+                            - Forwarded
+                            - XRealIP
+                            - Custom
                             nullable: true
                             type: string
                           proxyProtocol:
@@ -175,26 +177,27 @@ spec:
                               type: string
                             maxItems: 64
                             type: array
+                            x-kubernetes-list-type: set
                         type: object
                         x-kubernetes-validations:
-                        - message: customHeader is required with header custom and only used with it
-                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                        - message: customHeader is required with header Custom and only used with it
+                          rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                       istio:
                         description: Istio.
                         nullable: true
                         properties:
                           customHeader:
-                            description: "Header name with `header: custom` (lowercase)."
+                            description: "Header name with `header: Custom` (lowercase)."
                             nullable: true
                             pattern: ^[a-z0-9-]{1,64}$
                             type: string
                           header:
-                            description: "`clientIp.*.header`."
+                            description: "`clientAddress.*.header`."
                             enum:
-                            - xForwardedFor
-                            - forwarded
-                            - xRealIp
-                            - custom
+                            - XForwardedFor
+                            - Forwarded
+                            - XRealIP
+                            - Custom
                             nullable: true
                             type: string
                           proxyProtocol:
@@ -216,26 +219,27 @@ spec:
                               type: string
                             maxItems: 64
                             type: array
+                            x-kubernetes-list-type: set
                         type: object
                         x-kubernetes-validations:
-                        - message: customHeader is required with header custom and only used with it
-                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                        - message: customHeader is required with header Custom and only used with it
+                          rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                       kgateway:
                         description: kgateway.
                         nullable: true
                         properties:
                           customHeader:
-                            description: "Header name with `header: custom` (lowercase)."
+                            description: "Header name with `header: Custom` (lowercase)."
                             nullable: true
                             pattern: ^[a-z0-9-]{1,64}$
                             type: string
                           header:
-                            description: "`clientIp.*.header`."
+                            description: "`clientAddress.*.header`."
                             enum:
-                            - xForwardedFor
-                            - forwarded
-                            - xRealIp
-                            - custom
+                            - XForwardedFor
+                            - Forwarded
+                            - XRealIP
+                            - Custom
                             nullable: true
                             type: string
                           proxyProtocol:
@@ -257,26 +261,27 @@ spec:
                               type: string
                             maxItems: 64
                             type: array
+                            x-kubernetes-list-type: set
                         type: object
                         x-kubernetes-validations:
-                        - message: customHeader is required with header custom and only used with it
-                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                        - message: customHeader is required with header Custom and only used with it
+                          rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                       traefik:
                         description: Traefik.
                         nullable: true
                         properties:
                           customHeader:
-                            description: "Header name with `header: custom` (lowercase)."
+                            description: "Header name with `header: Custom` (lowercase)."
                             nullable: true
                             pattern: ^[a-z0-9-]{1,64}$
                             type: string
                           header:
-                            description: "`clientIp.*.header`."
+                            description: "`clientAddress.*.header`."
                             enum:
-                            - xForwardedFor
-                            - forwarded
-                            - xRealIp
-                            - custom
+                            - XForwardedFor
+                            - Forwarded
+                            - XRealIP
+                            - Custom
                             nullable: true
                             type: string
                           proxyProtocol:
@@ -298,10 +303,11 @@ spec:
                               type: string
                             maxItems: 64
                             type: array
+                            x-kubernetes-list-type: set
                         type: object
                         x-kubernetes-validations:
-                        - message: customHeader is required with header custom and only used with it
-                          rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                        - message: customHeader is required with header Custom and only used with it
+                          rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                     type: object
                   istioGateways:
                     description: |-
@@ -324,17 +330,17 @@ spec:
                           description: The rule.
                           properties:
                             customHeader:
-                              description: "Header name with `header: custom` (lowercase)."
+                              description: "Header name with `header: Custom` (lowercase)."
                               nullable: true
                               pattern: ^[a-z0-9-]{1,64}$
                               type: string
                             header:
-                              description: "`clientIp.*.header`."
+                              description: "`clientAddress.*.header`."
                               enum:
-                              - xForwardedFor
-                              - forwarded
-                              - xRealIp
-                              - custom
+                              - XForwardedFor
+                              - Forwarded
+                              - XRealIP
+                              - Custom
                               nullable: true
                               type: string
                             proxyProtocol:
@@ -356,10 +362,11 @@ spec:
                                 type: string
                               maxItems: 64
                               type: array
+                              x-kubernetes-list-type: set
                           type: object
                           x-kubernetes-validations:
-                          - message: customHeader is required with header custom and only used with it
-                            rule: (has(self.header) && self.header == 'custom') == has(self.customHeader)
+                          - message: customHeader is required with header Custom and only used with it
+                            rule: (has(self.header) && self.header == 'Custom') == has(self.customHeader)
                       required:
                       - name
                       - namespace
@@ -376,20 +383,22 @@ spec:
                 description: Time limits of the engine.
                 nullable: true
                 properties:
-                  queueTimeoutMillis:
-                    description: Longest wait for an evaluation slot in milliseconds.
-                    format: int64
-                    maximum: 60000.0
-                    minimum: 1.0
+                  queueTimeout:
+                    description: Longest wait for an evaluation slot (duration).
                     nullable: true
-                    type: integer
-                  wallCeilingMillis:
-                    description: Wall-clock ceiling of one request's evaluation in milliseconds.
-                    format: int64
-                    maximum: 600000.0
-                    minimum: 1.0
+                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: queueTimeout must be between 1ms and 1m
+                      rule: duration(self) >= duration('1ms') && duration(self) <= duration('1m')
+                  wallCeiling:
+                    description: Wall-clock ceiling of one request's evaluation (duration).
                     nullable: true
-                    type: integer
+                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: wallCeiling must be between 1ms and 10m
+                      rule: duration(self) >= duration('1ms') && duration(self) <= duration('10m')
                 type: object
               integrations:
                 description: Gateway integrations.
@@ -400,9 +409,9 @@ spec:
                       State of one integration. An integration that the Helm values turn off cannot be turned on
                       here: the controller has no rights for its objects.
                     enum:
-                    - auto
-                    - enabled
-                    - disabled
+                    - Auto
+                    - Enabled
+                    - Disabled
                     nullable: true
                     type: string
                   istio:
@@ -410,9 +419,9 @@ spec:
                       State of one integration. An integration that the Helm values turn off cannot be turned on
                       here: the controller has no rights for its objects.
                     enum:
-                    - auto
-                    - enabled
-                    - disabled
+                    - Auto
+                    - Enabled
+                    - Disabled
                     nullable: true
                     type: string
                   kgateway:
@@ -420,9 +429,9 @@ spec:
                       State of one integration. An integration that the Helm values turn off cannot be turned on
                       here: the controller has no rights for its objects.
                     enum:
-                    - auto
-                    - enabled
-                    - disabled
+                    - Auto
+                    - Enabled
+                    - Disabled
                     nullable: true
                     type: string
                   traefik:
@@ -430,9 +439,9 @@ spec:
                       State of one integration. An integration that the Helm values turn off cannot be turned on
                       here: the controller has no rights for its objects.
                     enum:
-                    - auto
-                    - enabled
-                    - disabled
+                    - Auto
+                    - Enabled
+                    - Disabled
                     nullable: true
                     type: string
                 type: object
@@ -466,8 +475,8 @@ spec:
                   routeAttachment:
                     description: "`traefik.routeAttachment`."
                     enum:
-                    - manual
-                    - patch
+                    - Manual
+                    - Patch
                     nullable: true
                     type: string
                 type: object
@@ -478,9 +487,9 @@ spec:
                   action:
                     description: "`unmapped.action`."
                     enum:
-                    - baseline
-                    - failClosed
-                    - allow
+                    - Baseline
+                    - FailClosed
+                    - Allow
                     nullable: true
                     type: string
                 type: object
@@ -524,6 +533,9 @@ spec:
                   type: object
                 maxItems: 8
                 type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
               edition:
                 description: "`community` or `enterprise`."
                 nullable: true

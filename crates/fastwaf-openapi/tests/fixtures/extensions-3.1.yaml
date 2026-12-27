@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Extensions
   version: '1'
-x-fastwaf-mode: strict
+x-fastwaf-mode: Strict
 x-fastwaf-unknown: 1
 components:
   securitySchemes:
@@ -44,7 +44,7 @@ paths:
           application/json:
             schema:
               type: object
-              x-fastwaf-mode: monitor
+              x-fastwaf-mode: Monitor
               properties:
                 html:
                   type: string
@@ -57,7 +57,7 @@ paths:
           description: ok
     put:
       operationId: modes
-      x-fastwaf-mode: enforce-known
+      x-fastwaf-mode: EnforceKnown
       x-fastwaf-max-body: 2Mi
       x-fastwaf-rate-limit: per-user
       responses:

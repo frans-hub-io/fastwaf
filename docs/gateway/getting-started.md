@@ -180,20 +180,20 @@ spec:
     - kind: TLSRoute
       name: broker-tls
   mqtt:
-    default: DENY
+    default: Deny
     clients:
       allowIds: ["dev*"]
     maxQos: 1
     rules:
       - name: own-topics
-        action: ALLOW
-        operations: [PUBLISH, SUBSCRIBE, DELIVER]
+        action: Allow
+        operations: [Publish, Subscribe, Deliver]
         topics: ["sensors/%c/#"]
     rateLimits:
       - name: per-device
-        key: CLIENT_ID
+        key: ClientID
         requests: 10
-        periodMs: 1000
+        period: 1s
 YAML
 kubectl -n iot get fastwafbrokerpolicy telemetry
 ```
