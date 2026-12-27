@@ -19,9 +19,9 @@
 //! `/*/error/message` covers `/0/error/message`, `/1/error/message`, ...); it does not match an
 //! object member name, and `*` elsewhere in a segment is literal.
 //!
-//! Suppressed findings stay in the list with `excludedBy` = `exclusions/<index>` (the position
-//! in the effective policy), so the audit event shows them and which exclusion matched; the
-//! exclusion comment is not part of the event.
+//! Suppressed findings stay in the list with `excludedBy` = `exclusions/<name>`, so the
+//! audit event shows them and which exclusion matched; the exclusion comment is not part of the
+//! event.
 //! OpenAPI violations are never excluded (they have no rule id).
 
 use std::collections::HashSet;
@@ -240,7 +240,7 @@ impl ExclusionIndex {
                 .cloned()
                 .partition(|t| t.starts_with("family/"));
             entries.push(Exclusion {
-                label: format!("exclusions/{i}"),
+                label: format!("exclusions/{}", e.name),
                 rule_ids: e.rule_ids.clone(),
                 tags,
                 families: families

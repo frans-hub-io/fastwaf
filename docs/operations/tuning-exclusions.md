@@ -64,7 +64,8 @@ member `notes`:
 spec:
   defaults:
     exclusions:
-      - comment: "free-form notes field legitimately contains SQL keywords"
+      - name: order-notes
+        comment: "free-form notes field legitimately contains SQL keywords"
         ruleIds: ["942100", "942190"]
         operations: [createOrder]
         fields: ["/body/notes"]
@@ -74,7 +75,7 @@ List every rule id reported for the field: SQL-like text in `notes` often matche
 than these two (for example 942270 and 942360), and a rule left out keeps scoring. To cover a whole attack family on
 that field, use `families: [sqli]` instead of `ruleIds`.
 
-An exclusion needs a mandatory `comment` (the reason, kept in the policy for review) and:
+An exclusion needs a `name`, a `comment` (the reason) and:
 
 - **what to exclude**: at least one of `ruleIds`, `tags` or `families`;
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
@@ -86,20 +87,9 @@ element of a top-level array, for example the lines of an NDJSON body.
 An exclusion of rule id `X` also covers the split rule `X.full` that some translated CRS rules have.
 
 An excluded finding is still written to the audit log, with its rule score and `counted: true`, but does not add to
-`decision.score`. Its `excludedBy` is
-`exclusions/<n>`: the position, counted from 0, of the exclusion in the effective (merged) policy that decided the
-request, named in `policy.name` of the event. The comment itself is not in the audit event. To find the exclusion:
-
-- with one policy that sets only `defaults.exclusions`, `<n>` is the index in that list;
-- in general the effective list is built level by level, Gateway first, then listener, route and route rule: each
-  level's `defaults.exclusions` in order. The contributing policies are listed in `policy.origins`, but that list is
-  not in level order. An `overrides.exclusions[i]` takes
-  the place of `defaults.exclusions[i]` of the same level; overrides without such a counterpart come after all defaults
-  (see [Merging](#merging) and [Policy merging](../concepts/merging.md)).
-
-Because positions shift when a policy changes, match an `excludedBy` against the policy generations in
-`policy.origins` of the same event, and keep the rule ids and fields of each exclusion distinct enough to recognise
-it from the finding.
+`decision.score`. Its `excludedBy` is `exclusions/<name>`: the exclusion of that name in the effective (merged) policy
+that decided the request, named in `policy.name` of the event. The comment is not in the audit event.
+`policy.origins` of the event lists the contributing policies.
 
 `fastwaf_exclusion_hits_total{policy=...}` counts suppressed findings per effective policy.
 
@@ -142,17 +132,21 @@ your own.
 spec:
   defaults:
     exclusions:
-      - comment: "WebLogic session id: '!' separators match 932330"
+      - name: weblogic-session
+        comment: "WebLogic session id: '!' separators match 932330"
         ruleIds: ["932330"]
         fields: ["/cookies/JSESSIONID"]
-      - comment: "GraphQL endpoint: query documents match shell and SQL syntax rules"
+      - name: graphql-query
+        comment: "GraphQL endpoint: query documents match shell and SQL syntax rules"
         ruleIds: ["932235", "942290"]
         paths: ["/graphql"]
         fields: ["/body/query"]
-      - comment: "IAB US privacy string 1--- matches libinjection"
+      - name: us-privacy
+        comment: "IAB US privacy string 1--- matches libinjection"
         ruleIds: ["942100"]
         fields: ["/query/us_privacy"]
-      - comment: "APM RUM spans: a called URL that ends in ? matches 931120"
+      - name: apm-span-url
+        comment: "APM RUM spans: a called URL that ends in ? matches 931120"
         ruleIds: ["931120"]
         paths: ["/intake/v2/rum/events"]
         fields: ["/body/*/span/context/http/url"]
@@ -176,7 +170,9 @@ the `variables` member inspected; prefer an OpenAPI operation for the endpoint s
 
 ## Merging
 
-Exclusions concatenate across levels; a Gateway-level exclusion applies to all routes below it. Use `overrides` on
+Exclusions concatenate across levels; a Gateway-level exclusion applies to all routes below it. One in a more specific
+policy, or in `overrides`, takes the place of another with the same `name`, so give exclusions of different policies
+different names unless you mean to replace one. Use `overrides` on
 the Gateway only for settings that routes must not change. Keep exclusions in the policy of the team that owns the
 API, with a comment that names the reason and ideally a ticket.
 

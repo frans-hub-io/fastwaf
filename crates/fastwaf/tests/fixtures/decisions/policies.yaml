@@ -53,7 +53,7 @@ spec:
     signatures: {ruleSet: crs-v4}
     bodyLimits: {maxBodyBytes: 64Ki, oversizeAction: block}
     exclusions:
-      - {comment: search text, families: [sqli], paths: [/search]}
+      - {name: search, comment: search text, families: [sqli], paths: [/search]}
     staticRules:
       - {name: admin, action: deny, comment: not public, match: {paths: [{type: PathPrefix, value: /admin}]}}
       - {name: health, action: allow, comment: probes, match: {paths: [{type: Exact, value: /healthz}]}}

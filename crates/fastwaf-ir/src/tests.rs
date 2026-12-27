@@ -297,6 +297,7 @@ fn default_policy_validates_and_ranges_are_checked() {
     p.timeouts.message_timeout_ms = 10;
     p.limits.json.max_depth = 300;
     p.exclusions.push(ExclusionIr {
+        name: String::new(),
         comment: String::new(),
         rule_ids: vec![],
         tags: vec![],
@@ -312,6 +313,7 @@ fn default_policy_validates_and_ranges_are_checked() {
         "/signatures/blockingPl",
         "/timeouts/messageTimeoutMs",
         "/limits/json/maxDepth",
+        "/exclusions/0/name",
         "/exclusions/0/comment",
     ] {
         assert!(
@@ -680,6 +682,7 @@ proptest! {
         p.signatures.families = families;
         p.audit.allow_sample_permille = permille;
         p.exclusions = names.iter().map(|n| ExclusionIr {
+            name: n.clone(),
             comment: n.clone(),
             rule_ids: vec![n.clone()],
             tags: vec![],

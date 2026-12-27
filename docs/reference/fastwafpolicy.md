@@ -235,9 +235,10 @@ Rule exclusions.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `exclusions` | []object |  |  | maxItems 512 |  |
-| `exclusions[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the exclusion exists. Kept in the policy for review; the audit event names the exclusion by its position in the effective policy (excludedBy is exclusions/N, counted from 0). |
+| `exclusions[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the exclusion exists. |
 | `exclusions[].families` | []string |  | `[]` | maxItems 16 | Rule families (`sqli`, `xss`, ...). |
 | `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
+| `exclusions[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). The audit event names the exclusion that acted: `excludedBy` is `exclusions/<name>`. |
 | `exclusions[].operations` | []string |  | `[]` | maxItems 256 | Operation ids. |
 | `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`. |
 | `exclusions[].ruleIds` | []string |  | `[]` | maxItems 1000 | Rule ids. |
@@ -637,7 +638,7 @@ Local rate limits, checked before route matching and signatures (429 with `Retry
 | `rateLimits[].identity.jwt.jwks.url.secretRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Secret name. |
 | `rateLimits[].identity.jwt.jwks.url.url` | string | yes |  | minLength 1; maxLength 2048; pattern `^https?://[^\s]+$` | Document URL: `https://` (`http://` only when the controller allows it). |
 | `rateLimits[].key` | string | yes |  | minLength 1; maxLength 32 | `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`. |
-| `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
+| `rateLimits[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). |
 | `rateLimits[].period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 1s). |
 | `rateLimits[].requests` | integer (int64) | yes |  | min 1; max 1000000000 | Requests per period per key, in each data-plane pod. |
 
@@ -783,7 +784,7 @@ Static allow, deny and tag rules.
 | `staticRules[].match.paths[].type` | string |  | `"PathPrefix"` |  | `Exact`, `PathPrefix` or `RegularExpression`. |
 | `staticRules[].match.paths[].value` | string | yes |  | minLength 1; maxLength 1024 | Value (linear regex ≤ 1 KiB for `RegularExpression`). |
 | `staticRules[].match.sourceCIDRs` | []string |  |  | maxItems 256 | Source CIDRs. |
-| `staticRules[].name` | string | yes |  | minLength 1; maxLength 63 | Name (merge key). |
+| `staticRules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). |
 | `staticRules[].tags` | []string |  |  | minItems 1; maxItems 8 | `tag` only: values added to `X-Fastwaf-Tags` towards the backend. |
 
 Validation rules (CEL, evaluated by the API server):

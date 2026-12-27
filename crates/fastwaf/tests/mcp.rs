@@ -32,7 +32,7 @@ fn policy() -> Value {
         "spec": {
             "targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders"}],
             "defaults": {"mode": "enforce-known", "exclusions": [
-                {"comment": "search box takes free text", "families": ["sqli"], "fields": ["/query/q"], "paths": ["/search"]}
+                {"name": "search-box", "comment": "search box takes free text", "families": ["sqli"], "fields": ["/query/q"], "paths": ["/search"]}
             ]},
         },
         "status": {"ancestors": [{
@@ -439,7 +439,7 @@ async fn stdio_session_calls_every_tool() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f["excludedBy"] == "exclusions/0"),
+            .any(|f| f["excludedBy"] == "exclusions/search-box"),
         "{v}"
     );
 
@@ -546,10 +546,10 @@ spec:
   defaults:
     mode: enforce-known
     exclusions:
-      - {comment: "search box takes free text", families: [sqli], fields: ["/query/q"], paths: ["/search"]}
+      - {name: search-box, comment: "search box takes free text", families: [sqli], fields: ["/query/q"], paths: ["/search"]}
 "#;
 
-const AUDIT_LINE: &str = r#"{"timestamp":"2026-12-12T10:00:00.123Z","level":"INFO","target":"audit","fields":{"schema":1,"event":"fastwaf.decision","requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab","adapter":"ext_proc","gateway":"envoy-gateway","binding":{"kind":"route","ref":"httproute/shop/orders/rule/0"},"policy":{"name":"shop/orders-api","digest":"sha256:9f2c","origins":[{"name":"shop/orders-api","generation":4}]},"request":{"method":"POST","host":"api.example.com","path":"/api/orders","operationId":"createOrder"},"decision":{"action":"block","enforcement":"enforced","wouldBe":null,"status":403,"reason":"signature_score","score":10,"threshold":5,"mode":"enforce-known"},"decidedBy":"sc","trace":["rt:p","bd:p","po:p","st:s:no_rules","vp:s:no_rules","lm:p","pm:p","sg:h2","sc:d","dc:h"],"findings":[{"kind":"signature","rule":"942100","family":"sqli","paranoia":1,"score":5,"counted":true,"location":"body","field":"/comment","match":{"variable":"body.values","operator":"detect","fingerprint":"s&sos"}},{"kind":"signature","rule":"941100","family":"xss","paranoia":1,"score":5,"counted":true,"location":"query","field":"q","excludedBy":"exclusions/0"},{"kind":"openapi","class":"bodySchema","keyword":"maxLength","location":"body","field":"/name","score":5,"counted":true}],"durationMicros":412}}"#;
+const AUDIT_LINE: &str = r#"{"timestamp":"2026-12-12T10:00:00.123Z","level":"INFO","target":"audit","fields":{"schema":1,"event":"fastwaf.decision","requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab","adapter":"ext_proc","gateway":"envoy-gateway","binding":{"kind":"route","ref":"httproute/shop/orders/rule/0"},"policy":{"name":"shop/orders-api","digest":"sha256:9f2c","origins":[{"name":"shop/orders-api","generation":4}]},"request":{"method":"POST","host":"api.example.com","path":"/api/orders","operationId":"createOrder"},"decision":{"action":"block","enforcement":"enforced","wouldBe":null,"status":403,"reason":"signature_score","score":10,"threshold":5,"mode":"enforce-known"},"decidedBy":"sc","trace":["rt:p","bd:p","po:p","st:s:no_rules","vp:s:no_rules","lm:p","pm:p","sg:h2","sc:d","dc:h"],"findings":[{"kind":"signature","rule":"942100","family":"sqli","paranoia":1,"score":5,"counted":true,"location":"body","field":"/comment","match":{"variable":"body.values","operator":"detect","fingerprint":"s&sos"}},{"kind":"signature","rule":"941100","family":"xss","paranoia":1,"score":5,"counted":true,"location":"query","field":"q","excludedBy":"exclusions/search-box"},{"kind":"openapi","class":"bodySchema","keyword":"maxLength","location":"body","field":"/name","score":5,"counted":true}],"durationMicros":412}}"#;
 
 fn orders_specs() -> Value {
     json!([{"name": "orders", "content": ORDERS_OPENAPI}])

@@ -759,13 +759,15 @@ fn test_report(
         .map(|f| {
             let mut v = serde_json::to_value(f).unwrap_or(Value::Null);
             if let Some(label) = &f.excluded_by
-                && let Some(i) = label
-                    .strip_prefix("exclusions/")
-                    .and_then(|i| i.parse::<usize>().ok())
-                && let Some(e) = ev.exclusions.get(i)
+                && let Some(name) = label.strip_prefix("exclusions/")
+                && let Some((i, e)) = ev
+                    .exclusions
+                    .iter()
+                    .enumerate()
+                    .find(|(_, e)| e.name == name)
             {
                 let ex = json!({
-                    "index": i,
+                    "name": e.name,
                     "label": label,
                     "comment": e.comment,
                     "ruleIds": e.rule_ids,
@@ -972,7 +974,7 @@ spec:
   defaults:
     mode: enforce-known
     exclusions:
-      - {comment: "search box takes free text", families: [sqli, rce], fields: ["/query/q"]}
+      - {name: search-box, comment: "search box takes free text", families: [sqli, rce], fields: ["/query/q"]}
 "#;
 
     fn tools() -> Tools {

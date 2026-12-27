@@ -308,6 +308,7 @@ pub struct PolicySettings {
     /// Rule exclusions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 512))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub exclusions: Option<Vec<ExclusionSpec>>,
     /// Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -991,6 +992,7 @@ pub struct ViolationScoresSpec {
 pub struct StaticRuleSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
     /// `deny`, `allow` or `tag`.
     pub action: StaticActionSpec,
@@ -1211,7 +1213,11 @@ pub enum SeveritySpec {
     {"rule": "size(self.ruleIds) + size(self.tags) + size(self.families) > 0", "message": "at least one of ruleIds, tags or families is required"}
 ]))]
 pub struct ExclusionSpec {
-    /// Why the exclusion exists. Kept in the policy for review; the audit event names the exclusion by its position in the effective policy (excludedBy is exclusions/N, counted from 0).
+    /// Name (merge key). The audit event names the exclusion that acted: `excludedBy` is `exclusions/<name>`.
+    #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
+    pub name: String,
+    /// Why the exclusion exists.
     #[schemars(length(min = 1, max = 1024))]
     pub comment: String,
     /// Rule ids.
@@ -1256,6 +1262,7 @@ pub struct ExclusionSpec {
 pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
+    #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
     /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`; `jwtClaim` and `apiKey` with `identity`.
     #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]

@@ -301,7 +301,7 @@ policy `orders-api` with `mode: enforce-known` and one exclusion; `effective` sh
     "blockResponse": {"status": 403, "contentType": null, "body": null},
     "body": {"maxBodyBytes": 1048576, "mode": "bufferedPartial", "oversizeAction": "block", "decompression": {"...": "..."}},
     "signatures": {"blockingPl": 1, "detectionPl": 1, "threshold": 5, "typeAware": true, "disabledRules": [], "families": {}, "ruleSet": "sha256:6a40..."},
-    "exclusions": [{"comment": "search box takes free text", "tags": ["family/sqli"], "fields": ["/query/q"], "paths": ["/search"], "ruleIds": [], "operations": []}],
+    "exclusions": [{"name": "search-box", "comment": "search box takes free text", "tags": ["family/sqli"], "fields": ["/query/q"], "paths": ["/search"], "ruleIds": [], "operations": []}],
     "virtualPatches": [{"id": "drupal-0001", "stage": "block", "owner": "pack:drupal@2026.12.0", "...": "..."}],
     "rateLimits": [], "staticRules": [],
     "timeouts": {"messageTimeoutMs": 200, "requestCpuBudgetMs": 50},
@@ -413,7 +413,7 @@ The request runs through one engine transaction on the route's binding, as the d
 The result has `decision` (`action`, `wouldBe`, `status`, `reason`, `score`, `threshold`, `rules`, `scored`,
 `operationId`, `binding`, `policy`), `decidedBy` and `trace` (the [decision trace](../reference/audit-log.md#decision-trace)),
 every finding with its rule, location, field and match evidence (excluded findings included, with `excludedBy` and the
-`exclusion` that suppressed them: index, comment and selectors), `exclusionsMatched`, `hardContext` when a hard rule
+`exclusion` that suppressed them: name, comment and selectors), `exclusionsMatched`, `hardContext` when a hard rule
 decided, the contributing policies, and `policiesOk` with the failures of policies that do not compile.
 
 Example (`{"route": "httproute/shop/orders", "request": {"url": "/search?q=1%27%20OR%20%271%27%3D%271", "headers":
@@ -432,10 +432,10 @@ the request is only logged):
     "kind": "signature", "rule": "942100", "family": "sqli", "paranoia": 1, "severity": "critical", "score": 5, "counted": true,
     "location": "query", "field": "q", "transforms": ["utf8ToUnicode", "urlDecodeUni", "removeNulls"],
     "match": {"variable": "query.values", "operator": "detect", "fingerprint": "s&sos", "offset": 0, "length": 12, "valueLength": 12},
-    "excludedBy": "exclusions/0",
-    "exclusion": {"index": 0, "label": "exclusions/0", "comment": "search box takes free text", "tags": ["family/sqli"], "fields": ["/query/q"], "paths": ["/search"], "ruleIds": [], "operations": []}
+    "excludedBy": "exclusions/search-box",
+    "exclusion": {"name": "search-box", "label": "exclusions/search-box", "comment": "search box takes free text", "tags": ["family/sqli"], "fields": ["/query/q"], "paths": ["/search"], "ruleIds": [], "operations": []}
   }],
-  "exclusionsMatched": [{"index": 0, "comment": "search box takes free text", "...": "..."}],
+  "exclusionsMatched": [{"name": "search-box", "comment": "search box takes free text", "...": "..."}],
   "hardContext": null,
   "chain": [{"level": "gateway", "policy": "shop/shop-baseline"}, {"level": "route", "policy": "shop/orders-api"}],
   "policiesOk": true, "failures": [], "source": "cluster",
@@ -481,7 +481,7 @@ Example (the audit line of [Audit log](../reference/audit-log.md#example) with o
     "suggestedExclusion": {
       "policy": "shop/orders-api",
       "scope": {"ruleIds": ["942100"], "operations": ["createOrder"], "paths": [], "fields": ["/body/comment"]},
-      "yaml": "spec:\n  defaults:\n    exclusions:\n      - comment: \"<why /body/comment legitimately carries text that matches rule 942100>\"\n        ruleIds: [\"942100\"]\n        operations: [\"createOrder\"]\n        fields: [\"/body/comment\"]\n"
+      "yaml": "spec:\n  defaults:\n    exclusions:\n      - name: 942100-createorder-body-comment-db953c12\n        comment: \"<why /body/comment legitimately carries text that matches rule 942100>\"\n        ruleIds: [\"942100\"]\n        operations: [\"createOrder\"]\n        fields: [\"/body/comment\"]\n"
     }
   }],
   "suggestions": ["If the request is legitimate, add the narrowest suggested exclusion (rule, operation and field) to the policy named in suggestedExclusion.policy after review; ..."],

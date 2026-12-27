@@ -595,6 +595,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             ));
         }
         ir.exclusions.push(ExclusionIr {
+            name: e.name.clone(),
             comment: e.comment.clone(),
             rule_ids: e.rule_ids.clone(),
             tags,
@@ -1121,6 +1122,7 @@ mod tests {
                 ..Default::default()
             }),
             exclusions: Some(vec![ExclusionSpec {
+                name: "x".into(),
                 comment: "c".into(),
                 ..Default::default()
             }]),

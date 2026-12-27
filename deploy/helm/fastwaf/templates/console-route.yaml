@@ -38,7 +38,8 @@ spec:
     bodyLimits:
       maxBodyBytes: 1Mi
     exclusions:
-      - comment: "console event search, live tail and export carry attack strings as search terms"
+      - name: console-search
+        comment: "console event search, live tail and export carry attack strings as search terms"
         families: [sqli, xss, rce, lfi, rfi, php, java, generic]
         paths:
           - /api/v1/events*

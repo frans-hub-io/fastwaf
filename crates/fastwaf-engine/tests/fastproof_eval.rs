@@ -603,6 +603,7 @@ fn notes_body() -> String {
 
 fn exclusion(rules: Vec<String>, fields: &[&str]) -> fastwaf_ir::ExclusionIr {
     fastwaf_ir::ExclusionIr {
+        name: "wildcard".into(),
         comment: "wildcard".into(),
         rule_ids: rules,
         tags: vec![],

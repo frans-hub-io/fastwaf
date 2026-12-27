@@ -1600,6 +1600,7 @@ fn apm_payload_is_not_scanned_as_one_string() {
 
 fn apm_exclusion(fields: &[&str]) -> fastwaf_ir::ExclusionIr {
     fastwaf_ir::ExclusionIr {
+        name: "apm-span-url".into(),
         comment: "APM RUM span URLs end in a question mark".into(),
         rule_ids: vec!["931120".into()],
         tags: vec![],
