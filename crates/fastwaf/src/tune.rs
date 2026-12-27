@@ -19,7 +19,7 @@ use serde_json::{Map, Value, json};
 use tokio::io::AsyncBufReadExt;
 use tokio_util::compat::FuturesAsyncReadCompatExt;
 
-use crate::explain::{exclusion_field, parse_audit_line, yaml_str};
+use crate::explain::{exclusion_field, exclusion_name, parse_audit_line, yaml_str};
 use crate::mcp::cluster::{ClusterOptions, api_error, client};
 use crate::tooling::{printable, printable_json};
 use crate::watch::{PODS, running};
@@ -508,8 +508,11 @@ pub fn yaml(report: &Report) -> String {
             if let Some(w) = wider(p) {
                 out.push_str(&format!("      # {w}\n"));
             }
+            let mut parts: Vec<&str> = p.rules.iter().map(String::as_str).collect();
+            parts.extend([place.as_str(), p.field.as_str()]);
             out.push_str(&format!(
-                "      - comment: {}\n        ruleIds: [{}]\n        {key}: [{}]\n        fields: [{}]\n",
+                "      - name: {}\n        comment: {}\n        ruleIds: [{}]\n        {key}: [{}]\n        fields: [{}]\n",
+                exclusion_name(&parts),
                 printable_json(yaml_str(&comment)),
                 printable_json(rules.join(", ")),
                 printable_json(yaml_str(place)),

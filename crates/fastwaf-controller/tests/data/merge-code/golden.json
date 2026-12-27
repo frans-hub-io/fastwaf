@@ -1,7 +1,7 @@
 {
-  "corpusDigest": "sha256:1b8f732302e1f796d79d18f8d6a3f8d7f87a0045746455797b1d8e463b2fd55c",
-  "digest": "sha256:e7b028619631b84dfd35a26e4485339bb823d658eea53d9956c48db0f880d8e1",
-  "mergeCodeVersion": "6",
+  "corpusDigest": "sha256:1446c89e0f4ea1358a9ba5296112a05c99bbb470babbfe464c3ce1d31a1b5d74",
+  "digest": "sha256:f0cfd93ad58055f676618d90ab6272fb7aeb7b064ccea8140e378f150f111287",
+  "mergeCodeVersion": "7",
   "output": {
     "bindings": {
       "glue": [
@@ -11,7 +11,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-admin-listener",
           "namespace": "infra",
-          "policy": "sha256:bd19034ca9040100fa967a27eb3a7e0474539516ffbc3a71e7d5a8654d069bfb"
+          "policy": "sha256:0ed35316e744e986aeab74e64fc9ab92e148af3863021f710b4afff011f6f97c"
         },
         {
           "forwardSource": "pathSuffix",
@@ -19,7 +19,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-gateway-baseline",
           "namespace": "infra",
-          "policy": "sha256:d892d04b5720c15eae96b924f239c90c34341f5ef1489e52d0bc56c83ed86c4f"
+          "policy": "sha256:9f65bfe55ce158e85ce074ea4f8da9c4fac65726110c2975e82fc55ded4e91b2"
         },
         {
           "forwardSource": "pathSuffix",
@@ -27,7 +27,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-http-listener",
           "namespace": "infra",
-          "policy": "sha256:5c1b4edf09fb2886b448e6128fd42561f9aba6375d052c9a5416c3de5ac1ff8a"
+          "policy": "sha256:03df74242914030e43d2a1ebce036ed7f7e5138336bd474fe203a820dbc13fd5"
         },
         {
           "forwardSource": "pathSuffix",
@@ -35,7 +35,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-catalog",
           "namespace": "shop",
-          "policy": "sha256:21e95e29964ff1fcc84ea17b22704f24a46ccb39c3a30babc315e2c836166f6b"
+          "policy": "sha256:d3d0841d7fd0bac40493e79ddf59c77099f47ed233ea8ccfabd95869527d2016"
         },
         {
           "forwardSource": "pathSuffix",
@@ -43,7 +43,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-orders",
           "namespace": "shop",
-          "policy": "sha256:64ad6af786ad7fe16635098459d8b3dfc2bd2f84a1fa0185a5ed7251d826338f"
+          "policy": "sha256:dc37db14c05e837ec7b98a82cfc854bc41758f3c8e17b935bd090f9f76bf6da0"
         },
         {
           "forwardSource": "pathSuffix",
@@ -51,7 +51,7 @@
           "glueKind": "ExternalAuth",
           "name": "fastwaf-orders-upload",
           "namespace": "shop",
-          "policy": "sha256:8ad2834ed54366187e079a24deb90b03d10be50b57c28953252229d1e16b668e"
+          "policy": "sha256:7573f07a940642a05a09ca03e03ff1b7eec6d5a03256845ec6ef689114705244"
         }
       ],
       "routes": [
@@ -59,28 +59,28 @@
           "kind": "HTTPRoute",
           "name": "back-office",
           "namespace": "shop",
-          "policy": "sha256:bd19034ca9040100fa967a27eb3a7e0474539516ffbc3a71e7d5a8654d069bfb",
+          "policy": "sha256:0ed35316e744e986aeab74e64fc9ab92e148af3863021f710b4afff011f6f97c",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "catalog",
           "namespace": "shop",
-          "policy": "sha256:21e95e29964ff1fcc84ea17b22704f24a46ccb39c3a30babc315e2c836166f6b",
+          "policy": "sha256:d3d0841d7fd0bac40493e79ddf59c77099f47ed233ea8ccfabd95869527d2016",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "orders",
           "namespace": "shop",
-          "policy": "sha256:64ad6af786ad7fe16635098459d8b3dfc2bd2f84a1fa0185a5ed7251d826338f",
+          "policy": "sha256:dc37db14c05e837ec7b98a82cfc854bc41758f3c8e17b935bd090f9f76bf6da0",
           "rule": null
         },
         {
           "kind": "HTTPRoute",
           "name": "orders",
           "namespace": "shop",
-          "policy": "sha256:8ad2834ed54366187e079a24deb90b03d10be50b57c28953252229d1e16b668e",
+          "policy": "sha256:7573f07a940642a05a09ca03e03ff1b7eec6d5a03256845ec6ef689114705244",
           "rule": 1
         }
       ],
@@ -120,8 +120,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -261,8 +262,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -419,8 +421,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -603,8 +606,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -777,8 +781,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -794,6 +799,7 @@
               "fields": [
                 "/body/notes"
               ],
+              "name": "notes",
               "operations": [],
               "paths": [
                 "/orders"
@@ -1023,8 +1029,9 @@
           },
           "exclusions": [
             {
-              "comment": "gateway override replaces gateway default exclusion 0",
+              "comment": "gateway override replaces the gateway default of the same name",
               "fields": [],
+              "name": "health",
               "operations": [],
               "paths": [
                 "/healthz",
@@ -1040,6 +1047,7 @@
               "fields": [
                 "/body/notes"
               ],
+              "name": "notes",
               "operations": [],
               "paths": [
                 "/orders"

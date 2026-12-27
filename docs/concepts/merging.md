@@ -26,11 +26,10 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 | scalars (`mode`, `failureMode`, `virtualPatchDefaults`, thresholds, limits) | replace |
 | objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violationScores`, `responseInspection`, `protocols.*`, `ipReputation`, `geo`, `tlsFingerprint`, `loginProtection`, `webhooks`, `pageScripts`, `botProtection`, `apiDiscovery`, `fileScan`, `accessControl`, `csrf`, `securityHeaders`, `ddosProtection`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
-| `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs`, `ipReputation.ruleSetRefs`, `responseInspection.dlp.rules`, `geo.rules`, `tlsFingerprint.rules`, `loginProtection.endpoints`, `webhooks.endpoints`, `pageScripts.scripts`, `botProtection.rules`, `accessControl.rules`, `protocols.ai.mcp.toolRules`, `protocols.ai.llm.tokenBudgets` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
+| `exclusions`, `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs`, `ipReputation.ruleSetRefs`, `responseInspection.dlp.rules`, `geo.rules`, `tlsFingerprint.rules`, `loginProtection.endpoints`, `webhooks.endpoints`, `pageScripts.scripts`, `botProtection.rules`, `accessControl.rules`, `protocols.ai.mcp.toolRules`, `protocols.ai.llm.tokenBudgets` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
 | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say |
 | `ipReputation.categories`, `protocols.graphql.fieldCosts` | merged key by key |
 | other lists of these blocks (`paths`, `methods`, `tools`, `models`, `contentTypes`) and `protocols.ai.promptInjection` | replaced as a whole |
-| `exclusions` | concatenated; keyed by attachment level and position |
 | `signatures.disabledRules`, `signatures.families` | union, and key by key (a Gateway policy cannot turn back on a signature rule that a route policy turned off) |
 
 In `loginProtection.endpoints` and `botProtection.rules` the first match decides, so items of `overrides` come before all

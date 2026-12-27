@@ -763,6 +763,8 @@ impl Default for ViolationScoresIr {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExclusionIr {
+    /// Name; `excludedBy` of a finding is `exclusions/<name>`.
+    pub name: String,
     /// Required comment (kept with the policy for review; not written to the audit event).
     pub comment: String,
     /// Rule ids.

@@ -882,6 +882,7 @@ fn virtual_patches() {
 
 fn exclusion(f: impl FnOnce(&mut ExclusionIr)) -> ExclusionIr {
     let mut e = ExclusionIr {
+        name: "notes".into(),
         comment: "notes legitimately contain SQL".into(),
         rule_ids: vec![],
         tags: vec![],
@@ -908,7 +909,7 @@ fn exclusions_by_id_tag_family_and_field() {
     );
     assert_eq!(o.verdict.action, Action::Log, "{:?}", o.tx.findings());
     let f = o.finding("fw-100");
-    assert_eq!(f.excluded_by.as_deref(), Some("exclusions/0"));
+    assert_eq!(f.excluded_by.as_deref(), Some("exclusions/notes"));
     let other = format!(r#"{{"notes":"x","other":"{SQLI}"}}"#);
     let o = drive(
         &by_id,
@@ -969,7 +970,7 @@ fn exclusions_by_id_tag_family_and_field() {
     assert_eq!(o.verdict.action, Action::Log);
     assert_eq!(
         o.finding("fw-100").excluded_by.as_deref(),
-        Some("exclusions/0")
+        Some("exclusions/notes")
     );
     let o = drive(
         &by_family_param,
@@ -1707,7 +1708,7 @@ fn rule_id_exclusions_and_disabled_ids_cover_split_rules() {
     assert!(
         o.tx.findings()
             .iter()
-            .all(|f| f.excluded_by.as_deref() == Some("exclusions/0")),
+            .all(|f| f.excluded_by.as_deref() == Some("exclusions/notes")),
         "{:?}",
         o.tx.findings()
     );
@@ -1721,7 +1722,7 @@ fn rule_id_exclusions_and_disabled_ids_cover_split_rules() {
     assert_eq!(o.finding("p-split").excluded_by, None);
     assert_eq!(
         o.finding("p-split.full").excluded_by.as_deref(),
-        Some("exclusions/0")
+        Some("exclusions/notes")
     );
     let disabled = parity_policy(|ir| {
         ir.signatures.disabled_rules = ["p-split".to_owned()].into();

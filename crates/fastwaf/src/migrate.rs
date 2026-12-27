@@ -291,7 +291,13 @@ fn exclusion(
     paths: Vec<String>,
     fields: Vec<String>,
 ) -> ExclusionSpec {
+    let parts: Vec<&str> = [&rule_ids, &tags, &paths, &fields]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
     ExclusionSpec {
+        name: crate::explain::exclusion_name(&parts),
         comment,
         rule_ids,
         tags,
@@ -878,7 +884,12 @@ pub fn translate(
                 ModeSpec::Monitor
             }),
             signatures: (signatures != SignaturesSpec::default()).then_some(signatures),
-            exclusions: (!c.exclusions.is_empty()).then(|| c.exclusions.clone()),
+            exclusions: (!c.exclusions.is_empty()).then(|| {
+                let mut seen = BTreeSet::new();
+                let mut list = c.exclusions.clone();
+                list.retain(|e| seen.insert(e.name.clone()));
+                list
+            }),
             body_limits: body,
             ..PolicySettings::default()
         };

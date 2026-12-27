@@ -384,6 +384,7 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
     }
     let exclusions = move |ir: &mut PolicyIr| {
         let base = ExclusionIr {
+            name: String::new(),
             comment: "Gateway-level exclusion for the CMS".into(),
             rule_ids: vec![],
             tags: vec![],
@@ -393,16 +394,19 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
         };
         ir.exclusions = vec![
             ExclusionIr {
+                name: "a".into(),
                 rule_ids: ids.clone(),
                 paths: vec!["/api".into(), "/api/articles".into()],
                 ..base.clone()
             },
             ExclusionIr {
+                name: "b".into(),
                 rule_ids: ids.clone(),
                 fields: fields.clone(),
                 ..base.clone()
             },
             ExclusionIr {
+                name: "c".into(),
                 tags: vec![
                     "virtual-patch".into(),
                     "cve-pack".into(),
@@ -412,6 +416,7 @@ fn knobs(attack: &[(String, String)]) -> Vec<Knob> {
                 ..base.clone()
             },
             ExclusionIr {
+                name: "d".into(),
                 rule_ids: ids.clone(),
                 operations: vec!["listArticles".into()],
                 ..base

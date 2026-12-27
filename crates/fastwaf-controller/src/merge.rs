@@ -15,11 +15,10 @@
 //! | scalars (including `virtualPatchDefaults`) | replace |
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `pageScripts.scripts` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `exclusions` (`name`), `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `pageScripts.scripts` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
 //! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
-//! | `exclusions` | concatenated, keyed by (attachment level, position): `overrides[i]` of a level replaces `defaults[i]` of the same level |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
 //! | `signatures.families`, `openapi.violationActions`, `ipReputation.categories`, `protocols.graphql.fieldCosts` | key-wise replace |
 
@@ -50,8 +49,8 @@ use fastwaf_ir::Level;
 use crate::crd::{
     AccessControlSpec, AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec,
     BodyLimitsSpec, BotChallengeSpec, BotProtectionSpec, CsrfSpec, DdosProtectionSpec,
-    DecompressionSpec, DlpSpec, ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec,
-    IpReputationSpec, JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
+    DecompressionSpec, DlpSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
+    JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
     MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PageScriptsSpec, PayloadCaptureSpec,
     PolicySettings, ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec,
     SecurityHeadersSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
@@ -60,7 +59,7 @@ use crate::crd::{
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "6";
+pub const MERGE_CODE_VERSION: &str = "7";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]
@@ -76,21 +75,9 @@ pub struct Layer<'a> {
 /// Merges layers left to right (the right side wins) per the table in the module docs.
 pub fn merge_chain(layers: &[Layer<'_>]) -> PolicySettings {
     let mut out = PolicySettings::default();
-    let mut exclusions: Vec<((Level, usize), ExclusionSpec)> = Vec::new();
     for layer in layers {
         merge_into(&mut out, layer.settings, layer.overrides);
-        if let Some(list) = &layer.settings.exclusions {
-            for (i, e) in list.iter().enumerate() {
-                let key = (layer.level, i);
-                match exclusions.iter_mut().find(|(k, _)| *k == key) {
-                    Some(slot) => slot.1 = e.clone(),
-                    None => exclusions.push((key, e.clone())),
-                }
-            }
-        }
     }
-    out.exclusions =
-        (!exclusions.is_empty()).then(|| exclusions.into_iter().map(|(_, e)| e).collect());
     out
 }
 
@@ -150,7 +137,7 @@ fn switch(dst: &mut Option<bool>, src: &Option<bool>, overrides: bool) {
     set(dst, &src.or(overrides.then_some(true)));
 }
 
-/// Merges `src` over `dst` (everything except `exclusions`, which [`merge_chain`] handles).
+/// Merges `src` over `dst`.
 fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
     set(&mut dst.mode, &src.mode);
     set(&mut dst.shadow, &src.shadow);
@@ -168,6 +155,7 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
     });
     deep(&mut dst.openapi, &src.openapi, openapi);
     keyed(&mut dst.static_rules, &src.static_rules, |r| r.name.clone());
+    keyed(&mut dst.exclusions, &src.exclusions, |e| e.name.clone());
     keyed(&mut dst.virtual_patches, &src.virtual_patches, |p| {
         p.id.clone()
     });
@@ -816,23 +804,24 @@ mod tests {
     }
 
     #[test]
-    fn exclusions_keyed_by_level_and_position() {
-        let ex = |c: &str| ExclusionSpec {
+    fn exclusions_keyed_by_name() {
+        let ex = |n: &str, c: &str| ExclusionSpec {
+            name: n.into(),
             comment: c.into(),
             rule_ids: vec!["1".into()],
             paths: vec!["/".into()],
             ..Default::default()
         };
         let gd = PolicySettings {
-            exclusions: Some(vec![ex("gd0"), ex("gd1")]),
+            exclusions: Some(vec![ex("a", "gd-a"), ex("b", "gd-b")]),
             ..s()
         };
         let rd = PolicySettings {
-            exclusions: Some(vec![ex("rd0")]),
+            exclusions: Some(vec![ex("c", "rd-c"), ex("b", "rd-b")]),
             ..s()
         };
         let go = PolicySettings {
-            exclusions: Some(vec![ex("go0")]),
+            exclusions: Some(vec![ex("a", "go-a")]),
             ..s()
         };
         let m = chain(&[
@@ -846,7 +835,7 @@ mod tests {
             .into_iter()
             .map(|e| e.comment)
             .collect();
-        assert_eq!(got, ["go0", "gd1", "rd0"]);
+        assert_eq!(got, ["go-a", "rd-b", "rd-c"]);
     }
 
     #[test]

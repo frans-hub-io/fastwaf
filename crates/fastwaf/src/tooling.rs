@@ -496,7 +496,7 @@ pub struct Evaluation {
     pub trace: Vec<String>,
     /// The hard-rule context (audit `hardContext`) as JSON.
     pub hard_context: Option<serde_json::Value>,
-    /// Exclusions of the effective policy, in the order `exclusions/<index>` counts.
+    /// Exclusions of the effective policy.
     pub exclusions: Vec<fastwaf_ir::ExclusionIr>,
     /// Contributing policies of the effective policy, most specific first (as in the IR).
     pub origins: Vec<fastwaf_ir::PolicyOrigin>,

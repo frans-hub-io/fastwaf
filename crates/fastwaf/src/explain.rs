@@ -188,6 +188,33 @@ pub(crate) fn yaml_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned())
 }
 
+/// A name for an exclusion made by a tool: readable parts of what it covers and a hash of all of
+/// it, so that exclusions of different policies do not replace each other when merged.
+pub fn exclusion_name(parts: &[&str]) -> String {
+    let mut slug = String::new();
+    let mut hash: u32 = 0x811c_9dc5;
+    for part in parts {
+        for b in part.bytes().chain([0]) {
+            hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+            let c = char::from(b.to_ascii_lowercase());
+            if slug.len() >= 54 {
+                continue;
+            }
+            if c.is_ascii_alphanumeric() {
+                slug.push(c);
+            } else if !slug.is_empty() && !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        format!("{hash:08x}")
+    } else {
+        format!("{slug}-{hash:08x}")
+    }
+}
+
 /// A scoped exclusion for one rule as `FastWafPolicy` YAML: the rule id, the operation (or
 /// else the path) and the field, with a placeholder comment to fill in.
 pub fn exclusion_yaml(
@@ -198,8 +225,14 @@ pub fn exclusion_yaml(
 ) -> String {
     let what = field.unwrap_or("this request");
     let mut out = String::from("spec:\n  defaults:\n    exclusions:\n");
+    let name = exclusion_name(&[
+        rule,
+        operation.or(path).unwrap_or_default(),
+        field.unwrap_or_default(),
+    ]);
+    out.push_str(&format!("      - name: {name}\n"));
     out.push_str(&format!(
-        "      - comment: {}\n",
+        "        comment: {}\n",
         yaml_str(&format!(
             "<why {what} legitimately carries text that matches rule {rule}>"
         ))
@@ -543,7 +576,7 @@ pub fn run_explain(args: &ExplainArgs) -> ExitCode {
 
 /// A sample audit line (tests).
 #[cfg(test)]
-pub(crate) const SAMPLE_LINE: &str = r#"{"timestamp":"2026-12-12T10:00:00.123Z","level":"INFO","target":"audit","fields":{"schema":1,"event":"fastwaf.decision","requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab","adapter":"ext_proc","gateway":"envoy-gateway","binding":{"kind":"route","ref":"httproute/shop/orders/rule/0"},"policy":{"name":"shop/orders-api","digest":"sha256:9f2c","origins":[{"name":"shop/orders-api","generation":4}]},"request":{"method":"POST","host":"api.example.com","path":"/api/orders","operationId":"createOrder"},"decision":{"action":"block","enforcement":"enforced","wouldBe":null,"status":403,"reason":"signature_score","score":10,"threshold":5,"mode":"enforce-known"},"decidedBy":"sc","trace":["rt:p","bd:p","po:p","st:s:no_rules","vp:s:no_rules","lm:p","pm:p","sg:h2","sc:d","dc:h"],"findings":[{"kind":"signature","rule":"942100","family":"sqli","paranoia":1,"score":5,"counted":true,"location":"body","field":"/comment","match":{"variable":"body.values","operator":"detect","fingerprint":"s&sos"}},{"kind":"signature","rule":"941100","family":"xss","paranoia":1,"score":5,"counted":true,"location":"query","field":"q","excludedBy":"exclusions/0"},{"kind":"openapi","class":"bodySchema","keyword":"maxLength","location":"body","field":"/name","score":5,"counted":true}],"durationMicros":412}}"#;
+pub(crate) const SAMPLE_LINE: &str = r#"{"timestamp":"2026-12-12T10:00:00.123Z","level":"INFO","target":"audit","fields":{"schema":1,"event":"fastwaf.decision","requestId":"k3vq7m2h5xw4n6p7r2t5y7z3ab","adapter":"ext_proc","gateway":"envoy-gateway","binding":{"kind":"route","ref":"httproute/shop/orders/rule/0"},"policy":{"name":"shop/orders-api","digest":"sha256:9f2c","origins":[{"name":"shop/orders-api","generation":4}]},"request":{"method":"POST","host":"api.example.com","path":"/api/orders","operationId":"createOrder"},"decision":{"action":"block","enforcement":"enforced","wouldBe":null,"status":403,"reason":"signature_score","score":10,"threshold":5,"mode":"enforce-known"},"decidedBy":"sc","trace":["rt:p","bd:p","po:p","st:s:no_rules","vp:s:no_rules","lm:p","pm:p","sg:h2","sc:d","dc:h"],"findings":[{"kind":"signature","rule":"942100","family":"sqli","paranoia":1,"score":5,"counted":true,"location":"body","field":"/comment","match":{"variable":"body.values","operator":"detect","fingerprint":"s&sos"}},{"kind":"signature","rule":"941100","family":"xss","paranoia":1,"score":5,"counted":true,"location":"query","field":"q","excludedBy":"exclusions/free-text"},{"kind":"openapi","class":"bodySchema","keyword":"maxLength","location":"body","field":"/name","score":5,"counted":true}],"durationMicros":412}}"#;
 
 #[cfg(test)]
 mod tests {
@@ -581,12 +614,29 @@ mod tests {
         assert!(y.contains("fields: [\"/body/comment\"]"), "{y}");
         assert_eq!(f["suggestedExclusion"]["policy"], "shop/orders-api");
         assert!(x["findings"][1].get("suggestedExclusion").is_none());
-        assert_eq!(x["findings"][1]["excludedBy"], "exclusions/0");
+        assert_eq!(x["findings"][1]["excludedBy"], "exclusions/free-text");
         assert!(x["findings"][2].get("suggestedExclusion").is_none());
         assert_eq!(x["applied"], false);
         let docs = fastwaf_controller::offline::read_documents(y).unwrap();
         let ex = &docs[0]["spec"]["defaults"]["exclusions"][0];
         assert_eq!(ex["ruleIds"][0], "942100");
+    }
+
+    #[test]
+    fn names_of_exclusions_are_valid_and_differ() {
+        let long = "/a".repeat(100);
+        let all = [
+            exclusion_name(&["942100", "createOrder", "/body/comment"]),
+            exclusion_name(&["942100", "createOrder", "/body-comment"]),
+            exclusion_name(&["942100", &long, "/x"]),
+            exclusion_name(&["942100", &long, "/y"]),
+            exclusion_name(&["", "", "/"]),
+        ];
+        assert!(all[0].starts_with("942100-createorder-body-comment-"));
+        for (i, n) in all.iter().enumerate() {
+            assert!(n.len() <= 63 && !n.starts_with('-'), "{n}");
+            assert!(!all[..i].contains(n), "{n}");
+        }
     }
 
     #[test]

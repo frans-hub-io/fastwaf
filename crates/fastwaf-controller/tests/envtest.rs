@@ -927,10 +927,10 @@ async fn envtest_suite() {
             apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
                 "spec": {"targetRefs": gw_target("public-eg"), "defaults": {
                     "exclusions": [
-                        {"comment": "CMS admin paths", "ruleIds": ["strapi-0001", "strapi-0002"], "paths": ["/api"]},
-                        {"comment": "CMS query field", "tags": ["cve-pack", "virtual-patch"], "fields": ["/query/where[updatedBy][resetPasswordToken][$startsWith]"]},
-                        {"comment": "custom rules", "families": ["custom"], "paths": ["/"]},
-                        {"comment": "CMS operation", "ruleIds": ["strapi-0001"], "operations": ["listArticles"]}
+                        {"name": "cms-admin", "comment": "CMS admin paths", "ruleIds": ["strapi-0001", "strapi-0002"], "paths": ["/api"]},
+                        {"name": "cms-query", "comment": "CMS query field", "tags": ["cve-pack", "virtual-patch"], "fields": ["/query/where[updatedBy][resetPasswordToken][$startsWith]"]},
+                        {"name": "custom", "comment": "custom rules", "families": ["custom"], "paths": ["/"]},
+                        {"name": "cms-operation", "comment": "CMS operation", "ruleIds": ["strapi-0001"], "operations": ["listArticles"]}
                     ],
                     "signatures": {
                         "families": {"sqli": false, "xss": false, "rce": false, "lfi": false, "rfi": false, "protocol": false,

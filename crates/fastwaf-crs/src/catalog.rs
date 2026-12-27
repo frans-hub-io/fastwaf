@@ -600,10 +600,10 @@ fn default_exclusion(id: &str, targets: &[String]) -> Snippet {
     let id = id.strip_suffix(".full").unwrap_or(id);
     let yaml = match example_field(targets) {
         Some(field) => format!(
-            "spec:\n  defaults:\n    exclusions:\n      - comment: \"<why this field legitimately carries such text>\"\n        ruleIds: [\"{id}\"]\n        operations: [\"<operationId>\"]\n        fields: [\"{field}\"]\n"
+            "spec:\n  defaults:\n    exclusions:\n      - name: rule-{id}\n        comment: \"<why this field legitimately carries such text>\"\n        ruleIds: [\"{id}\"]\n        operations: [\"<operationId>\"]\n        fields: [\"{field}\"]\n"
         ),
         None => format!(
-            "spec:\n  defaults:\n    exclusions:\n      - comment: \"<why these requests legitimately match>\"\n        ruleIds: [\"{id}\"]\n        paths: [\"<path>\"]\n"
+            "spec:\n  defaults:\n    exclusions:\n      - name: rule-{id}\n        comment: \"<why these requests legitimately match>\"\n        ruleIds: [\"{id}\"]\n        paths: [\"<path>\"]\n"
         ),
     };
     Snippet {

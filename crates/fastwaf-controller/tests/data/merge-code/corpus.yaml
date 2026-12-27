@@ -70,7 +70,8 @@ spec:
     rateLimits:
       - {name: per-client, key: clientIP, requests: 100, period: 1m}
     exclusions:
-      - comment: gateway-wide health checks
+      - name: health
+        comment: gateway-wide health checks
         families: [scanner]
         paths: [/healthz]
   overrides:
@@ -78,7 +79,8 @@ spec:
     signatures:
       disabledRules: ["913100"]
     exclusions:
-      - comment: gateway override replaces gateway default exclusion 0
+      - name: health
+        comment: gateway override replaces the gateway default of the same name
         families: [protocol]
         paths: [/healthz, /readyz]
 ---
@@ -134,7 +136,8 @@ spec:
     rateLimits:
       - {name: per-client, key: clientIP, requests: 20, period: 1s, burst: 40}
     exclusions:
-      - comment: free-text notes
+      - name: notes
+        comment: free-text notes
         ruleIds: ["942190"]
         fields: [/body/notes]
         paths: [/orders]

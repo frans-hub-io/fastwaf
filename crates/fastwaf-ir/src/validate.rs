@@ -557,7 +557,14 @@ impl PolicyIr {
         if self.exclusions.len() > 512 {
             bad("/exclusions", "at most 512 exclusions");
         }
+        let mut names = BTreeSet::new();
         for (i, e) in self.exclusions.iter().enumerate() {
+            if e.name.is_empty() {
+                bad(&format!("/exclusions/{i}/name"), "name is required");
+            }
+            if !names.insert(e.name.as_str()) {
+                bad(&format!("/exclusions/{i}/name"), "duplicate name");
+            }
             if e.comment.is_empty() {
                 bad(&format!("/exclusions/{i}/comment"), "comment is required");
             }

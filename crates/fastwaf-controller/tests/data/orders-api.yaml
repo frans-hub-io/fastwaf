@@ -81,7 +81,8 @@ spec:
           match: {contains: "__proto__"}
           severity: critical
     exclusions:
-      - comment: "free-form notes field legitimately contains SQL keywords"
+      - name: notes
+        comment: "free-form notes field legitimately contains SQL keywords"
         ruleIds: ["942100", "942190"]
         operations: [createOrder]
         fields: ["/body/notes"]
