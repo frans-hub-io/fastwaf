@@ -549,7 +549,7 @@ async fn http_checks(admin: &Client) {
         ),
         (
             "a backend timeout above the request timeout",
-            json!({"timeouts": {"requestMs": 1, "backendRequestMs": 2}}),
+            json!({"timeouts": {"request": "1ms", "backendRequest": "2ms"}}),
             "backendRequestMs must not exceed",
         ),
         (
@@ -561,7 +561,7 @@ async fn http_checks(admin: &Client) {
         rejected(admin, what, policy(http), needle).await;
     }
     let good = policy(json!({
-        "timeouts": {"requestMs": 5000},
+        "timeouts": {"request": "5s"},
         "relaxations": ["FoldedHeaders"],
         "clientAddress": {"proxyProtocol": true, "trustedProxies": trusted, "header": "XForwardedFor", "trustedHops": 1}
     }));
@@ -1267,7 +1267,7 @@ async fn envtest_suite() {
         listener_policy(
             "l3",
             section("mqtt"),
-            Some(json!({"denyCidrs": ["203.0.113.0/33"]})),
+            Some(json!({"denyCIDRs": ["203.0.113.0/33"]})),
             None,
         ),
         "must be a CIDR",
@@ -1280,7 +1280,7 @@ async fn envtest_suite() {
             "l4",
             section("coap"),
             None,
-            Some(json!({"idleTimeoutMs": 999})),
+            Some(json!({"idleTimeout": "999ms"})),
         ),
         "idleTimeoutMs",
     )
@@ -1317,7 +1317,7 @@ async fn envtest_suite() {
     )
     .await;
 
-    let rule = |topic: &str| json!({"rules": [{"name": "r", "action": "ALLOW", "operations": ["PUBLISH"], "topics": [topic]}]});
+    let rule = |topic: &str| json!({"rules": [{"name": "r", "action": "Allow", "operations": ["Publish"], "topics": [topic]}]});
     rejected(
         &admin,
         "broker policy with '#' inside a filter",
@@ -1360,15 +1360,15 @@ async fn envtest_suite() {
             "b6",
             "mqtt",
             json!({"rules": [
-                {"name": "r", "action": "ALLOW", "operations": ["PUBLISH"], "topics": ["a"]},
-                {"name": "r", "action": "DENY", "operations": ["PUBLISH"], "topics": ["b"]}
+                {"name": "r", "action": "Allow", "operations": ["Publish"], "topics": ["a"]},
+                {"name": "r", "action": "Deny", "operations": ["Publish"], "topics": ["b"]}
             ]}),
         ),
         "Duplicate value",
     )
     .await;
-    rejected(&admin, "broker policy with a zero burst", broker_policy("b7", "mqtt", json!({"rateLimits": [{"name": "a", "key": "CLIENT_ID", "requests": 1, "periodMs": 1000, "burst": 0}]})), "burst").await;
-    rejected(&admin, "broker policy with a zero rate", broker_policy("b8", "mqtt", json!({"rateLimits": [{"name": "a", "key": "CLIENT_ID", "requests": 0, "periodMs": 1000}]})), "requests").await;
+    rejected(&admin, "broker policy with a zero burst", broker_policy("b7", "mqtt", json!({"rateLimits": [{"name": "a", "key": "ClientID", "requests": 1, "period": "1s", "burst": 0}]})), "burst").await;
+    rejected(&admin, "broker policy with a zero rate", broker_policy("b8", "mqtt", json!({"rateLimits": [{"name": "a", "key": "ClientID", "requests": 0, "period": "1s"}]})), "requests").await;
     rejected(
         &admin,
         "broker policy with QoS 3",
@@ -1495,7 +1495,7 @@ async fn envtest_suite() {
     let all = listener_policy(
         "all",
         json!([{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "gw"}]),
-        Some(json!({"maxConnections": 5000, "denyCidrs": ["203.0.113.0/24"]})),
+        Some(json!({"maxConnections": 5000, "denyCIDRs": ["203.0.113.0/24"]})),
         Some(json!({"maxSessions": 100})),
     );
     create(&admin, &all).await.unwrap();
@@ -1505,7 +1505,7 @@ async fn envtest_suite() {
         "one",
         section("mqtt"),
         Some(
-            json!({"maxConnectionsPerSource": 50, "connectionRatePerSource": {"requests": 20, "periodMs": 1000}}),
+            json!({"maxConnectionsPerSource": 50, "connectionRatePerSource": {"requests": 20, "period": "1s"}}),
         ),
         None,
     );
@@ -1545,7 +1545,7 @@ async fn envtest_suite() {
     let bp = broker_policy(
         "telemetry",
         "mqtt",
-        json!({"rules": [{"name": "t", "action": "ALLOW", "operations": ["PUBLISH", "SUBSCRIBE"], "topics": ["t/%c/#"]}], "rateLimits": [{"name": "per-client", "key": "CLIENT_ID", "requests": 10, "periodMs": 1000}]}),
+        json!({"rules": [{"name": "t", "action": "Allow", "operations": ["Publish", "Subscribe"], "topics": ["t/%c/#"]}], "rateLimits": [{"name": "per-client", "key": "ClientID", "requests": 10, "period": "1s"}]}),
     );
     create(&admin, &bp).await.unwrap();
     let m = wait_accepted(&admin, &bp, "True", "Accepted").await;

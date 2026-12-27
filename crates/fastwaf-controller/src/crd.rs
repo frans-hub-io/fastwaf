@@ -249,17 +249,11 @@ pub fn parse_duration_ms(s: &str) -> Option<u64> {
 /// Policy settings, used for both `defaults` and `overrides` (§6.3).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-#[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "!has(self.shadow) || !self.shadow || (has(self.mode) && self.mode == 'monitor')", "message": "shadow requires mode monitor"}
-]))]
 pub struct PolicySettings {
-    /// `monitor`, `enforce-known` (default) or `strict`.
+    /// `Monitor` (record what would be blocked), `Shadow` (as `Monitor`, but the client never waits for the inspection), `EnforceKnown` (default) or `Strict`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ModeSpec>,
-    /// Shadow processing (only with `mode: monitor`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shadow: Option<bool>,
-    /// `failClosed` (default) or `failOpen`.
+    /// `FailClosed` (default) or `FailOpen`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure_mode: Option<FailureModeSpec>,
     /// Block response (status 400–499, ADR-34).
@@ -380,8 +374,11 @@ pub struct PolicySettings {
 /// `payloadCapture` (Enterprise `events.payloadCapture`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.enabled)", "message": "enabled is required"}
+]))]
 pub struct PayloadCaptureSpec {
-    /// Capture on (opt-in; default false). A Gateway-level `overrides.payloadCapture.enabled:
+    /// Capture on. Required, so that nobody records request data by accident. A Gateway-level `overrides.payloadCapture.enabled:
     /// false` turns it off for every route below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -409,13 +406,12 @@ pub struct PayloadCaptureSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum ModeSpec {
     /// Never blocks.
-    #[serde(rename = "monitor")]
     Monitor,
+    /// Never blocks and never makes the client wait for the inspection.
+    Shadow,
     /// Blocks violations on known routes.
-    #[serde(rename = "enforce-known")]
     EnforceKnown,
     /// Unknown routes and parameters are violations too.
-    #[serde(rename = "strict")]
     Strict,
 }
 
@@ -423,10 +419,8 @@ pub enum ModeSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum FailureModeSpec {
     /// 503 on internal failure.
-    #[serde(rename = "failClosed")]
     FailClosed,
     /// Allow on internal failure.
-    #[serde(rename = "failOpen")]
     FailOpen,
 }
 
@@ -442,7 +436,7 @@ pub struct BlockResponseSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 400, max = 499))]
     pub status: Option<i32>,
-    /// `json`, `html` or `text`; omitted = problem+json or an HTML page by `Accept`.
+    /// `JSON`, `HTML` or `Text`; omitted = problem+json or an HTML page by `Accept`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_type: Option<BlockContentTypeSpec>,
     /// Body template (≤ 8 KiB).
@@ -453,11 +447,12 @@ pub struct BlockResponseSpec {
 
 /// Block response content type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum BlockContentTypeSpec {
     /// `application/json`.
+    #[serde(rename = "JSON")]
     Json,
     /// `text/html`.
+    #[serde(rename = "HTML")]
     Html,
     /// `text/plain`.
     Text,
@@ -467,7 +462,7 @@ pub enum BlockContentTypeSpec {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "!has(self.oversizeAction) || self.oversizeAction != 'allowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)", "message": "oversizeAction allowUninspected requires oversizeComment"},
+    {"rule": "!has(self.oversizeAction) || self.oversizeAction != 'AllowUninspected' || (has(self.oversizeComment) && self.oversizeComment.size() > 0)", "message": "oversizeAction AllowUninspected requires oversizeComment"},
     {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1Ki and 16Mi"},
     {"rule": "!has(self.allowedContentTypes) || self.allowedContentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))", "message": "allowedContentTypes entries must be type/subtype, type/*, type/*+suffix or */*"}
 ]))]
@@ -475,13 +470,13 @@ pub struct BodyLimitsSpec {
     /// Largest inspected body, 1Ki–16Mi (default 1Mi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_body_bytes: Option<Quantity>,
-    /// `bufferedPartial` (default) or `streamed`.
+    /// `BufferedPartial` (default) or `Streamed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_mode: Option<BodyModeSpec>,
-    /// `block` (413, default) or `allowUninspected`.
+    /// `Block` (413, default) or `AllowUninspected`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oversize_action: Option<OversizeActionSpec>,
-    /// Why uninspected bodies are allowed (required with `allowUninspected`).
+    /// Why uninspected bodies are allowed (required with `AllowUninspected`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 1024))]
     pub oversize_comment: Option<String>,
@@ -499,7 +494,6 @@ pub struct BodyLimitsSpec {
 
 /// Body mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum BodyModeSpec {
     /// Buffered up to the limit.
     BufferedPartial,
@@ -509,7 +503,6 @@ pub enum BodyModeSpec {
 
 /// Oversize action.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum OversizeActionSpec {
     /// 413.
     Block,
@@ -524,7 +517,7 @@ pub enum OversizeActionSpec {
     {"rule": "!has(self.maxBytes) || (type(self.maxBytes) == int ? self.maxBytes >= 1 : (isQuantity(self.maxBytes) && quantity(self.maxBytes).isGreaterThan(quantity('0'))))", "message": "maxBytes must be a positive integer or quantity"}
 ]))]
 pub struct DecompressionSpec {
-    /// `decompress` (default), `block` or `passThrough`.
+    /// `Decompress` (default), `Block` or `PassThrough`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<DecompressionModeSpec>,
     /// Largest decompressed size (default 8Mi).
@@ -538,7 +531,6 @@ pub struct DecompressionSpec {
 
 /// Decompression mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum DecompressionModeSpec {
     /// Decompress and inspect.
     Decompress,
@@ -600,23 +592,22 @@ pub struct JsonLimitsSpec {
     /// One string in bytes (default 1Mi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_string_bytes: Option<Quantity>,
-    /// Objects with keys that are equal under case folding (`role` and `Role`): `ignore`,
-    /// `score` or `reject`. Default `reject` in `strict` mode, `score` otherwise.
+    /// Objects with keys that are equal under case folding (`role` and `Role`): `Ignore`,
+    /// `Score` or `Block`. Default `Block` in `Strict` mode, `Score` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub case_variant_keys: Option<CaseVariantKeysSpec>,
 }
 
-/// Objects with keys that are equal under case folding (`role` and `Role`): `ignore`, `score` or
-/// `reject`. Default `reject` in `strict` mode, `score` otherwise.
+/// Objects with keys that are equal under case folding (`role` and `Role`): `Ignore`, `Score` or
+/// `Block`. Default `Block` in `Strict` mode, `Score` otherwise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum CaseVariantKeysSpec {
     /// Not checked.
     Ignore,
     /// A scored finding.
     Score,
     /// A parse error.
-    Reject,
+    Block,
 }
 
 /// `limits.multipart`.
@@ -733,19 +724,13 @@ pub struct OpenApiSpec {
     #[schemars(length(max = 16))]
     #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub sources: Option<Vec<OpenApiSourceSpec>>,
-    /// Score per violation class.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub violation_scores: Option<ViolationScoresSpec>,
-    /// Action per violation class: `block` (a
-    /// violation of the class blocks on its own), `log` (logged with score 0) or `ignore` (not
-    /// recorded). Classes not listed are scored.
+    /// What a violation of a class does. A class that is not listed scores.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("maxProperties" = 7))]
     #[schemars(extend("x-kubernetes-validations" = [
-        {"rule": "self.all(k, self[k] in ['block', 'log', 'ignore'])", "message": "actions are block, log or ignore"},
         {"rule": "self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])", "message": "keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing"}
     ]))]
-    pub violation_actions: Option<BTreeMap<String, String>>,
+    pub violations: Option<BTreeMap<String, ViolationSpec>>,
 }
 
 /// `openapi.sources[]`.
@@ -948,74 +933,69 @@ pub struct FileSourceSpec {
     pub path: String,
 }
 
-/// `openapi.violationScores`.
+/// `openapi.violations.<class>`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ViolationScoresSpec {
-    /// Undefined endpoint.
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "!has(self.score) || !has(self.action) || self.action == 'Score'", "message": "score is only used with action Score"}
+]))]
+pub struct ViolationSpec {
+    /// `Score` (default), `Block` (a violation blocks on its own), `Log` (recorded with score 0)
+    /// or `Ignore` (not recorded).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ViolationActionSpec>,
+    /// Score of a violation (default per class).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(range(min = 0, max = 1000))]
-    pub undefined_endpoint: Option<i64>,
-    /// Undefined parameter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub undefined_parameter: Option<i64>,
-    /// Type mismatch.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub type_mismatch: Option<i64>,
-    /// Required parameter missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub required_missing: Option<i64>,
-    /// Body schema.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub body_schema: Option<i64>,
-    /// Content type.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub content_type: Option<i64>,
-    /// Authentication missing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(min = 0, max = 1000))]
-    pub auth_missing: Option<i64>,
+    pub score: Option<i64>,
+}
+
+/// Action of a violation class.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum ViolationActionSpec {
+    /// Add the score.
+    Score,
+    /// Block.
+    Block,
+    /// Record with score 0.
+    Log,
+    /// Nothing.
+    Ignore,
 }
 
 /// `staticRules[]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "self.action == 'tag' ? has(self.tags) : !has(self.tags)", "message": "action tag requires tags, and tags require action tag"},
-    {"rule": "self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) && size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) || (has(self.match.headers) && size(self.match.headers) > 0)))", "message": "actions allow and tag require at least one condition in match"}
+    {"rule": "self.action == 'Tag' ? has(self.tags) : !has(self.tags)", "message": "action Tag requires tags, and tags require action Tag"},
+    {"rule": "self.action == 'Block' || (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) && size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) || (has(self.match.headers) && size(self.match.headers) > 0)))", "message": "actions Allow and Tag require at least one condition in match"}
 ]))]
 pub struct StaticRuleSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
-    /// `deny`, `allow` or `tag`.
+    /// `Block`, `Allow` or `Tag`.
     pub action: StaticActionSpec,
     /// Why the rule exists.
     #[schemars(length(min = 1, max = 1024))]
     pub comment: String,
-    /// `tag` only: values added to `X-Fastwaf-Tags` towards the backend.
+    /// `Tag` only: values added to `X-Fastwaf-Tags` towards the backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 8))]
     #[schemars(inner(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$")))]
     pub tags: Option<Vec<String>>,
-    /// Conditions; all must hold. Only a `deny` rule may have none: it refuses every request.
+    /// Conditions; all must hold. Only a `Block` rule may have none: it refuses every request.
     #[serde(default, rename = "match")]
     pub r#match: StaticMatchSpec,
 }
 
 /// Static rule action.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum StaticActionSpec {
     /// Block.
     #[default]
-    Deny,
+    Block,
     /// Skip route validation and signatures.
     Allow,
     /// Inspect as usual and tag the request for the backend.
@@ -1103,19 +1083,18 @@ pub struct VirtualPatchSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("format" = "date-time"))]
     pub expires: Option<String>,
-    /// `count` or `block` (default block).
+    /// `Block` (default) or `Log`: a match is recorded and never changes the decision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stage: Option<PatchStageSpec>,
+    pub action: Option<PatchActionSpec>,
     /// The rule.
     pub rule: PatchRuleSpec,
 }
 
-/// Virtual patch stage.
+/// What a match of a CVE rule or of a rule set does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum PatchStageSpec {
-    /// Log only.
-    Count,
+pub enum PatchActionSpec {
+    /// Record only.
+    Log,
     /// Block.
     #[default]
     Block,
@@ -1255,22 +1234,40 @@ pub struct ExclusionSpec {
     pub fields: Vec<String>,
 }
 
+/// `rateLimits[].key`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum RateLimitKeySpec {
+    /// The resolved client address.
+    #[default]
+    #[serde(rename = "ClientIP")]
+    ClientIp,
+    /// The route.
+    Route,
+    /// Both.
+    #[serde(rename = "ClientIPAndRoute")]
+    ClientIpAndRoute,
+    /// A claim of the verified token.
+    #[serde(rename = "JWTClaim")]
+    JwtClaim,
+    /// An API key.
+    #[serde(rename = "APIKey")]
+    ApiKey,
+}
+
 /// `rateLimits[]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "self.key == 'jwtClaim' || !has(self.identity) || !has(self.identity.claim)", "message": "identity.claim requires key jwtClaim"},
-    {"rule": "(self.key == 'apiKey') == (has(self.identity) && has(self.identity.apiKey))", "message": "key apiKey requires identity.apiKey, and identity.apiKey requires key apiKey"}
+    {"rule": "self.key == 'JWTClaim' || !has(self.identity) || !has(self.identity.claim)", "message": "identity.claim requires key JWTClaim"},
+    {"rule": "(self.key == 'APIKey') == (has(self.identity) && has(self.identity.apiKey))", "message": "key APIKey requires identity.apiKey, and identity.apiKey requires key APIKey"}
 ]))]
 pub struct RateLimitSpec {
     /// Name (merge key).
     #[schemars(length(min = 1, max = 63))]
     #[schemars(regex(pattern = r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"))]
     pub name: String,
-    /// `clientIP` (the resolved client address), `route` (the binding: route rule or glue object), `clientIPAndRoute`, `jwtClaim` (a claim of the token of `callerIdentity`) or `apiKey` (with `identity.apiKey`).
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self in ['clientIP', 'route', 'clientIPAndRoute', 'jwtClaim', 'apiKey']", "message": "unknown key"}]))]
-    #[schemars(length(min = 1, max = 32))]
-    pub key: String,
+    /// `ClientIP` (the resolved client address), `Route` (the binding: route rule or glue object), `ClientIPAndRoute`, `JWTClaim` (a claim of the token of `callerIdentity`) or `APIKey` (with `identity.apiKey`).
+    pub key: RateLimitKeySpec,
     /// Requests per period per key, in each data-plane pod.
     #[schemars(range(min = 1, max = 1000000000))]
     pub requests: i64,
@@ -1287,7 +1284,7 @@ pub struct RateLimitSpec {
     /// `ratelimit.distributed`). While the store does not answer, each pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub distributed: Option<bool>,
-    /// Where the identity of the keys `jwtClaim` and `apiKey` comes from.
+    /// Where the identity of the keys `JWTClaim` and `APIKey` comes from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<RateLimitIdentitySpec>,
 }
@@ -1350,7 +1347,7 @@ pub struct FastWafPolicyStatus {
 pub struct VirtualPatchPackStatus {
     /// Pack id.
     pub pack: String,
-    /// `explicit` (named in `virtualPatchRefs`) or `default` (installed with FastWAF).
+    /// `Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF).
     #[serde(default)]
     pub source: PackSourceStatus,
     /// Pack version.
@@ -1369,7 +1366,6 @@ pub struct VirtualPatchPackStatus {
 
 /// Where a pack in `status.virtualPatchPacks` comes from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum PackSourceStatus {
     /// Named in the policy's `virtualPatchRefs`.
     #[default]
@@ -1379,11 +1375,11 @@ pub enum PackSourceStatus {
 }
 
 impl PackSourceStatus {
-    /// `explicit` or `default`.
+    /// `Explicit` or `Default`.
     pub fn as_str(self) -> &'static str {
         match self {
-            PackSourceStatus::Explicit => "explicit",
-            PackSourceStatus::Default => "default",
+            PackSourceStatus::Explicit => "Explicit",
+            PackSourceStatus::Default => "Default",
         }
     }
 }
@@ -1478,7 +1474,7 @@ pub struct OpenApiStatus {
 
 /// The CustomResourceDefinitions with their file names (`fastwaf crd`, `deploy/crds`).
 pub fn crds() -> Vec<(&'static str, CustomResourceDefinition)> {
-    vec![
+    let mut crds = vec![
         ("fastwafpolicies.yaml", FastWafPolicy::crd()),
         (
             "fastwafapispecs.yaml",
@@ -1492,7 +1488,60 @@ pub fn crds() -> Vec<(&'static str, CustomResourceDefinition)> {
             "fastwafinstallations.yaml",
             crate::installation::FastWafInstallation::crd(),
         ),
-    ]
+    ];
+    for (_, crd) in &mut crds {
+        let mut value = serde_json::to_value(&*crd).unwrap_or_default();
+        list_types(&mut value, "");
+        if let Ok(marked) = serde_json::from_value(value) {
+            *crd = marked;
+        }
+    }
+    crds
+}
+
+/// Says how server-side apply merges the lists that do not say it themselves: lists of names,
+/// numbers and addresses are sets, conditions are keyed by their type.
+fn list_types(node: &mut serde_json::Value, name: &str) {
+    /// The order counts, or the list is too long to compare its entries on every write.
+    const ATOMIC: [&str; 4] = ["transforms", "addresses", "rules", "targets"];
+    let Some(map) = node.as_object_mut() else {
+        if let Some(list) = node.as_array_mut() {
+            list.iter_mut().for_each(|v| list_types(v, name));
+        }
+        return;
+    };
+    if map.get("type").and_then(|t| t.as_str()) == Some("array")
+        && !map.contains_key("x-kubernetes-list-type")
+    {
+        let scalar = map
+            .get("items")
+            .and_then(|i| i.get("type"))
+            .and_then(|t| t.as_str())
+            .is_some_and(|t| matches!(t, "string" | "integer"));
+        if name == "conditions" {
+            map.insert("x-kubernetes-list-type".into(), "map".into());
+            map.insert(
+                "x-kubernetes-list-map-keys".into(),
+                serde_json::json!(["type"]),
+            );
+        } else if scalar && !ATOMIC.contains(&name) {
+            map.insert("x-kubernetes-list-type".into(), "set".into());
+        }
+    }
+    for (key, value) in map.iter_mut() {
+        match key.as_str() {
+            "properties" => {
+                for (field, schema) in value.as_object_mut().into_iter().flatten() {
+                    // Texts in a status may repeat.
+                    if field != "warnings" && field != "features" {
+                        list_types(schema, field);
+                    }
+                }
+            }
+            "additionalProperties" => list_types(value, name),
+            _ => list_types(value, ""),
+        }
+    }
 }
 
 /// One CustomResourceDefinition as YAML.

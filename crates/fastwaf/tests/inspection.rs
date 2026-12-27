@@ -75,7 +75,7 @@ async fn the_guides_compile_with_the_real_plugins() {
 async fn an_error_of_a_plugin_names_the_field() {
     for (defaults, field) in [
         (
-            r#"{responseInspection: {bodyMode: buffered, dlp: {rules: [{name: a, pattern: {regex: "(", maxLength: 5}}]}}}"#,
+            r#"{responseInspection: {bodyMode: Buffered, dlp: {rules: [{name: a, action: Log, pattern: {regex: "(", maxLength: 5}}]}}}"#,
             "/responseInspection/dlp",
         ),
         (
@@ -83,7 +83,7 @@ async fn an_error_of_a_plugin_names_the_field() {
             "/callerIdentity",
         ),
         (
-            "{rateLimits: [{name: a, key: jwtClaim, requests: 5}]}",
+            "{rateLimits: [{name: a, key: JWTClaim, requests: 5}]}",
             "/rateLimits/0/key",
         ),
     ] {

@@ -96,7 +96,7 @@ spec:
       kind: Gateway
       name: shop-gateway
   defaults:
-    mode: monitor
+    mode: Monitor
 YAML
 ```
 

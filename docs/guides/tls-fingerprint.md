@@ -15,8 +15,8 @@ spec:
   defaults:
     tlsFingerprint:
       rules:
-        - {name: scraper, ja4: [t13d1516h2_8daaf6152771_e5627efa2ab1], action: block}
-        - {name: no-server-name, ja4: ["t13i*", "t12i*"], action: score, score: 3}
+        - {name: scraper, ja4: [t13d1516h2_8daaf6152771_e5627efa2ab1], action: Block}
+        - {name: no-server-name, ja4: ["t13i*", "t12i*"], action: Score, score: 3}
 ```
 
 ## Where it works
@@ -37,8 +37,8 @@ A rule has either `ja4` or `notJa4`. Every rule that matches acts.
 | `ja4` | clients with one of these fingerprints |
 | `notJa4` | clients with none of these fingerprints, and clients without a fingerprint unless `none` is listed |
 
-An entry is a whole fingerprint, the beginning of one followed by `*`, or `none`. `action` is `log`, `tag`, `score` or
-`block`, as for [IP reputation](ip-reputation.md#actions).
+An entry is a whole fingerprint, the beginning of one followed by `*`, or `none`. `action` is `Log`, `Tag`, `Score` or
+`Block`, as for [IP reputation](ip-reputation.md#actions).
 
 ## Finding fingerprints
 
@@ -46,6 +46,6 @@ The [audit log](../reference/audit-log.md) has the fingerprint as `request.clien
 also without a rule.
 
 A fingerprint names a TLS library and its settings, not a person or a program: every user of one browser version shares it,
-it changes with browser updates, and a program can copy the one of a browser. Start with `log`, prefer `score` together with
-other signs, and keep `block` for fingerprints that only an unwanted tool has. For an API with known clients, `notJa4` with
+it changes with browser updates, and a program can copy the one of a browser. Start with `Log`, prefer `Score` together with
+other signs, and keep `Block` for fingerprints that only an unwanted tool has. For an API with known clients, `notJa4` with
 their fingerprints finds everything else.

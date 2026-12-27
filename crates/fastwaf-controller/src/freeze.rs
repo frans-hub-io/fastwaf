@@ -823,7 +823,7 @@ mod tests {
         let of = |shared: Option<bool>, tokens: i64| {
             let s: crate::crd::PolicySettings =
                 serde_json::from_value(serde_json::json!({"protocols": {"ai": {
-                "llm": {"tokenBudgets": [{"name": "a", "key": "clientIP", "tokens": tokens,
+                "llm": {"tokenBudgets": [{"name": "a", "key": "ClientIP", "tokens": tokens,
                                           "distributed": shared}]}}}}))
                 .unwrap();
             FastWafPolicySpec {
@@ -852,7 +852,7 @@ mod tests {
     fn renewal_without_a_feature_keeps_its_stored_subset() {
         let rl = RateLimitSpec {
             name: "global".into(),
-            key: "clientIP".into(),
+            key: crate::crd::RateLimitKeySpec::ClientIp,
             requests: 10,
             distributed: Some(true),
             ..Default::default()

@@ -1037,11 +1037,10 @@ impl Refusal {
             } else {
                 ModeSpec::Strict
             }),
-            shadow: Some(false),
             failure_mode: Some(FailureModeSpec::FailClosed),
             static_rules: Some(vec![StaticRuleSpec {
                 name: self.rule.into(),
-                action: StaticActionSpec::Deny,
+                action: StaticActionSpec::Block,
                 comment: self.comment.into(),
                 tags: None,
                 r#match: StaticMatchSpec::default(),

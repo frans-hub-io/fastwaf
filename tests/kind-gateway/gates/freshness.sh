@@ -9,7 +9,7 @@ pods=$(proxy_pods gates | awk '{print $1}')
 ips=$(proxy_pods gates | awk '{print $2}' | paste -sd,)
 closed() { metrics "$ips" fastwaf_gw_sessions_closed_total | { grep -v 'reason="client"' || true; } | awk '{s+=$NF} END {print s+0}'; }
 policy() { k -n "$GNS" patch fastwafbrokerpolicy gates --type=json -p "$1" > /dev/null; echo "$(now_ms)"; }
-deny_ta='[{"op":"add","path":"/spec/mqtt/rules/-","value":{"name":"deny-t-a","action":"DENY","operations":["PUBLISH"],"topics":["t/a"]}}]'
+deny_ta='[{"op":"add","path":"/spec/mqtt/rules/-","value":{"name":"deny-t-a","action":"Deny","operations":["Publish"],"topics":["t/a"]}}]'
 undeny_ta='[{"op":"remove","path":"/spec/mqtt/rules/2"}]'
 revoke='[{"op":"replace","path":"/spec/mqtt/clients/denyIds","value":["fresh-revoke"]}]'
 unrevoke='[{"op":"replace","path":"/spec/mqtt/clients/denyIds","value":[]}]'

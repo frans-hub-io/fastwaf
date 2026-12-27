@@ -118,7 +118,7 @@ spec:
                     type: object
                     required:
                     - requests
-                    - periodMs
+                    - period
                     description: 'New connections (UDP: new sessions) per source address and proxy pod.'
                     properties:
                       requests:
@@ -126,17 +126,20 @@ spec:
                         minimum: 1
                         maximum: 4294967295
                         description: Connections per period.
-                      periodMs:
-                        type: integer
-                        minimum: 1
-                        maximum: 86400000
-                        description: Period in milliseconds.
+                      period:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1ms') && duration(self) <= duration('24h')"
+                          message: must be between 1ms and 24h
+                        description: Period (duration).
                       burst:
                         type: integer
                         minimum: 1
                         maximum: 4294967295
                         description: 'Burst size (default: requests).'
-                  allowCidrs:
+                  allowCIDRs:
                     type: array
                     minItems: 1
                     maxItems: 64
@@ -148,27 +151,33 @@ spec:
                       x-kubernetes-validations:
                       - rule: isCIDR(self)
                         message: must be a CIDR, for example 198.51.100.0/24
-                  denyCidrs:
+                  denyCIDRs:
                     type: array
                     maxItems: 64
                     x-kubernetes-list-type: set
-                    description: Sources in these CIDRs are refused; checked before allowCidrs.
+                    description: Sources in these CIDRs are refused; checked before allowCIDRs.
                     items:
                       type: string
                       maxLength: 49
                       x-kubernetes-validations:
                       - rule: isCIDR(self)
                         message: must be a CIDR, for example 203.0.113.0/24
-                  idleTimeoutMs:
-                    type: integer
-                    minimum: 1000
-                    maximum: 86400000
-                    description: A TCP connection with no byte in either direction for this long is closed (default 10 min).
-                  writeStallTimeoutMs:
-                    type: integer
-                    minimum: 1000
-                    maximum: 600000
-                    description: A connection whose queued bytes make no write progress for this long is closed (default 30 s).
+                  idleTimeout:
+                    type: string
+                    maxLength: 32
+                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                    x-kubernetes-validations:
+                    - rule: "duration(self) >= duration('1s') && duration(self) <= duration('24h')"
+                      message: must be between 1s and 24h
+                    description: A TCP connection with no byte in either direction for this long is closed (default 10m).
+                  writeStallTimeout:
+                    type: string
+                    maxLength: 32
+                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                    x-kubernetes-validations:
+                    - rule: "duration(self) >= duration('1s') && duration(self) <= duration('10m')"
+                      message: must be between 1s and 10m
+                    description: A connection whose queued bytes make no write progress for this long is closed (default 30s).
                   socketBufferBytes:
                     type: integer
                     minimum: 4096
@@ -202,10 +211,13 @@ spec:
                     minimum: 1
                     maximum: 1000000
                     description: Sessions per source address and proxy pod.
-                  idleTimeoutMs:
-                    type: integer
-                    minimum: 1000
-                    maximum: 3600000
+                  idleTimeout:
+                    type: string
+                    maxLength: 32
+                    pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                    x-kubernetes-validations:
+                    - rule: "duration(self) >= duration('1s') && duration(self) <= duration('1h')"
+                      message: must be between 1s and 1h
                     description: A session without a datagram for this long ends.
                   maxDatagramBytes:
                     type: integer
@@ -242,34 +254,49 @@ spec:
                     minProperties: 1
                     description: Timeouts in milliseconds.
                     properties:
-                      requestHeaderMs:
-                        type: integer
-                        minimum: 1
-                        maximum: 86400000
-                        description: From the first byte of a request to the end of its header fields (default 10 s).
-                      bodyIdleMs:
-                        type: integer
-                        minimum: 1
-                        maximum: 86400000
-                        description: The longest pause while a request body is read (default 30 s).
-                      keepAliveMs:
-                        type: integer
-                        minimum: 1
-                        maximum: 86400000
-                        description: An open connection without a request in progress is closed after this long (default 60 s).
-                      requestMs:
-                        type: integer
-                        minimum: 0
-                        maximum: 86400000
-                        description: The whole request, for route rules without their own timeouts.request; 0 is no limit (default 0).
-                      backendRequestMs:
-                        type: integer
-                        minimum: 0
-                        maximum: 86400000
-                        description: One request to a backend, for route rules without their own timeouts.backendRequest; 0 is no limit (default 0).
+                      requestHeader:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1ms') && duration(self) <= duration('24h')"
+                          message: must be between 1ms and 24h
+                        description: From the first byte of a request to the end of its header fields (default 10s).
+                      bodyIdle:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1ms') && duration(self) <= duration('24h')"
+                          message: must be between 1ms and 24h
+                        description: The longest pause while a request body is read (default 30s).
+                      keepAlive:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1ms') && duration(self) <= duration('24h')"
+                          message: must be between 1ms and 24h
+                        description: An open connection without a request in progress is closed after this long (default 1m).
+                      request:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) <= duration('24h')"
+                          message: must be at most 24h
+                        description: The whole request, for route rules without their own timeouts.request; 0s is no limit (default 0s).
+                      backendRequest:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) <= duration('24h')"
+                          message: must be at most 24h
+                        description: One request to a backend, for route rules without their own timeouts.backendRequest; 0s is no limit (default 0s).
                     x-kubernetes-validations:
-                    - rule: '!has(self.requestMs) || !has(self.backendRequestMs) || self.requestMs == 0 || self.backendRequestMs <= self.requestMs'
-                      message: backendRequestMs must not exceed requestMs
+                    - rule: '!has(self.request) || !has(self.backendRequest) || duration(self.request) == duration(''0s'') || duration(self.backendRequest) <= duration(self.request)'
+                      message: backendRequest must not exceed request
                   http2:
                     type: object
                     minProperties: 1
@@ -356,7 +383,7 @@ spec:
                         - None
                         - XForwardedFor
                         - Forwarded
-                        - XRealIp
+                        - XRealIP
                         - Custom
                         description: Request header with the client address; read only when the peer is one of trustedProxies.
                       customHeader:
@@ -392,11 +419,14 @@ spec:
                         minimum: 1
                         maximum: 1073741824
                         description: The largest response that is stored; at most maxBytes (default 1048576).
-                      maxTtlSeconds:
-                        type: integer
-                        minimum: 1
-                        maximum: 2592000
-                        description: No response is served from the cache for longer (default 86400).
+                      maxTTL:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) >= duration('1s') && duration(self) <= duration('720h') && duration(self).getMilliseconds() % 1000 == 0"
+                          message: must be between 1s and 720h, in whole seconds
+                        description: No response is served from the cache for longer (default 24h).
                     x-kubernetes-validations:
                     - rule: '!has(self.maxBytes) || !has(self.maxEntryBytes) || self.maxEntryBytes <= self.maxBytes'
                       message: maxEntryBytes must not exceed maxBytes
@@ -425,11 +455,14 @@ spec:
                         minimum: 1
                         maximum: 65535
                         description: The port clients are told about, when it differs from the port of the listener.
-                      advertisedSeconds:
-                        type: integer
-                        minimum: 0
-                        maximum: 31536000
-                        description: How long clients may remember the offer (default 86400). With 0 it is not made.
+                      advertisedFor:
+                        type: string
+                        maxLength: 32
+                        pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                        x-kubernetes-validations:
+                        - rule: "duration(self) <= duration('8760h') && duration(self).getMilliseconds() % 1000 == 0"
+                          message: must be at most 8760h, in whole seconds
+                        description: How long clients may remember the offer (default 24h). With 0s it is not made.
           status:
             type: object
             description: 'Accepted: whether the settings apply to at least one listener.'

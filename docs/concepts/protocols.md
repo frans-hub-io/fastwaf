@@ -31,11 +31,11 @@ write yourself: FastWAF then writes no `ClientTrafficPolicy` of its own for that
 
 | Body mode | Behaviour |
 |---|---|
-| `bufferedPartial` (default) | the gateway buffers up to a limit and sends the buffered part; the gateway buffer is sized from `maxBodyBytes` by the generated glue |
+| `BufferedPartial` (default) | the gateway buffers up to a limit and sends the buffered part; the gateway buffer is sized from `maxBodyBytes` by the generated glue |
 | `streamed` | chunks are sent as they arrive; earlier chunks reach the backend before a later chunk is judged. Supported only where the gateway supports it |
 
-If the delivered body is partial (larger than `maxBodyBytes`), the policy's `oversizeAction` applies: `block`
-(default, 413) or `allowUninspected` (the request passes uninspected and the decision is logged; the policy must
+If the delivered body is partial (larger than `maxBodyBytes`), the policy's `oversizeAction` applies: `Block`
+(default, 413) or `AllowUninspected` (the request passes uninspected and the decision is logged; the policy must
 carry a comment explaining why). Without such a rule, a large request could hide a payload in its tail.
 
 A gateway can also deliver a body below `maxBodyBytes` without its end: when the HTTP/2 or HTTP/3 request ends
@@ -44,11 +44,11 @@ Istio `maxRequestBytes` below the limit, for example). FastWAF then inspects wha
 when `content-length` equals the bytes received the body is complete and is decided normally; otherwise a block
 found in the received part blocks the request, a JSON document or multipart stream cut short is not a
 `parse_error`, and only a request that is not blocked gets the `oversizeAction` (`body.partial`). With
-`allowUninspected`, only the part FastWAF did not receive goes uninspected. A request with trailers and no
-`content-length` therefore gets 413 with the default `block`.
+`AllowUninspected`, only the part FastWAF did not receive goes uninspected. A request with trailers and no
+`content-length` therefore gets 413 with the default `Block`.
 
-Compressed request bodies are handled by `bodyLimits.decompression`: `decompress` (with `maxBytes` and
-`maxRatio` limits), `block`, or `passThrough`.
+Compressed request bodies are handled by `bodyLimits.decompression`: `Decompress` (with `maxBytes` and
+`maxRatio` limits), `Block`, or `PassThrough`.
 
 ## WebSocket
 

@@ -18,7 +18,7 @@ spec:
       strictTransportSecurity: {maxAgeSeconds: 31536000, includeSubDomains: true}
       contentSecurityPolicyReportOnly: "default-src 'self'; frame-ancestors 'none'"
       noSniff: true
-      frameOptions: deny
+      frameOptions: Deny
       referrerPolicy: strict-origin-when-cross-origin
       remove: ["Server", "X-Powered-By"]
 ```
@@ -37,7 +37,7 @@ The application needs no tokens in its forms.
 - `exemptPaths` are for pages that another site posts to on purpose, such as the return address of a payment or a
   single sign-on service. In `overrides`, set `trustedOrigins: []` and `exemptPaths: []` when routes may not add their own.
 
-A refused request has the reason `csrf` and the rule id `csrf.cross-site`. Start with `action: log` when you do not
+A refused request has the reason `csrf` and the rule id `csrf.cross-site`. Start with `action: Log` when you do not
 know which sites use the application.
 
 Without `Sec-Fetch-Site`, the origin is compared with the `Host` that reaches the gateway. If a proxy in front of it
@@ -51,7 +51,7 @@ changes the host, add the public origin to `trustedOrigins`.
 | `contentSecurityPolicy` | `Content-Security-Policy` |
 | `contentSecurityPolicyReportOnly` | `Content-Security-Policy-Report-Only` |
 | `noSniff` | `X-Content-Type-Options: nosniff` |
-| `frameOptions` | `X-Frame-Options`, `deny` or `sameOrigin` |
+| `frameOptions` | `X-Frame-Options`, `Deny` or `SameOrigin` |
 | `referrerPolicy` | `Referrer-Policy` |
 | `permissionsPolicy` | `Permissions-Policy` |
 

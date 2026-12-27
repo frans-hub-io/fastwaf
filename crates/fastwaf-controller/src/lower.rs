@@ -21,8 +21,9 @@ use fastwaf_ir::plugins::ids;
 
 use crate::crd::{
     BlockContentTypeSpec, BodyModeSpec, CaseVariantKeysSpec, DecompressionModeSpec,
-    FailureModeSpec, FallbackKeySpec, ModeSpec, OversizeActionSpec, PatchStageSpec, PolicySettings,
-    Quantity, SeveritySpec, StaticActionSpec, StaticMatchSpec, parse_duration_ms,
+    FailureModeSpec, FallbackKeySpec, ModeSpec, OversizeActionSpec, PatchActionSpec,
+    PolicySettings, Quantity, RateLimitKeySpec, SeveritySpec, StaticActionSpec, StaticMatchSpec,
+    ViolationActionSpec, parse_duration_ms,
 };
 use crate::packs::{ResolvedPack, lower_packs};
 
@@ -123,6 +124,15 @@ impl Ctx {
         }
     }
 
+    /// A duration in whole seconds.
+    pub(crate) fn seconds(&mut self, v: &Option<String>, pointer: &str, default: u32) -> u32 {
+        let ms = self.duration(v, pointer, u64::from(default) * 1000);
+        if !ms.is_multiple_of(1000) {
+            self.errors.push(bad(pointer, "must be whole seconds"));
+        }
+        u32::try_from(ms / 1000).unwrap_or(u32::MAX)
+    }
+
     pub(crate) fn duration(&mut self, v: &Option<String>, pointer: &str, default: u64) -> u64 {
         match v {
             None => default,
@@ -150,10 +160,10 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
     ir.response = input.response.clone();
     ir.mode = match s.mode {
         None | Some(ModeSpec::EnforceKnown) => Mode::EnforceKnown,
-        Some(ModeSpec::Monitor) => Mode::Monitor,
+        Some(ModeSpec::Monitor | ModeSpec::Shadow) => Mode::Monitor,
         Some(ModeSpec::Strict) => Mode::Strict,
     };
-    ir.shadow = s.shadow.unwrap_or(false);
+    ir.shadow = s.mode == Some(ModeSpec::Shadow);
     ir.failure_mode = match s.failure_mode {
         None | Some(FailureModeSpec::FailClosed) => FailureMode::FailClosed,
         Some(FailureModeSpec::FailOpen) => FailureMode::FailOpen,
@@ -262,7 +272,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             ir.limits.json.case_variant_keys = j.case_variant_keys.map(|k| match k {
                 CaseVariantKeysSpec::Ignore => CaseVariantKeys::Ignore,
                 CaseVariantKeysSpec::Score => CaseVariantKeys::Score,
-                CaseVariantKeysSpec::Reject => CaseVariantKeys::Reject,
+                CaseVariantKeysSpec::Block => CaseVariantKeys::Reject,
             });
         }
         if let Some(m) = &l.multipart {
@@ -335,81 +345,36 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             .cloned()
             .collect::<BTreeSet<_>>();
     }
-    if let Some(o) = &s.openapi
-        && let Some(v) = &o.violation_scores
-    {
-        let d = ir.violation_scores.clone();
-        let vs = &mut ir.violation_scores;
-        vs.undefined_endpoint = cx.int(
-            v.undefined_endpoint,
-            "/openapi/violationScores/undefinedEndpoint",
-            d.undefined_endpoint,
-        );
-        vs.undefined_parameter = cx.int(
-            v.undefined_parameter,
-            "/openapi/violationScores/undefinedParameter",
-            d.undefined_parameter,
-        );
-        vs.type_mismatch = cx.int(
-            v.type_mismatch,
-            "/openapi/violationScores/typeMismatch",
-            d.type_mismatch,
-        );
-        vs.required_missing = cx.int(
-            v.required_missing,
-            "/openapi/violationScores/requiredMissing",
-            d.required_missing,
-        );
-        vs.body_schema = cx.int(
-            v.body_schema,
-            "/openapi/violationScores/bodySchema",
-            d.body_schema,
-        );
-        vs.content_type = cx.int(
-            v.content_type,
-            "/openapi/violationScores/contentType",
-            d.content_type,
-        );
-        vs.auth_missing = cx.int(
-            v.auth_missing,
-            "/openapi/violationScores/authMissing",
-            d.auth_missing,
-        );
-    }
-    if let Some(o) = &s.openapi
-        && let Some(actions) = &o.violation_actions
-    {
-        for (k, v) in actions {
-            let pointer = format!("/openapi/violationActions/{k}");
-            match (
-                fastwaf_core::ViolationClass::parse(k),
-                fastwaf_ir::ViolationAction::parse(v),
-            ) {
-                (Some(class), Some(action)) => {
-                    ir.violation_actions.insert(class, action);
-                }
-                (None, _) => cx.errors.push(bad(
-                    &pointer,
-                    format!(
-                        "unknown violation class {k:?} (one of {})",
-                        fastwaf_core::ViolationClass::ALL
-                            .iter()
-                            .map(|c| c.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                )),
-                (_, None) => cx.errors.push(bad(
-                    &pointer,
-                    format!("unknown action {v:?} (block, log or ignore)"),
-                )),
-            }
-        }
+    for (k, v) in s.openapi.iter().flat_map(|o| o.violations.iter().flatten()) {
+        let pointer = format!("/openapi/violations/{k}");
+        let Some(class) = fastwaf_core::ViolationClass::parse(k) else {
+            cx.errors.push(bad(
+                &pointer,
+                format!(
+                    "unknown violation class {k:?} (one of {})",
+                    fastwaf_core::ViolationClass::ALL
+                        .iter()
+                        .map(|c| c.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+            continue;
+        };
+        let score = ir.violation_scores.of_mut(class);
+        *score = cx.int(v.score, &format!("{pointer}/score"), *score);
+        let action = match v.action {
+            None | Some(ViolationActionSpec::Score) => continue,
+            Some(ViolationActionSpec::Block) => fastwaf_ir::ViolationAction::Block,
+            Some(ViolationActionSpec::Log) => fastwaf_ir::ViolationAction::Log,
+            Some(ViolationActionSpec::Ignore) => fastwaf_ir::ViolationAction::Ignore,
+        };
+        ir.violation_actions.insert(class, action);
     }
     for (i, r) in s.static_rules.iter().flatten().enumerate() {
         let p = format!("/staticRules/{i}");
         let mut m = StaticMatchIr::default();
-        if r.action != StaticActionSpec::Deny && r.r#match == StaticMatchSpec::default() {
+        if r.action != StaticActionSpec::Block && r.r#match == StaticMatchSpec::default() {
             cx.errors.push(bad(
                 &format!("{p}/match"),
                 "actions allow and tag require at least one condition",
@@ -471,7 +436,7 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
         ir.static_rules.push(StaticRuleIr {
             name: r.name.clone(),
             action: match r.action {
-                StaticActionSpec::Deny => StaticAction::Deny,
+                StaticActionSpec::Block => StaticAction::Deny,
                 StaticActionSpec::Allow => StaticAction::Allow,
                 StaticActionSpec::Tag => StaticAction::Tag,
             },
@@ -519,9 +484,9 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             comment: vp.comment.clone(),
             owner: vp.owner.clone(),
             expires,
-            stage: match vp.stage {
-                None | Some(PatchStageSpec::Block) => PatchStage::Block,
-                Some(PatchStageSpec::Count) => PatchStage::Count,
+            stage: match vp.action {
+                None | Some(PatchActionSpec::Block) => PatchStage::Block,
+                Some(PatchActionSpec::Log) => PatchStage::Count,
             },
             rule: RuleIr {
                 id: vp.id.clone(),
@@ -606,16 +571,17 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
     }
     for (i, r) in s.rate_limits.iter().flatten().enumerate() {
         let p = format!("/rateLimits/{i}");
-        let key = match r.key.as_str() {
-            "clientIP" => RateLimitKey::ClientIp,
-            "route" => RateLimitKey::Route,
-            "clientIPAndRoute" => RateLimitKey::ClientIpAndRoute,
-            "jwtClaim" | "apiKey" => {
+        let key = match r.key {
+            RateLimitKeySpec::ClientIp => RateLimitKey::ClientIp,
+            RateLimitKeySpec::Route => RateLimitKey::Route,
+            RateLimitKeySpec::ClientIpAndRoute => RateLimitKey::ClientIpAndRoute,
+            RateLimitKeySpec::JwtClaim | RateLimitKeySpec::ApiKey => {
                 let identity = r.identity.as_ref();
-                if r.key == "apiKey" && identity.is_none_or(|i| i.api_key.is_none()) {
+                if r.key == RateLimitKeySpec::ApiKey && identity.is_none_or(|i| i.api_key.is_none())
+                {
                     cx.errors.push(bad(
                         &format!("{p}/identity"),
-                        "key apiKey requires identity.apiKey",
+                        "key APIKey requires identity.apiKey",
                     ));
                     continue;
                 }
@@ -624,10 +590,6 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
                     Some(FallbackKeySpec::Route) => RateLimitKey::Route,
                     Some(FallbackKeySpec::ClientIpAndRoute) => RateLimitKey::ClientIpAndRoute,
                 }
-            }
-            _ => {
-                cx.errors.push(bad(&format!("{p}/key"), "unknown key"));
-                continue;
             }
         };
         let requests: u32 = cx.int(Some(r.requests), &format!("{p}/requests"), 1);
@@ -645,10 +607,12 @@ pub fn lower(input: &LowerInput<'_>) -> Result<Lowered, Vec<Diagnostic>> {
             .with_source("policy")
             .with_pointer(format!("{p}/{field}"))
         };
-        if r.identity.is_some() && !matches!(r.key.as_str(), "jwtClaim" | "apiKey") {
+        if r.identity.is_some()
+            && !matches!(r.key, RateLimitKeySpec::JwtClaim | RateLimitKeySpec::ApiKey)
+        {
             warnings.push(ignored(
                 "identity",
-                "it belongs to the keys jwtClaim and apiKey",
+                "it belongs to the keys JWTClaim and APIKey",
             ));
         }
         if r.distributed == Some(true) {
@@ -923,12 +887,19 @@ mod tests {
     }
 
     #[test]
-    fn violation_actions_lower_by_class() {
+    fn violations_lower_by_class() {
+        let of = |class: &str, action, score| {
+            (
+                class.to_owned(),
+                crate::crd::ViolationSpec { action, score },
+            )
+        };
         let mut s = PolicySettings {
             openapi: Some(crate::crd::OpenApiSpec {
-                violation_actions: Some(std::collections::BTreeMap::from([
-                    ("undefinedEndpoint".to_owned(), "block".to_owned()),
-                    ("authMissing".to_owned(), "ignore".to_owned()),
+                violations: Some(std::collections::BTreeMap::from([
+                    of("undefinedEndpoint", Some(ViolationActionSpec::Block), None),
+                    of("authMissing", Some(ViolationActionSpec::Ignore), None),
+                    of("bodySchema", None, Some(9)),
                 ])),
                 ..Default::default()
             }),
@@ -948,6 +919,7 @@ mod tests {
                 ),
             ])
         );
+        assert_eq!(l.ir.violation_scores.body_schema, 9);
         let json = String::from_utf8(fastwaf_ir::to_canonical_vec(&l.ir).unwrap()).unwrap();
         assert!(
             json.contains(
@@ -964,9 +936,10 @@ mod tests {
             !plain.contains("violationActions"),
             "digests of policies without actions stay the same"
         );
-        s.openapi.as_mut().unwrap().violation_actions = Some(std::collections::BTreeMap::from([(
-            "unknownClass".to_owned(),
-            "block".to_owned(),
+        s.openapi.as_mut().unwrap().violations = Some(std::collections::BTreeMap::from([of(
+            "unknownClass",
+            Some(ViolationActionSpec::Block),
+            None,
         )]));
         let e = lower(&input(&s)).unwrap_err();
         assert!(e[0].message.contains("unknown violation class"), "{e:?}");
@@ -975,7 +948,7 @@ mod tests {
     #[test]
     fn only_a_deny_rule_may_have_no_condition() {
         for (action, ok) in [
-            (StaticActionSpec::Deny, true),
+            (StaticActionSpec::Block, true),
             (StaticActionSpec::Allow, false),
             (StaticActionSpec::Tag, false),
         ] {
@@ -1023,13 +996,13 @@ mod tests {
             rate_limits: Some(vec![
                 RateLimitSpec {
                     name: "per-client".into(),
-                    key: "clientIP".into(),
+                    key: crate::crd::RateLimitKeySpec::ClientIp,
                     requests: 10,
                     ..Default::default()
                 },
                 RateLimitSpec {
                     name: "per-route".into(),
-                    key: "route".into(),
+                    key: crate::crd::RateLimitKeySpec::Route,
                     requests: 600,
                     period: Some("1m".into()),
                     burst: Some(50),
@@ -1080,7 +1053,7 @@ mod tests {
         let s = PolicySettings {
             rate_limits: Some(vec![RateLimitSpec {
                 name: "per-user".into(),
-                key: "jwtClaim".into(),
+                key: crate::crd::RateLimitKeySpec::JwtClaim,
                 requests: 10,
                 identity: Some(sub_claim()),
                 ..Default::default()
@@ -1094,7 +1067,7 @@ mod tests {
     fn sub_claim() -> crate::crd::RateLimitIdentitySpec {
         serde_json::from_value(serde_json::json!({
             "claim": "sub",
-            "fallbackKey": "clientIPAndRoute"
+            "fallbackKey": "ClientIPAndRoute"
         }))
         .unwrap()
     }
@@ -1106,7 +1079,6 @@ mod tests {
                 max_body_bytes: Some(Quantity::Str("64Mi".into())),
                 ..Default::default()
             }),
-            shadow: Some(true),
             timeouts: Some(TimeoutsSpec {
                 request_cpu_budget: Some("0ms".into()),
                 ..Default::default()
@@ -1128,7 +1100,6 @@ mod tests {
             "/timeouts/requestCpuBudget",
             "/signatures/ruleSet",
             "/exclusions/0",
-            "/shadow",
             "/body/maxBodyBytes",
         ] {
             assert!(pointers.contains(&want), "{want} missing in {pointers:?}");

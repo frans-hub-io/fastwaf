@@ -6,7 +6,7 @@
 //! `RuleSet` and `VirtualPatchPack`) and loaded by `fastwaf-rules` with the same limits and
 //! checks as rule files. The object's name is the rule set name and the pack id.
 //!
-//! `stage: count` reports matches without acting on them: every rule of a pack becomes a
+//! `action: Log` reports matches without acting on them: every rule of a pack becomes a
 //! `count` patch, and signatures run as `count` patches instead of adding to the score.
 
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::config::PackSettings;
 use crate::controller::accepted;
-use crate::crd::{Condition, PatchStageSpec};
+use crate::crd::{Condition, PatchActionSpec};
 use crate::plugin::{FetchedDocument, SourceError};
 
 /// Kind.
@@ -41,30 +41,30 @@ pub const LABEL_DEFAULT_PACK: &str = "fastwaf.franshub.io/default-pack";
     namespaced,
     status = "FastWafRuleSetStatus",
     printcolumn = r#"{"name":"Type","type":"string","jsonPath":".spec.type"}"#,
-    printcolumn = r#"{"name":"Stage","type":"string","jsonPath":".spec.stage"}"#,
+    printcolumn = r#"{"name":"Action","type":"string","jsonPath":".spec.action"}"#,
     printcolumn = r#"{"name":"Version","type":"string","jsonPath":".spec.version"}"#,
     printcolumn = r#"{"name":"Accepted","type":"string","jsonPath":".status.conditions[?(@.type==\"Accepted\")].status"}"#,
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
-    {"rule": "self.type == 'virtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)", "message": "type virtualPatches requires version and product; product is only used with it"},
-    {"rule": "self.type == 'ipReputation' ? (has(self.addresses) && !has(self.rules)) : (has(self.rules) && !has(self.addresses))", "message": "type ipReputation requires addresses, the other types require rules"},
-    {"rule": "self.type != 'ipReputation' || self.stage == 'block'", "message": "stage count is not used with type ipReputation; the policy chooses the action"}
+    {"rule": "self.type == 'VirtualPatches' ? (has(self.version) && has(self.product)) : !has(self.product)", "message": "type VirtualPatches requires version and product; product is only used with it"},
+    {"rule": "self.type == 'IPReputation' ? (has(self.addresses) && !has(self.rules)) : (has(self.rules) && !has(self.addresses))", "message": "type IPReputation requires addresses, the other types require rules"},
+    {"rule": "self.type != 'IPReputation' || self.action == 'Block'", "message": "action Log is not used with type IPReputation; the policy chooses the action"}
 ]))]
 pub struct FastWafRuleSetSpec {
-    /// `signatures` (scored rules, `signatures.ruleSetRefs`), `virtualPatches` (a CVE rule
-    /// pack, `virtualPatchRefs`: one match blocks) or `ipReputation` (address lists,
+    /// `Signatures` (scored rules, `signatures.ruleSetRefs`), `VirtualPatches` (a CVE rule
+    /// pack, `virtualPatchRefs`: one match blocks) or `IPReputation` (address lists,
     /// `ipReputation.ruleSetRefs`).
     pub r#type: RuleSetType,
-    /// `block` (default) or `count`: matches are reported and never change the decision.
+    /// `Block` (default) or `Log`: matches are reported and never change the decision.
     #[serde(default)]
-    pub stage: PatchStageSpec,
+    pub action: PatchActionSpec,
     /// Version, shown in statuses and audit events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 128))]
     pub version: Option<String>,
-    /// Protected product (`virtualPatches` only).
+    /// Protected product (`VirtualPatches` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 128))]
     pub product: Option<String>,
@@ -73,7 +73,7 @@ pub struct FastWafRuleSetSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(schema_with = "rules_schema")]
     pub rules: Vec<Value>,
-    /// `ipReputation`: IPv4 and IPv6 addresses and networks per category.
+    /// `IPReputation`: IPv4 and IPv6 addresses and networks per category.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(schema_with = "addresses_schema")]
     pub addresses: BTreeMap<String, Vec<String>>,
@@ -111,7 +111,6 @@ fn rules_schema(_: &mut SchemaGenerator) -> Schema {
 
 /// What a rule set holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
 pub enum RuleSetType {
     /// Scored rules.
     #[default]
@@ -119,6 +118,7 @@ pub enum RuleSetType {
     /// A CVE rule pack.
     VirtualPatches,
     /// Address lists.
+    #[serde(rename = "IPReputation")]
     IpReputation,
 }
 
@@ -126,9 +126,9 @@ impl RuleSetType {
     /// CRD spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            RuleSetType::Signatures => "signatures",
-            RuleSetType::VirtualPatches => "virtualPatches",
-            RuleSetType::IpReputation => "ipReputation",
+            RuleSetType::Signatures => "Signatures",
+            RuleSetType::VirtualPatches => "VirtualPatches",
+            RuleSetType::IpReputation => "IPReputation",
         }
     }
 }
@@ -158,7 +158,7 @@ pub fn shown(ns: &str, name: &str) -> String {
 }
 
 impl FastWafRuleSet {
-    /// The native document (`RuleSet`, `VirtualPatchPack` or `IpReputation`). With `stage: count` every pack
+    /// The native document (`RuleSet`, `VirtualPatchPack` or `IpReputation`). With `action: Log` every pack
     /// rule gets `stage: count`.
     pub fn native(&self) -> Value {
         let name = self.metadata.name.clone().unwrap_or_default();
@@ -174,7 +174,7 @@ impl FastWafRuleSet {
         let kind = match self.spec.r#type {
             RuleSetType::Signatures => fastwaf_rules::loader::KIND,
             RuleSetType::VirtualPatches => {
-                if self.spec.stage == PatchStageSpec::Count {
+                if self.spec.action == PatchActionSpec::Log {
                     for r in rules.iter_mut().filter_map(Value::as_object_mut) {
                         r.insert("stage".into(), json!("count"));
                     }
@@ -258,7 +258,7 @@ impl FastWafRuleSet {
             name.unwrap_or(&own),
             FastWafRuleSetSpec {
                 r#type,
-                stage: PatchStageSpec::Block,
+                action: PatchActionSpec::Block,
                 version: text("/metadata/version"),
                 product: (r#type == RuleSetType::VirtualPatches)
                     .then(|| text("/metadata/product"))
@@ -293,7 +293,7 @@ pub fn builtin_packs(settings: &BTreeMap<String, PackSettings>) -> Vec<FastWafRu
             }
             let native: Value = serde_saphyr::from_str(text).ok()?;
             let mut o = FastWafRuleSet::from_native(&native, None).ok()?;
-            o.spec.stage = s.stage;
+            o.spec.action = s.action;
             o.metadata.labels = Some(BTreeMap::from([
                 (LABEL_DEFAULT_PACK.to_owned(), "true".to_owned()),
                 (
@@ -359,7 +359,7 @@ mod tests {
             let loaded = load_virtual_patch_pack_yaml(&doc.bytes, &LoadLimits::default()).unwrap();
             assert!(loaded.is_clean(), "{name}: {:?}", loaded.diagnostics);
             assert_eq!(loaded.pack, direct.unwrap().pack, "{name}");
-            o.spec.stage = PatchStageSpec::Count;
+            o.spec.action = PatchActionSpec::Log;
             let counted =
                 load_virtual_patch_pack_yaml(&o.document().unwrap().bytes, &LoadLimits::default())
                     .unwrap();

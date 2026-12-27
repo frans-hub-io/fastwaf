@@ -5,9 +5,9 @@ the gateway cannot reach the data plane at all.
 
 ## Policy failure mode
 
-`failureMode` is `failClosed` (default) or `failOpen`.
+`failureMode` is `FailClosed` (default) or `FailOpen`.
 
-| Situation | `failClosed` | `failOpen` |
+| Situation | `FailClosed` | `FailOpen` |
 |---|---|---|
 | Request exceeds its CPU budget or the wall-clock ceiling (`budget_exceeded`) | 503 | allowed |
 | No evaluation slot in time: queue full or wait timed out (`overloaded`) | 503 | allowed |
@@ -25,14 +25,14 @@ below), but a restart in a small data plane can still send it requests for a sec
 
 | `noSnapshotAction` | ext_proc (Envoy Gateway, kgateway, Istio) and ext_authz | forward-auth (Traefik, `ExternalAuth`) |
 |---|---|---|
-| `gateway` (default) | FastWAF gives no verdict: the call fails with gRPC `UNAVAILABLE`, so the gateway applies the fail mode it has for the route, exactly as when the data plane is unreachable. `failOpen` routes pass uninspected; `failClosed` routes get the gateway's error | 503 problem with a request id. Traefik returns it to the client (Traefik has no fail-open); a gateway built on Envoy treats a 5xx from the authorization service as an error and applies its own fail mode |
+| `gateway` (default) | FastWAF gives no verdict: the call fails with gRPC `UNAVAILABLE`, so the gateway applies the fail mode it has for the route, exactly as when the data plane is unreachable. `FailOpen` routes pass uninspected; `FailClosed` routes get the gateway's error | 503 problem with a request id. Traefik returns it to the client (Traefik has no fail-open); a gateway built on Envoy treats a 5xx from the authorization service as an error and applies its own fail mode |
 | `failClosed` | 503 problem on every route | 503 problem on every route |
 | `allow` | every route passes uninspected | every route passes uninspected |
 
-With `gateway`, what the client sees on a `failClosed` route is the gateway's own error response, not FastWAF's
+With `gateway`, what the client sees on a `FailClosed` route is the gateway's own error response, not FastWAF's
 problem page:
 
-| Gateway filter | `failClosed` route | `failOpen` route |
+| Gateway filter | `FailClosed` route | `FailOpen` route |
 |---|---|---|
 | ext_proc (`failure_mode_allow: false` / `true`) | Envoy answers 500; the access log's response details are `ext_proc_error_gRPC_error_14{fastwaf_no_snapshot;request_id=<id>}` | passes |
 | gRPC ext_authz (`failure_mode_allow`) | Envoy answers `status_on_error`, 403 unless you set it; details `ext_authz_error` | passes |
@@ -41,7 +41,7 @@ problem page:
 
 The gateway applies the fail mode written in its configuration. The generated glue writes it from the policy's
 `failureMode`; where a gateway cannot express one fail mode per route rule, the glue writes the strictest union
-(`failClosed` if any rule of the target is closed), so such a route fails closed. A gateway object you wrote
+(`FailClosed` if any rule of the target is closed), so such a route fails closed. A gateway object you wrote
 yourself (an ext_authz filter, a kgateway `GatewayExtension`) follows its own setting, and kgateway's default is
 open.
 
@@ -54,7 +54,7 @@ request id) and its counters (Envoy: `ext_proc.<prefix>.failure_mode_allowed` an
 `failure_mode_allowed` and `error`). On forward-auth the event records the 503 that FastWAF answered.
 
 `gateway` is the default because it is the only setting that keeps each route's own failure mode while a pod starts:
-`failClosed` stops `failOpen` routes, `allow` opens `failClosed` routes. Set `failClosed` if every request must be
+`failClosed` stops `FailOpen` routes, `allow` opens `FailClosed` routes. Set `failClosed` if every request must be
 refused before the first snapshot whatever the gateway's fail mode says, for example when gateway objects you wrote
 yourself fail open.
 
@@ -74,7 +74,7 @@ it was delayed, not expensive, since the data plane stops a request that used it
 `budget_exceeded` only when the message deadline is shorter than the CPU budget.
 
 !!! warning "Choose deliberately"
-    `failOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for
+    `FailOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for
     routes where availability matters more than protection, and alert on `fastwaf_failure_mode_applied_total`.
 
 ## The gateway side is always written explicitly
@@ -83,7 +83,7 @@ Gateways have their own defaults, and they differ. Measured behaviour: Envoy Gat
 while kgateway generates `failure_mode_allow: true` when the field is omitted. The generated glue always writes
 the fail mode explicitly (`failOpen: false` unless the effective policy says otherwise). The controller also checks
 kgateway `GatewayExtension`s it did not write: one that sends traffic to the FastWAF data plane fail-open (with
-`failOpen: true` in front of `failClosed` policies, or without the field, which kgateway reads as `true`) is reported
+`failOpen: true` in front of `FailClosed` policies, or without the field, which kgateway reads as `true`) is reported
 with the condition `fastwaf.franshub.io/GatewayFailMode=False` (reason `GatewayFailOpen`) on the affected policies,
 a `Warning` Event and the metric `fastwaf_controller_fail_open_extensions`. See
 [kgateway: your own GatewayExtensions](../gateways/kgateway.md#your-own-gatewayextensions).
@@ -103,9 +103,9 @@ healthy, Envoy balances across all of them):
 
 - A restart in a small data plane (one replica, or one of two while its replacement starts) can leave too few healthy
   hosts for a second or two. Requests that reach the new pod before its first snapshot get `no_snapshot`: with the
-  default `noSnapshotAction: gateway` the gateway applies each route's fail mode, so `failOpen` routes stay
-  available and `failClosed` routes get the gateway's error (see above). Run at least two replicas, with a
-  PodDisruptionBudget, where `failClosed` routes must not see these errors.
+  default `noSnapshotAction: gateway` the gateway applies each route's fail mode, so `FailOpen` routes stay
+  available and `FailClosed` routes get the gateway's error (see above). Run at least two replicas, with a
+  PodDisruptionBudget, where `FailClosed` routes must not see these errors.
 - The active health check comes from the gateway proxy pods to port 9090. If a network policy blocks it, every
   data-plane host fails its health check, Envoy stays in panic mode, and the health check protects nothing: new
   pods get traffic before they are Ready. The chart's own NetworkPolicy allows the check from

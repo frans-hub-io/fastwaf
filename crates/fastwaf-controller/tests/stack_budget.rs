@@ -50,8 +50,8 @@ metadata: {name: gw, namespace: infra}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: public}]
   overrides:
-    mode: strict
-    rateLimits: [{name: owner, key: clientIP, requests: 5, period: 1m}]
+    mode: Strict
+    rateLimits: [{name: owner, key: ClientIP, requests: 5, period: 1m}]
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -59,7 +59,7 @@ metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     openapi:
       sources:
         - name: orders

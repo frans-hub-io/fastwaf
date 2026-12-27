@@ -17,10 +17,10 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
 | CVE rule packs for protected products, shipped with the chart and on by default (`virtualPatchDefaults`, `virtualPatchRefs`); the same rules in both editions, released in signed rule packs | yes | yes |
-| Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `monitor`, `enforce-known` and `strict` modes, type-aware scanning | yes | yes |
+| Positive model from Swagger 2.0, OpenAPI 3.0 and 3.1, several specifications per policy, `Monitor`, `EnforceKnown` and `Strict` modes, type-aware scanning | yes | yes |
 | Specification sources: `FastWafApiSpec`, inline, file | yes | yes |
 | Local rate limiting per data-plane pod (per client address, route), 429 with `Retry-After` | yes | yes |
-| Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | yes | yes |
+| Per-class actions for OpenAPI violations (`Block`, `Log`, `Ignore`) | yes | yes |
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | yes | yes |
 | [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) with rights to tools and token budgets | yes | yes |
 | [IP reputation](guides/ip-reputation.md) with your own address lists, [country and network rules](guides/geo.md), [TLS fingerprint rules](guides/tls-fingerprint.md), [login protection](guides/login-protection.md), [signed webhooks](guides/webhooks.md), [scripts on payment pages](guides/page-scripts.md), [bot protection](guides/bot-protection.md) with a browser challenge, [API discovery](guides/api-discovery.md), [scanning of uploaded files](guides/file-scan.md), [access to own data](guides/access-control.md) by the token of the caller, [CSRF protection and security headers](guides/browser-security.md), [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |

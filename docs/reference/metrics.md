@@ -32,7 +32,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_rate_limit_keys` | gauge | keys held in the pod's local rate-limit key tables |
 | `fastwaf_rate_limit_evictions_total` | counter | keys dropped from a full rate-limit key table while still counting (they start again with a full burst) |
 | `fastwaf_rate_limit_overflow_total` | counter | requests counted in a table's shared overflow bucket because the pod's key budget (`rateLimits.maxKeys`) was spent; see [sizing](../operations/sizing.md) |
-| `fastwaf_rate_limit_no_client_total` | counter | requests without a client address that a `clientIP` or `clientIPAndRoute` limit counted under its shared unknown-client key |
+| `fastwaf_rate_limit_no_client_total` | counter | requests without a client address that a `ClientIP` or `ClientIPAndRoute` limit counted under its shared unknown-client key |
 | `fastwaf_shed_total` | counter | adapter; requests shed over the data plane's own limits: no evaluation slot in time or the message deadline passed while the evaluation waited for CPU (reason `overloaded`), and gRPC streams over `grpc.maxStreams` (refused with `RESOURCE_EXHAUSTED`, the gateway applies its fail mode) |
 | `fastwaf_eval_slots` | gauge | concurrent evaluations allowed (`evaluation.maxConcurrent` or the detected CPUs) |
 | `fastwaf_eval_in_flight` | gauge | evaluations running |

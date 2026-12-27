@@ -464,10 +464,6 @@ pub fn policy_summary(doc: &Value) -> Value {
         (None, Some(m)) => (Some(m), Some("defaults")),
         (None, None) => (None, None),
     };
-    let shadow = doc
-        .pointer("/spec/overrides/shadow")
-        .or_else(|| doc.pointer("/spec/defaults/shadow"))
-        .cloned();
     let targets: Vec<String> = doc
         .pointer("/spec/targetRefs")
         .and_then(Value::as_array)
@@ -527,9 +523,6 @@ pub fn policy_summary(doc: &Value) -> Value {
         "ancestors": ancestors,
     });
     let m = out.as_object_mut().expect("object");
-    if let Some(s) = shadow {
-        m.insert("shadow".into(), s);
-    }
     if stale {
         m.insert("statusStale".into(), json!(true));
     }
@@ -961,10 +954,10 @@ metadata: {name: shop-baseline, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: Gateway, name: public}]
   defaults:
-    mode: monitor
+    mode: Monitor
     signatures: {detectionParanoia: 2, blockingParanoia: 2}
   overrides:
-    failureMode: failClosed
+    failureMode: FailClosed
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -972,7 +965,7 @@ metadata: {name: orders-api, namespace: shop}
 spec:
   targetRefs: [{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}]
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     exclusions:
       - {name: search-box, comment: "search box takes free text", families: [sqli, rce], fields: ["/query/q"]}
 "#;
@@ -989,7 +982,7 @@ spec:
         let doc = json!({
             "metadata": {"name": "orders-api", "namespace": "shop", "generation": 3},
             "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "HTTPRoute", "name": "orders", "sectionName": "create"}],
-                     "defaults": {"mode": "monitor"}, "overrides": {"mode": "strict", "shadow": true}},
+                     "defaults": {"mode": "Monitor"}, "overrides": {"mode": "Strict"}},
             "status": {"ancestors": [{"ancestorRef": {"kind": "Gateway", "name": "public", "namespace": "shop"},
                 "controllerName": "fastwaf.franshub.io/controller",
                 "conditions": [{"type": "Accepted", "status": "True", "reason": "Accepted", "message": "", "observedGeneration": 2, "lastTransitionTime": "2026-12-01T00:00:00Z"}]}]},
@@ -1001,9 +994,8 @@ spec:
         assert_eq!(r["policies"][0]["state"], "pending");
         assert!(r["policies"][0]["mode"].is_null());
         let p = &r["policies"][1];
-        assert_eq!(p["mode"], "strict");
+        assert_eq!(p["mode"], "Strict");
         assert_eq!(p["modeFrom"], "overrides");
-        assert_eq!(p["shadow"], true);
         assert_eq!(p["targets"][0], "HTTPRoute orders/create");
         assert_eq!(p["state"], "accepted");
         assert_eq!(p["statusStale"], true);
@@ -1102,7 +1094,7 @@ spec:
         .unwrap();
         assert_eq!(v["valid"], true, "{v}");
         assert_eq!(v["policies"].as_array().unwrap().len(), 2);
-        let bad = MANIFESTS.replace("mode: enforce-known", "mode: block");
+        let bad = MANIFESTS.replace("mode: EnforceKnown", "mode: Block");
         let v = validate_policy(ValidateArgs {
             policy: bad,
             specs: None,

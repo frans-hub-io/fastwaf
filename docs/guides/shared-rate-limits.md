@@ -12,7 +12,7 @@ spec:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
   defaults:
     rateLimits:
-      - {name: login, key: clientIP, requests: 20, period: 1m, distributed: true}
+      - {name: login, key: ClientIP, requests: 20, period: 1m, distributed: true}
 ```
 
 The same field in [`protocols.ai.llm.tokenBudgets`](ai-traffic.md#token-budgets) counts LLM tokens over all pods. Pods exchange

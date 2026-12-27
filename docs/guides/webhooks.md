@@ -36,22 +36,22 @@ spec:
       endpoints:
         - name: payments
           paths: ["/hooks/stripe"]
-          sender: stripe
-          secret: {name: shop-webhooks, keys: [stripe]}
+          sender: Stripe
+          mountedSecret: {name: shop-webhooks, keys: [stripe]}
         - name: code
           paths: ["/hooks/github"]
-          sender: github
-          secret: {name: shop-webhooks, keys: [github]}
+          sender: GitHub
+          mountedSecret: {name: shop-webhooks, keys: [github]}
 ```
 
 | `sender` | Signature | Signs the time |
 |---|---|---|
-| `github` | `X-Hub-Signature-256` | no |
-| `shopify` | `X-Shopify-Hmac-Sha256` | no |
-| `slack` | `X-Slack-Signature` | yes |
-| `standard` | [Standard Webhooks](https://www.standardwebhooks.com/) with a shared secret (`webhook-signature`, or `svix-signature`) | yes |
-| `stripe` | `Stripe-Signature` | yes |
-| `custom` | an HMAC in a header, see below | with `timestampHeader` |
+| `GitHub` | `X-Hub-Signature-256` | no |
+| `Shopify` | `X-Shopify-Hmac-Sha256` | no |
+| `Slack` | `X-Slack-Signature` | yes |
+| `Standard` | [Standard Webhooks](https://www.standardwebhooks.com/) with a shared secret (`webhook-signature`, or `svix-signature`) | yes |
+| `Stripe` | `Stripe-Signature` | yes |
+| `Custom` | an HMAC in a header, see below | with `timestampHeader` |
 
 Every request to a path of an endpoint needs a signature, whatever its method. `paths` are [path patterns](../concepts/path-patterns.md).
 
@@ -104,11 +104,11 @@ it in the pods.
 |---|---|---|
 | no signature, a wrong one, or several | 401 | `webhook.signature` |
 | the signed time is too far off | 401 | `webhook.timestamp` |
-| the body is larger than `bodyLimits.maxBodyBytes` with `oversizeAction: allowUninspected`, or the gateway did not send all of it | 401 | `webhook.body` |
+| the body is larger than `bodyLimits.maxBodyBytes` with `oversizeAction: AllowUninspected`, or the gateway did not send all of it | 401 | `webhook.body` |
 | none of the keys is mounted or usable | 401 | `webhook.secret` |
 | the same delivery again | 403 | `webhook.replay` |
 
-`action: log` records a finding `webhooks.<name>` instead. In the policy mode `monitor` nothing is refused either.
+`action: Log` records a finding `webhooks.<name>` instead. In the policy mode `Monitor` nothing is refused either.
 
 Behind [Traefik](../gateways/traefik.md) and other gateways that do not pass responses to FastWAF, signatures and times
 are checked, but deliveries are not remembered. The status of the policy says so.

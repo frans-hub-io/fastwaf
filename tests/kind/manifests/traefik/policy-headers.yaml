@@ -9,13 +9,13 @@ spec:
       kind: HTTPRoute
       name: other
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     virtualPatchDefaults: false
     signatures:
       enabled: false
     staticRules:
       - name: deny-admin
-        action: deny
+        action: Block
         comment: kind matrix headers-only check
         match:
           paths:

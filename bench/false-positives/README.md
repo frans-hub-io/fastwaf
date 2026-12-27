@@ -12,7 +12,7 @@ policy and count what FastWAF answered.
 | `wcp-shard.py` | Splits a set into gzip JSON Lines shards, so a small pod can send it without the zip |
 | `summary.py` | 403 rate, any-block rate, all outcomes, spread over recordings and sites; malicious-set block rate |
 | `echo.py` | Backend that answers 200 to everything, with Nagle's algorithm off |
-| `policy-default-profile.yaml` | The policy for `run.sh`: the default profile (`enforce-known`, embedded CRS v4.31.0, paranoia level 1, every other setting at its default) |
+| `policy-default-profile.yaml` | The policy for `run.sh`: the default profile (`EnforceKnown`, embedded CRS v4.31.0, paranoia level 1, every other setting at its default) |
 | `k8s/route-policy.yaml`, `k8s/sender.yaml` | An HTTPRoute and FastWafPolicy with the same profile, and a sender pod, for a run through a gateway in a cluster |
 
 Python 3.9 or later with only the standard library, `curl`, and for the local run an Envoy 1.40.x binary.

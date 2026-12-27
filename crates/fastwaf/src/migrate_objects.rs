@@ -504,7 +504,7 @@ fn keys_of(docs: &[Value], path: &str) -> BTreeMap<Name, BTreeSet<String>> {
 
 /// Drops what the API server set on an object read with `kubectl get -o yaml`: applied again, the old
 /// `resourceVersion` is a conflict.
-fn strip_server_fields(d: &mut Value) {
+pub(crate) fn strip_server_fields(d: &mut Value) {
     if let Some(o) = d.as_object_mut() {
         o.remove("status");
     }

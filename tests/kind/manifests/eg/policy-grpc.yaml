@@ -9,10 +9,10 @@ spec:
       kind: GRPCRoute
       name: grpc
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     staticRules:
       - name: deny-admin-service
-        action: deny
+        action: Block
         comment: kind matrix GRPCRoute mapping check
         match:
           paths:

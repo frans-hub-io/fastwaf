@@ -232,7 +232,7 @@ are the same as in the FastMock and FastProof MCP servers: snake_case tool names
 | `name` | string | only policies whose name contains this text |
 
 Each policy has `namespace`, `name`, `generation`, `mode` and `modeFrom` (`overrides` or `defaults`; `null` when the
-policy sets no mode and inherits it), `shadow` when set, `targets`, `state` (`programmed`, `accepted`, `conflicted`,
+policy sets no mode and inherits it), `targets`, `state` (`programmed`, `accepted`, `conflicted`,
 `target_not_found`, `license_required`, `invalid`, or `pending` before the controller wrote a status), `ancestors` with
 their conditions (see [Conditions and reasons](../reference/conditions.md)), `statusStale: true` when a condition was
 written for an older generation, and the status `openapi`, `virtualPatchPacks` and `warnings`.
@@ -283,8 +283,8 @@ contributor first), `contributors` with their state in the cluster and offline a
 An unmapped route has `bound: false`, the reason and the installation's unmapped action. Offline, routes count as
 accepted by the Gateways they name; the controller in the cluster also waits for the gateway's own route status.
 
-Example (`{"route": "httproute/shop/orders"}`, a Gateway policy `shop-baseline` with `mode: monitor` under a route
-policy `orders-api` with `mode: enforce-known` and one exclusion; `effective` shortened):
+Example (`{"route": "httproute/shop/orders"}`, a Gateway policy `shop-baseline` with `mode: Monitor` under a route
+policy `orders-api` with `mode: EnforceKnown` and one exclusion; `effective` shortened):
 
 ```json
 {
@@ -389,11 +389,11 @@ Example (the `orders-api` policy alone; `status` left out):
 }
 ```
 
-With `mode: block` and an unknown key in an exclusion, the same call answers `"valid": false` with:
+With `mode: Blocking` and an unknown key in an exclusion, the same call answers `"valid": false` with:
 
 ```json
 "schemaErrors": [
-  {"path": "spec.defaults.mode", "message": "must be one of \"monitor\", \"enforce-known\", \"strict\""},
+  {"path": "spec.defaults.mode", "message": "must be one of \"Monitor\", \"Shadow\", \"EnforceKnown\", \"Strict\""},
   {"path": "spec.defaults.exclusions[0].oops", "message": "unknown field"}
 ]
 ```

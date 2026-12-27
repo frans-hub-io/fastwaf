@@ -224,17 +224,17 @@ spec:
     - kind: TLSRoute
       name: mqtts
   mqtt:
-    default: DENY
+    default: Deny
     clients:
       denyIds: []
     rules:
       - name: allow-test-topics
-        action: ALLOW
-        operations: [PUBLISH, SUBSCRIBE, DELIVER, WILL]
+        action: Allow
+        operations: [Publish, Subscribe, Deliver, Will]
         topics: ["t/#", "big/#", "lat/#", "soak/#", "rr/#", "cl/#"]
       - name: toggled
-        action: DENY
-        operations: [PUBLISH]
+        action: Deny
+        operations: [Publish]
         topics: ["unrelated/0"]
     maxQos: 2
     allowRetain: true

@@ -15,7 +15,7 @@ A policy with any other form is refused.
 
 FastWAF compares the [normalized](pipeline.md#normalization) path. A field that turns a protection on or restricts
 clients ignores letter case and a slash at the end, and covers every way in which servers may read the path. A field
-that relaxes a protection (`exclusions`, `csrf.exemptPaths`, the action `allow` of `botProtection`) covers only the
+that relaxes a protection (`exclusions`, `csrf.exemptPaths`, the action `Allow` of `botProtection`) covers only the
 exact path.
 
 `staticRules[].match.paths` has the form of the Gateway API instead: a `type` (`Exact`, `PathPrefix` or

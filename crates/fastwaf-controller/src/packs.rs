@@ -495,7 +495,7 @@ mod tests {
         s.virtual_patches = Some(vec![VirtualPatchSpec {
             id: "strapi-0001".into(),
             comment: "local copy in count".into(),
-            stage: Some(crate::crd::PatchStageSpec::Count),
+            action: Some(crate::crd::PatchActionSpec::Log),
             rule: PatchRuleSpec {
                 targets: vec!["query.names".into()],
                 r#match: serde_json::json!({"contains": "x"}),
@@ -715,7 +715,7 @@ mod tests {
             virtual_patches: Some(vec![VirtualPatchSpec {
                 id: "strapi-0001".into(),
                 comment: "local copy in count".into(),
-                stage: Some(crate::crd::PatchStageSpec::Count),
+                action: Some(crate::crd::PatchActionSpec::Log),
                 rule: PatchRuleSpec {
                     targets: vec!["query.names".into()],
                     r#match: serde_json::json!({"contains": "x"}),

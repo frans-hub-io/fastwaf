@@ -15,7 +15,7 @@ Every run uses Gateway API v1.7.0 standard CRDs, the echo backend from the Gatew
 conformance images, a curl pod and a fortio pod (images pinned by digest), the FastWAF chart from
 `deploy/helm/fastwaf` (Community, NetworkPolicy on, `gatewaySelectors` for that gateway's proxy
 pods) and one `FastWafPolicy`: CRS on, an OpenAPI spec from a FastWafApiSpec for `/api/*` in
-`enforce-known`, a 64 KiB body limit. It targets the HTTPRoute `web` (host `www.example.com`);
+`EnforceKnown`, a 64 KiB body limit. It targets the HTTPRoute `web` (host `www.example.com`);
 on Istio it targets the Gateway and a second, route-level policy is added in the gateway checks.
 
 ## Requirements
@@ -66,7 +66,7 @@ allowed; SQLi in the query and in a JSON body blocked with `403 application/prob
 same request id in the `x-request-id` header, the body and the data-plane audit line; HTML block
 page for browsers; client-sent `x-request-id` not adopted; OpenAPI conforming request allowed and
 violations (type, query parameter) blocked and an unknown endpoint under `/api` left to signatures
-(`enforce-known`); body under and over the policy limit, above the gateway buffer and with an attack
+(`EnforceKnown`); body under and over the policy limit, above the gateway buffer and with an attack
 in the last form field of a 60 KB body; a benign 1.5 KB HTML string in a JSON field; WebSocket
 upgrade with one echoed frame and a handshake blocked by FastWAF; unmapped route on the baseline policy; one of two data-plane replicas killed
 under light load; policy update under load without dropped requests; data plane scaled to zero

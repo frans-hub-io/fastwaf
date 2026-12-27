@@ -354,7 +354,7 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
         for (path, set) in [
             ("protocols.graphql", p.graphql.is_some()),
             ("protocols.grpc", p.grpc.is_some()),
-            ("protocols.websocket", p.websocket.is_some()),
+            ("protocols.webSocket", p.web_socket.is_some()),
             ("protocols.ai", p.ai.is_some()),
         ] {
             if set {
@@ -576,7 +576,7 @@ mod tests {
                 }),
                 rate_limits: Some(vec![RateLimitSpec {
                     name: "r".into(),
-                    key: "clientIP".into(),
+                    key: crate::crd::RateLimitKeySpec::ClientIp,
                     requests: 1,
                     distributed: Some(true),
                     ..Default::default()

@@ -576,6 +576,9 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::Migrate {
             command: crate::migrate::MigrateCommand::ConfigMaps(args),
         } => crate::migrate_objects::run_config_maps(&args),
+        Command::Migrate {
+            command: crate::migrate::MigrateCommand::V1beta1(args),
+        } => crate::migrate_v1beta1::run_v1beta1(&args),
         Command::Glue(args) => crate::compile_cmd::run_glue(&args),
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),

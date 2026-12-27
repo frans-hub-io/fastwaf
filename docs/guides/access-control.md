@@ -44,7 +44,7 @@ spec:
         paths: ["/api/orders/{orderId}", "/api/invoices/{invoiceId}"]
         objects: 100
         period: 10m
-        action: block
+        action: Block
 ```
 
 ## Who the caller is
@@ -85,7 +85,7 @@ Every rule for the path and method of a request applies, and each must be satisf
 | `methods` | default: all but `OPTIONS`. Leave it out unless a rule is about particular methods |
 | `require` | conditions on the token; all must hold |
 | `unless` | callers the rule does not restrict; one condition is enough |
-| `action` | `block` (default, 403) or `log` |
+| `action` | `Block` (default, 403) or `Log` |
 
 A condition names a `claim`, or gives a JSON pointer such as `/realm_access/roles`, and what it must be equal to:
 
@@ -107,7 +107,7 @@ A Gateway owner who sets rules in `overrides` sets `callerIdentity` there too: s
 
 `enumeration` limits how many different objects one caller asks for in a `period` (default 10 minutes). An object is what
 the `{name}` segments of a path hold. The caller is the subject of a valid token, else the client address. An object that
-the caller already had in the period stays reachable; one more gives the `action`: `log`, `tag`, `score`, or `block`, which
+the caller already had in the period stays reachable; one more gives the `action`: `Log`, `Tag`, `Score`, or `Block`, which
 answers 429 with `Retry-After`. It works without rules and without `callerIdentity`.
 
 Every pod counts on its own.
@@ -118,6 +118,6 @@ FastWAF knows the token and the request, not the data of the application. When t
 the token, such as an order number, a rule cannot tell whose order it is: use `enumeration`, and let the application check
 the owner.
 
-Start with `action: log`, look at the findings `access-control.<name>` in the [audit log](../reference/audit-log.md) or
-with [`fastwaf watch`](../operations/watch.md), then change to `block`. A static `allow` rule does not switch access rules
+Start with `action: Log`, look at the findings `access-control.<name>` in the [audit log](../reference/audit-log.md) or
+with [`fastwaf watch`](../operations/watch.md), then change to `Block`. A static `Allow` rule does not switch access rules
 off.

@@ -35,11 +35,11 @@ the maxima either; the chart refuses to render otherwise.
 |---|---|---|
 | `maxConnections` | `limits.maxConnections` | `1000000` |
 | `maxConnectionsPerSource` | `limits.maxConnectionsPerSource` | `1000000` |
-| `idleTimeoutMs` | `limits.idleTimeoutMs` | `86400000` |
-| `writeStallTimeoutMs` | `limits.writeStallTimeoutMs` | `600000` |
+| `idleTimeoutMs` | `limits.idleTimeout` | `86400000` |
+| `writeStallTimeoutMs` | `limits.writeStallTimeout` | `600000` |
 | `udpMaxSessions` | `udp.maxSessions` | `1000000` |
 | `udpMaxSessionsPerSource` | `udp.maxSessionsPerSource` | `1000000` |
-| `udpIdleTimeoutMs` | `udp.idleTimeoutMs` | `3600000` |
+| `udpIdleTimeoutMs` | `udp.idleTimeout` | `3600000` |
 | `udpMaxDatagramBytes` | `udp.maxDatagramBytes` | `65507` |
 | `udpReplyRatio` | `udp.replyRatio` | `3` |
 | `udpReplyAllowanceBytes` | `udp.replyAllowanceBytes` | `4096` |
@@ -80,18 +80,18 @@ allow more.
 | `maxConnections` | integer | `10000` | 1 to 1 000 000 | Open connections per listener. When the listener is full, a silent or idle connection is closed for the new one; without one, the new connection is refused (`listener_full`). See [Full listeners](../operations/limits.md#full-listeners). |
 | `maxConnectionsPerSource` | integer | `256` | 1 to 1 000 000, at most `maxConnections` | Open connections per source address, IPv6 per /64 (`source_full`). |
 | `connectionRatePerSource.requests` | integer | none | required in the object; at least 1 | New connections (UDP: new sessions) per period and source address (`limited`). |
-| `connectionRatePerSource.periodMs` | integer | | required; 1 to 86 400 000 | |
+| `connectionRatePerSource.period` | duration | | required; `1ms` to `24h` | |
 | `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
-| `allowCidrs` | []string | any | minItems 1; maxItems 64; CIDRs | Only these sources are accepted. Checked right after accept, before the TLS handshake. |
-| `denyCidrs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCidrs`. |
-| `idleTimeoutMs` | integer | `600000` (10 min) | 1000 to 86 400 000 | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a [full listener](../operations/limits.md#full-listeners), a connection may make room for a new one after half of this time, at most 90 seconds, and after 10 seconds when the listener stays full. |
-| `writeStallTimeoutMs` | integer | `30000` | 1000 to 600 000 | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time. |
+| `allowCIDRs` | []string | any | minItems 1; maxItems 64; CIDRs | Only these sources are accepted. Checked right after accept, before the TLS handshake. |
+| `denyCIDRs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCIDRs`. |
+| `idleTimeout` | duration | `10m` | `1s` to `24h` | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a [full listener](../operations/limits.md#full-listeners), a connection may make room for a new one after half of this time, at most 90 seconds, and after 10 seconds when the listener stays full. |
+| `writeStallTimeout` | duration | `30s` | `1s` to `10m` | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time. |
 | `maxSilentConnectionsPerSource` | integer | `16` | 1 to 1 000 000 | A source (IPv4 address or IPv6 /64) keeps at most this many silent connections (no byte in either direction yet) per listener and proxy pod. A new connection beyond it closes the source's oldest silent connection once that one has been silent for 2 seconds (`evicted`). Raise it when many clients reach the Gateway from one address, for example behind a NAT or a load balancer that does not keep the client address. |
 | `maxMemoryPercentPerSource` | integer | `25` | 1 to 100 | Percent of the pod's [memory budget](../operations/limits.md#memory) that the HTTP requests of one client (IPv4 address or IPv6 /64) may hold: bodies, HTTP/2 and HTTP/3 streams, and WebSocket messages. A request that needs more gets 503. 100 sets no limit. |
 | `socketBufferBytes` | integer | `32768` | 4096 to 4 194 304 | `SO_SNDBUF` and `SO_RCVBUF` the proxy asks for on the listener's accepted client sockets and its upstream TCP sockets, and `SO_RCVBUF` on the upstream sockets of UDP sessions. The kernel doubles the value (the default gives 64 KiB per buffer). Kernel buffers are bounded, not reserved from the pod memory budget. |
 
-`allowCidrs`, `denyCidrs` and `connectionRatePerSource` also apply to UDP listeners (per new session). A change to
-`allowCidrs` or `denyCidrs` also closes open connections whose source the new lists refuse (see
+`allowCIDRs`, `denyCIDRs` and `connectionRatePerSource` also apply to UDP listeners (per new session). A change to
+`allowCIDRs` or `denyCIDRs` also closes open connections whose source the new lists refuse (see
 [Policy freshness](../policy-freshness.md)).
 
 ## spec.udp
@@ -100,7 +100,7 @@ allow more.
 |---|---|---|---|---|
 | `maxSessions` | integer | `10000` | 1 to 1 000 000 | Sessions per listener. When the listener is full, an unconfirmed session, else a confirmed one that has been idle for a while, is closed for a new one; without one, the new session is refused (`listener_full`). See [Full listeners](../operations/limits.md#full-listeners). |
 | `maxSessionsPerSource` | integer | `64` | 1 to 1 000 000, at most `maxSessions` | Sessions per source address. |
-| `idleTimeoutMs` | integer | `30000` | 1000 to 3 600 000 | A session without a datagram for this long ends. On a [full listener](../operations/limits.md#full-listeners), a confirmed session may make room for a new one after half of this time, at most 30 seconds, and after 2 seconds when the listener stays full. |
+| `idleTimeout` | duration | `30s` | `1s` to `1h` | A session without a datagram for this long ends. On a [full listener](../operations/limits.md#full-listeners), a confirmed session may make room for a new one after half of this time, at most 30 seconds, and after 2 seconds when the listener stays full. |
 | `maxDatagramBytes` | integer | `8192` | 1 to 65 507 | Larger datagrams are dropped. |
 | `maxUnconfirmedSessions` | integer | `0` in the chart: a quarter of `maxSessions`, at least 1 | 1 to 1 000 000, at most `maxSessions` | Unconfirmed sessions per listener and proxy pod. A session is confirmed once the client sends a datagram after the backend's first reply. When the cap is full, a new session closes the oldest unconfirmed one (`evicted`), first of a source that holds more than 16 of them; while the cap is full, no confirmed session is closed for a new one. |
 | `replyRatio` | integer | `3` | 1 to 100 | Bytes sent to a client are at most `replyRatio` times the bytes received from it, plus `replyAllowanceBytes`. Before the session is confirmed, the cap is the smaller of 3 and `replyRatio` times the bytes received, with no allowance. |
@@ -112,11 +112,11 @@ These fields are alpha and may change. Timeouts are in milliseconds.
 
 | Field | Type | Default | Constraints | Description |
 |---|---|---|---|---|
-| `timeouts.requestHeaderMs` | integer | `10000` | 1 to 86 400 000 | From the first byte of a request to the end of its header fields. |
-| `timeouts.bodyIdleMs` | integer | `30000` | 1 to 86 400 000 | The longest pause while a request body is read. |
-| `timeouts.keepAliveMs` | integer | `60000` | 1 to 86 400 000 | A connection without a request in progress is closed after this long. |
-| `timeouts.requestMs` | integer | `0` | 0 to 86 400 000 | The whole request, for rules without `timeouts.request`; 0 is no limit. |
-| `timeouts.backendRequestMs` | integer | `0` | at most `requestMs`, unless that is 0 | One request to a backend, for rules without `timeouts.backendRequest`; 0 is no limit. |
+| `timeouts.requestHeader` | duration | `10s` | `1ms` to `24h` | From the first byte of a request to the end of its header fields. |
+| `timeouts.bodyIdle` | duration | `30s` | `1ms` to `24h` | The longest pause while a request body is read. |
+| `timeouts.keepAlive` | duration | `1m` | `1ms` to `24h` | A connection without a request in progress is closed after this long. |
+| `timeouts.request` | duration | `0s` | `0s` to `24h` | The whole request, for rules without `timeouts.request`; `0s` is no limit. |
+| `timeouts.backendRequest` | duration | `0s` | at most `request`, unless that is `0s` | One request to a backend, for rules without `timeouts.backendRequest`; `0s` is no limit. |
 | `http2.maxConcurrentStreams` | integer | `100` | 1 to 1000 | Open streams per connection. |
 | `http2.streamWindowBytes` | integer | `65535` | 65 535 to 16 777 216 | Receive window of one stream. |
 | `http2.connectionWindowBytes` | integer | `1048576` | 65 535 to 16 777 216 | Receive window of one connection. |
@@ -137,7 +137,7 @@ Memory of each proxy for responses. Without it, the `cache` of a [`FastWafRouteP
 | `enabled` | boolean | `true` | | `false` on a listener undoes the cache of the Gateway. |
 | `maxBytes` | integer | `67108864` | 1 to 1 073 741 824 | Memory for responses. |
 | `maxEntryBytes` | integer | `1048576` | at most `maxBytes` | The largest response that is stored. |
-| `maxTtlSeconds` | integer | `86400` | 1 to 2 592 000 | No response is served from the cache for longer. |
+| `maxTTL` | duration | `24h` | `1s` to `720h`, whole seconds | No response is served from the cache for longer. |
 
 The memory is taken from the budget of the proxy, which is 70 % of its memory limit. The caches of all listeners of a
 Gateway may use half of that budget together. A cache that does not fit is left out, and the message of the policy
@@ -154,7 +154,7 @@ the cache.
 | `maxConnections` | integer | `1000` | 1 to 100 000 | Open HTTP/3 connections of the port per proxy; `limits.maxConnections` applies as well. Each one reserves about 900 KiB of the memory budget. |
 | `maxConcurrentStreams` | integer | `100` | 1 to 1000 | Open requests per connection. |
 | `advertisedPort` | integer | the port of the listener | 1 to 65 535 | The port in `Alt-Svc`, when clients reach the listener through another one. |
-| `advertisedSeconds` | integer | `86400` | 0 to 31 536 000 | How long clients may remember the offer. With 0 no `Alt-Svc` is sent. |
+| `advertisedFor` | duration | `24h` | `0s` to `8760h`, whole seconds | How long clients may remember the offer. With `0s` no `Alt-Svc` is sent. |
 
 When a `UDP` listener of the Gateway has the port, it keeps it: the HTTPS listener is served without HTTP/3, and the
 message of the policy names the UDP listener. On a port with several HTTPS listeners, `maxConnections` is the highest
@@ -206,10 +206,10 @@ spec:
     - kind: Gateway
       name: edge
   limits:
-    denyCidrs: ["203.0.113.0/24"]
+    denyCIDRs: ["203.0.113.0/24"]
   udp:
     maxSessionsPerSource: 16
-    idleTimeoutMs: 10000
+    idleTimeout: 10s
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafListenerPolicy
@@ -226,9 +226,9 @@ spec:
     maxConnectionsPerSource: 20
     connectionRatePerSource:
       requests: 5
-      periodMs: 1000
+      period: 1s
       burst: 10
-    idleTimeoutMs: 600000
+    idleTimeout: 10m
 ```
 
 The `mqtts` listener gets the caps of `edge-mqtts` and the deny list of `edge-defaults`.

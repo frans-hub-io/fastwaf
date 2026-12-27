@@ -17,7 +17,7 @@
 //! `SecRequestBodyLimit`, `SecRequestBodyLimitAction`, and the CRS `Include`.
 //!
 //! The bundled `modsecurity.conf` of ingress-nginx runs `SecRuleEngine DetectionOnly`, so an
-//! Ingress without `SecRuleEngine On` becomes `mode: monitor`.
+//! Ingress without `SecRuleEngine On` becomes `mode: Monitor`.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -57,6 +57,8 @@ pub enum MigrateCommand {
     /// Turn manifests that keep documents in ConfigMaps into FastWafApiSpec and FastWafRuleSet
     /// objects.
     ConfigMaps(crate::migrate_objects::ConfigMapsArgs),
+    /// Rewrite FastWAF manifests of 0.4 (v1alpha1) into the current format (v1beta1).
+    V1beta1(crate::migrate_v1beta1::V1beta1Args),
 }
 
 /// How generated policies name their HTTPRoutes.
@@ -861,7 +863,7 @@ pub fn translate(
                 source: source.clone(),
                 line: None,
                 item: "SecRuleEngine (not set)".into(),
-                reason: "the modsecurity.conf bundled with ingress-nginx runs DetectionOnly; translated as mode: monitor".into(),
+                reason: "the modsecurity.conf bundled with ingress-nginx runs DetectionOnly; translated as mode: Monitor".into(),
             });
         }
         let crs = crs_setting || c.crs_included;
@@ -1092,7 +1094,7 @@ pub(crate) fn report_text(items: &[ReportItem]) -> String {
     out
 }
 
-fn yaml(documents: &[Value]) -> Result<String, String> {
+pub(crate) fn yaml(documents: &[Value]) -> Result<String, String> {
     let mut text = String::new();
     for d in documents {
         text.push_str("---\n");

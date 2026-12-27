@@ -11,7 +11,7 @@ findings are known (or earlier with early blocking).
 | signature, severity `error` | 4 |
 | signature, severity `warning` | 3 |
 | signature, severity `notice` | 2 |
-| OpenAPI violation | `openapi.violationScores.<class>` (default 5) |
+| OpenAPI violation | `openapi.violations.<class>.score` (default 5) |
 
 One signature finding is counted per rule per request (the first matching field). Findings of rules above
 `blockingParanoia` are logged but add nothing.
@@ -32,12 +32,12 @@ reaches the threshold, so the body is not read. Without it, the decision waits f
 
 ## Hard failures bypass scoring
 
-Protocol violations, limit and parse errors, static deny rules, `block`-stage virtual patches and rate limits
+Protocol violations, limit and parse errors, static `Block` rules, virtual patches with the action `Block` and rate limits
 block immediately with their own status; they do not depend on the threshold.
 
 ## What the decision looks like
 
-| Score | Mode `enforce-known` / `strict` | Mode `monitor` |
+| Score | Mode `EnforceKnown` / `Strict` | Mode `Monitor` |
 |---|---|---|
 | 0 | allow | allow |
 | above 0, below threshold | allow, audit event `action: log` | same |

@@ -5,7 +5,7 @@ They tune the [positive model](../concepts/positive-model.md) per operation or p
 
 | Extension | Where | Value | Effect |
 |---|---|---|---|
-| `x-fastwaf-mode` | path item, operation | `monitor`, `enforce-known`, `strict` | policy mode for the operation's requests |
+| `x-fastwaf-mode` | path item, operation | `Monitor`, `EnforceKnown`, `Strict` | policy mode for the operation's requests |
 | `x-fastwaf-max-body` | path item, operation | bytes, 1 to 16Mi: an integer or a quantity (`64Ki`, `2Mi`, `500k`) | body limit of the operation, instead of `bodyLimits.maxBodyBytes` |
 | `x-fastwaf-rate-limit` | path item, operation | the `name` of a `rateLimits` entry (1 to 63 characters) | a rate limit of the operation's own |
 | `x-fastwaf-skip-signatures` | path item, operation, parameter, schema | `true` or `false` | signatures do not inspect the operation or the value |
@@ -32,14 +32,14 @@ paths:
   /legacy/search:
     get:
       operationId: legacySearch
-      x-fastwaf-mode: monitor
+      x-fastwaf-mode: Monitor
 ```
 
 After route matching, the operation's mode replaces the policy mode for that request (see
-[Modes](../concepts/positive-model.md#modes)): `monitor` logs what would be blocked, `strict` also treats undeclared query
+[Modes](../concepts/positive-model.md#modes)): `Monitor` logs what would be blocked, `Strict` also treats undeclared query
 parameters as violations. Steps before route matching (static rules, virtual patches on the
-headers, protocol checks, header limits and the policy's `rateLimits`) follow the policy mode. A `shadow` policy stays
-in shadow.
+headers, protocol checks, header limits and the policy's `rateLimits`) follow the policy mode. A policy in the mode `Shadow` stays
+in it.
 
 ## x-fastwaf-max-body
 
@@ -64,8 +64,8 @@ kind: FastWafPolicy
 spec:
   defaults:
     rateLimits:
-      - {name: login, key: clientIP, requests: 5, period: 1m}
-      - {name: per-client, key: clientIP, requests: 100}
+      - {name: login, key: ClientIP, requests: 5, period: 1m}
+      - {name: per-client, key: ClientIP, requests: 100}
 ```
 
 ```yaml
@@ -77,15 +77,15 @@ paths:
 ```
 
 The extension names an entry of the policy's `rateLimits`. That entry then counts only the requests of the operations
-that name it, each operation on its own, under the entry's `key` (for `clientIP`: each client per operation); it no
+that name it, each operation on its own, under the entry's `key` (for `ClientIP`: each client per operation); it no
 longer counts other requests. The other entries keep applying to every request.
 
 - **Order.** The policy's limits run first, before route matching ([Rate limits](../concepts/pipeline.md#rate-limits));
   the operation's limit runs right after the request is matched to the operation. The first limit that refuses the
-  request decides it, and a limit after it does not count the request. A static `allow` does not skip it.
+  request decides it, and a limit after it does not count the request. A static `Allow` does not skip it.
 - **Outcome.** The same as a policy limit: reason `rate_limited`, 429 with `Retry-After`, the audit event's `hardContext`
   with kind `rateLimit` and the entry's `name`, `fastwaf_rate_limited_total` with that `limit` label. The operation's
-  `x-fastwaf-mode` applies: in `monitor` the request passes and is logged with `wouldBe: block`.
+  `x-fastwaf-mode` applies: in `Monitor` the request passes and is logged with `wouldBe: block`.
 - **Memory.** One key table per entry, shared by the operations that name it, within `rateLimits.maxKeysPerLimit` and
   the pod's `rateLimits.maxKeys` budget ([sizing](../operations/sizing.md#rate-limits-and-replicas)).
 - **Unknown name.** When the effective policy (merged with Gateway and listener policies) has no entry of that name, the

@@ -79,14 +79,14 @@ spec:
     - kind: TLSRoute
       name: client-certs
   mqtt:
-    default: DENY
+    default: Deny
     identity:
       source: CN
       bindClientId: true
     rules:
       - name: allow-test-topics
-        action: ALLOW
-        operations: [PUBLISH, SUBSCRIBE, DELIVER]
+        action: Allow
+        operations: [Publish, Subscribe, Deliver]
         topics: ["t/#"]
 EOF
 wait_programmed client-certs 180 || { row "Gateway with client certificate validation is programmed" no yes FAIL; gate_end "Client certificate gate"; exit 1; }

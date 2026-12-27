@@ -36,7 +36,7 @@ paths:
           description: ok
     post:
       operationId: createPet
-      x-fastwaf-mode: strict
+      x-fastwaf-mode: Strict
       x-fastwaf-max-body: 64Ki
       security:
         - bearer: []

@@ -44,12 +44,12 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: Gateway, name: public}
   defaults:
-    mode: monitor
-    failureMode: failClosed
+    mode: Monitor
+    failureMode: FailClosed
     blockResponse: {status: 403}
     bodyLimits:
       maxBodyBytes: 1Mi
-      oversizeAction: block
+      oversizeAction: Block
       decompression: {maxRatio: 50}
     limits:
       maxHeaders: 80
@@ -62,20 +62,20 @@ spec:
       disabledRules: ["920350"]
     staticRules:
       - name: deny-scanner
-        action: deny
+        action: Block
         comment: known scanner
         match:
           headers:
             - {name: user-agent, value: ".*sqlmap.*", type: RegularExpression}
     rateLimits:
-      - {name: per-client, key: clientIP, requests: 100, period: 1m}
+      - {name: per-client, key: ClientIP, requests: 100, period: 1m}
     exclusions:
       - name: health
         comment: gateway-wide health checks
         families: [scanner]
         paths: [/healthz]
   overrides:
-    failureMode: failClosed
+    failureMode: FailClosed
     signatures:
       disabledRules: ["913100"]
     exclusions:
@@ -91,7 +91,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: Gateway, name: public, sectionName: admin}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     normalization: {strict: true}
     timeouts: {messageTimeout: 250ms}
 ---
@@ -102,7 +102,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}
   defaults:
-    mode: enforce-known
+    mode: EnforceKnown
     bodyLimits:
       maxBodyBytes: 4Mi
       allowedContentTypes: [application/json, multipart/form-data]
@@ -113,13 +113,13 @@ spec:
       families: {java: false}
     staticRules:
       - name: deny-scanner
-        action: deny
+        action: Block
         comment: replaced by the route's own rule of the same name
         match:
           headers:
             - {name: user-agent, value: ".*nikto.*", type: RegularExpression}
       - name: allow-probe
-        action: allow
+        action: Allow
         comment: synthetic monitoring
         match:
           paths:
@@ -127,14 +127,14 @@ spec:
     virtualPatches:
       - id: vp-orders-1
         comment: block a known bad parameter
-        stage: block
+        action: Block
         rule:
           targets: [query.values]
           transforms: [lowercase]
           match: {contains: "true"}
           severity: critical
     rateLimits:
-      - {name: per-client, key: clientIP, requests: 20, period: 1s, burst: 40}
+      - {name: per-client, key: ClientIP, requests: 20, period: 1s, burst: 40}
     exclusions:
       - name: notes
         comment: free-text notes
@@ -151,10 +151,9 @@ spec:
   defaults:
     bodyLimits:
       maxBodyBytes: 16Mi
-      bodyMode: bufferedPartial
+      bodyMode: BufferedPartial
   overrides:
-    mode: monitor
-    shadow: true
+    mode: Shadow
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafPolicy
@@ -175,7 +174,7 @@ spec:
   overrides:
     staticRules:
       - name: deny-debug
-        action: deny
+        action: Block
         comment: no debug endpoints on the public listener
         match:
           paths:
@@ -188,4 +187,4 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: catalog}
   defaults:
-    mode: monitor
+    mode: Monitor

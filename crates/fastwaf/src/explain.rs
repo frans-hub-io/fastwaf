@@ -374,7 +374,7 @@ pub fn explain_event(event: &Map<String, Value>, catalog: &RuleCatalog) -> Value
         if kind == "openapi" {
             out.insert(
                 "note".into(),
-                json!("OpenAPI violations cannot be excluded: fix the specification (or the client) for this operation, or set openapi.violationActions for the class"),
+                json!("OpenAPI violations cannot be excluded: fix the specification (or the client) for this operation, or set openapi.violations.<class>.action"),
             );
         }
         findings.push(Value::Object(out));

@@ -289,7 +289,7 @@ gone; the other pods keep theirs. Where the exact number matters (a login endpoi
 replicas for that installation or rely on the gateway's own global rate limiting; the Enterprise
 [shared rate limits](../guides/shared-rate-limits.md) count across pods.
 
-`route` limits multiply the same way: a route limit of 1000 per second lets about 1000 per second through each pod.
+`Route` limits multiply the same way: a route limit of 1000 per second lets about 1000 per second through each pod.
 
 Memory: plan about 128 bytes per key. A key takes 33 bytes of a hash table bucket, the tables keep between 1.1 and
 2.3 buckets per key, and allocator overhead comes on top; a full table of 65,536 keys measured about 7.5 MiB of resident
@@ -297,14 +297,14 @@ memory. Each limit of each effective policy keeps its own table of at most `rate
 and all tables of a pod together hold at most `rateLimits.maxKeys` keys (1,048,576, about 128 MiB). When the pod's
 budget is spent, a new key first replaces the oldest keys of its table; a table with nothing to replace counts the new
 key in an overflow bucket that all such keys of that table share, so they are limited together until room frees up
-(`fastwaf_rate_limit_overflow_total`). `route` limits need one key per binding. `fastwaf_rate_limit_keys` shows the
+(`fastwaf_rate_limit_overflow_total`). `Route` limits need one key per binding. `fastwaf_rate_limit_keys` shows the
 keys held, and a rising `fastwaf_rate_limit_evictions_total` means a table was full while its keys were still counting
 (an evicted key starts again with a full burst). IPv6 clients count by their /64 prefix, so rotating addresses inside
 a prefix neither escapes a limit nor fills the table.
 
 Size `rateLimits.maxKeys` from the data-plane memory limit: the default fits in a 1Gi limit with room for the rule
 sets and buffers. Many policies with client-keyed limits (for example 200 route policies that each inherit three
-`clientIP` limits make 600 tables) can need more keys than the default budget; raise it together with the memory
+`ClientIP` limits make 600 tables) can need more keys than the default budget; raise it together with the memory
 limit, or lower `maxKeysPerLimit` so that busy tables evict their quiet keys sooner. Both settings go in
 `dataplane.config.rateLimits` of the chart.
 

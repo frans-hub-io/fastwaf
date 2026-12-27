@@ -6,6 +6,35 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be converted with `fastwaf migrate v1beta1`, see
+[Upgrades](docs/operations/upgrades.md#from-04-to-05).
+
+### Added
+
+- `fastwaf migrate v1beta1` rewrites manifests of 0.4 into the new format and reports what needs a decision.
+
+### Changed
+
+- All values of a fixed set are spelled in one way: `EnforceKnown`, `FailClosed`, `Block`, `Log`, `ClientIP`, `JWTClaim`.
+- `mode: Shadow` replaces `shadow: true`.
+- Durations are written as `10m` or `500ms` in every object; fields with `Seconds` or `Ms` in the name are renamed.
+- What a rule does is always called `action`. It replaces `stage` in `virtualPatches`, `FastWafRuleSet`, `cvePacks` and
+  `feed`, and `mode` in `ddosProtection`. The action that refuses a request is always `Block`.
+- `openapi.violations` holds the score and the action of a violation class; it replaces `violationScores` and
+  `violationActions`.
+- Tokens are described once per issuer in `callerIdentity.jwt.issuers`, with an audience for each; rate limits name only the
+  `claim`.
+- Paths are written in one way everywhere: exact, with `{name}` for one segment, or with `/*` at the end.
+- Every exclusion has a name, and lists with names are merged by name on a server-side apply.
+- A rule in `staticRules` that allows or tags needs a condition. `payloadCapture.enabled` and the `action` of a
+  `dlp` rule must be set.
+- Renamed: `webhooks.endpoints[].secret` to `mountedSecret`, `protocols.websocket` to `webSocket`, `clientIp` of
+  `FastWafInstallation` to `clientAddress`, and `subject` of `FastWafConsoleAccess` has a `kind` and a `name`.
+
+### Performance
+
+- The country and the network of recent client addresses are kept in memory instead of being looked up for every request.
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

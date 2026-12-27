@@ -1117,7 +1117,7 @@ fn broker_policies_and_passthrough() {
             "p",
             "TCPRoute",
             "echo",
-            json!({"rules": [{"name": "t", "action": "ALLOW", "operations": ["PUBLISH"], "topics": ["t/#"], "clients": null}], "clients": {"denyIds": ["bad"]}}),
+            json!({"rules": [{"name": "t", "action": "Allow", "operations": ["Publish"], "topics": ["t/#"], "clients": null}], "clients": {"denyIds": ["bad"]}}),
         ),
         policy("q", "TLSRoute", "pass", json!({})),
     ];
@@ -1749,14 +1749,14 @@ fn listener_policies_set_limits_per_gateway_and_listener() {
             "all",
             t0,
             gw_ref.clone(),
-            json!({"maxConnections": 5000, "denyCidrs": ["203.0.113.0/24"]}),
+            json!({"maxConnections": 5000, "denyCIDRs": ["203.0.113.0/24"]}),
             json!({"maxSessions": 100, "maxSessionsPerSource": 10}),
         ),
         listener_policy(
             "mqtt",
             t0,
             section("mqtt"),
-            json!({"maxConnectionsPerSource": 20, "connectionRatePerSource": {"requests": 10, "periodMs": 1000}, "idleTimeoutMs": 60000}),
+            json!({"maxConnectionsPerSource": 20, "connectionRatePerSource": {"requests": 10, "period": "1s"}, "idleTimeout": "1m"}),
             Value::Null,
         ),
         listener_policy(
@@ -1764,7 +1764,7 @@ fn listener_policies_set_limits_per_gateway_and_listener() {
             t0,
             section("udp"),
             Value::Null,
-            json!({"idleTimeoutMs": 5000, "replyRatio": 2}),
+            json!({"idleTimeout": "5s", "replyRatio": 2}),
         ),
         listener_policy(
             "later",
@@ -1874,7 +1874,7 @@ fn listener_policies_on_a_shared_tls_port_name_the_first_listener() {
         "lp",
         "2026-12-01T00:00:00Z",
         json!([{"group": GATEWAY_GROUP, "kind": "Gateway", "name": "gw", "sectionName": second}]),
-        json!({"allowCidrs": ["198.51.100.0/24"]}),
+        json!({"allowCIDRs": ["198.51.100.0/24"]}),
         Value::Null,
     )];
     let p = plan_gateway(&w, &k, now());
@@ -1924,8 +1924,8 @@ fn broker_policies_report_status_and_fail_closed() {
         .unwrap()
     };
     let rate = json!({"rateLimits": [
-        {"name": "a", "key": "CLIENT_ID", "requests": 5, "periodMs": 1000},
-        {"name": "b", "key": "SOURCE_IP", "requests": 7, "periodMs": 1000, "burst": 0}
+        {"name": "a", "key": "ClientID", "requests": 5, "period": "1s"},
+        {"name": "b", "key": "ClientIP", "requests": 7, "period": "1s", "burst": 0}
     ]});
     w.policies = vec![
         policy("p1", t0, "TCPRoute", "echo", rate),
@@ -1981,7 +1981,7 @@ fn broker_policies_report_status_and_fail_closed() {
         t0,
         "TCPRoute",
         "echo",
-        json!({"default": "ALLOW", "rules": [{"name": "x", "action": "ALLOW", "operations": ["PUBLISH"], "topics": ["a/#/b"]}]}),
+        json!({"default": "Allow", "rules": [{"name": "x", "action": "Allow", "operations": ["Publish"], "topics": ["a/#/b"]}]}),
     );
     let p = plan_gateway(&w, &k, now());
     let ir = mqtt_policy_of(p.snapshot.as_ref().unwrap(), "echo").unwrap();
@@ -2882,7 +2882,7 @@ fn a_listener_that_is_not_served_keeps_the_limits_of_its_policies() {
         "all",
         t0,
         target(None),
-        json!({"maxConnections": 700, "allowCidrs": ["198.51.100.0/24"], "connectionRatePerSource": {"requests": 10, "periodMs": 1000}}),
+        json!({"maxConnections": 700, "allowCIDRs": ["198.51.100.0/24"], "connectionRatePerSource": {"requests": 10, "period": "1s"}}),
         Value::Null,
     );
     let admin = |name: &str, created: &str, limits: Value| {
@@ -2891,7 +2891,7 @@ fn a_listener_that_is_not_served_keeps_the_limits_of_its_policies() {
     let own = admin(
         "own",
         t0,
-        json!({"maxConnections": 50, "maxConnectionsPerSource": 20, "allowCidrs": ["203.0.113.0/28"]}),
+        json!({"maxConnections": 50, "maxConnectionsPerSource": 20, "allowCIDRs": ["203.0.113.0/28"]}),
     );
     let later = admin(
         "later",
@@ -2902,7 +2902,7 @@ fn a_listener_that_is_not_served_keeps_the_limits_of_its_policies() {
         "wide",
         t0,
         target(Some("wide")),
-        json!({"allowCidrs": ["198.51.100.0/28"]}),
+        json!({"allowCIDRs": ["198.51.100.0/28"]}),
         Value::Null,
     );
     let limits = |p: &GatewayPlan| -> BTreeMap<String, ListenerLimitsIr> {

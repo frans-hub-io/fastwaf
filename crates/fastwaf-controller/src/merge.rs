@@ -13,14 +13,14 @@
 //! | Field kind | Rule |
 //! |---|---|
 //! | scalars (including `virtualPatchDefaults`) | replace |
-//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
+//! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violations`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
 //! | `exclusions` (`name`), `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `pageScripts.scripts` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
 //! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
-//! | `signatures.families`, `openapi.violationActions`, `ipReputation.categories`, `protocols.graphql.fieldCosts` | key-wise replace |
+//! | `signatures.families`, `ipReputation.categories`, `protocols.graphql.fieldCosts` | key-wise replace |
 
 //!
 //! # Merge-code version
@@ -53,7 +53,7 @@ use crate::crd::{
     JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
     MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PageScriptsSpec, PayloadCaptureSpec,
     PolicySettings, ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec,
-    SecurityHeadersSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
+    SecurityHeadersSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec,
     VirtualPatchOverridesSpec, WebSocketSpec, WebhooksSpec,
 };
 
@@ -140,7 +140,6 @@ fn switch(dst: &mut Option<bool>, src: &Option<bool>, overrides: bool) {
 /// Merges `src` over `dst`.
 fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
     set(&mut dst.mode, &src.mode);
-    set(&mut dst.shadow, &src.shadow);
     set(&mut dst.failure_mode, &src.failure_mode);
     deep(&mut dst.block_response, &src.block_response, block_response);
     deep(&mut dst.body_limits, &src.body_limits, body_limits);
@@ -317,12 +316,12 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
         &src.ddos_protection,
         |d: &mut DdosProtectionSpec, s| {
             switch(&mut d.enabled, &s.enabled, overrides);
-            set(&mut d.mode, &s.mode);
+            set(&mut d.action, &s.action);
             set(&mut d.min_requests_per_second, &s.min_requests_per_second);
             set(&mut d.rate_percent, &s.rate_percent);
             set(&mut d.latency_percent, &s.latency_percent);
-            set(&mut d.learning_seconds, &s.learning_seconds);
-            set(&mut d.retry_after_seconds, &s.retry_after_seconds);
+            set(&mut d.learning_period, &s.learning_period);
+            set(&mut d.retry_after, &s.retry_after);
         },
     );
     deep(
@@ -411,8 +410,8 @@ fn protocols(d: &mut ProtocolsSpec, s: &ProtocolsSpec, overrides: bool) {
         set(&mut d.unknown_field, &s.unknown_field);
     });
     deep(
-        &mut d.websocket,
-        &s.websocket,
+        &mut d.web_socket,
+        &s.web_socket,
         |d: &mut WebSocketSpec, s| {
             switch(&mut d.enabled, &s.enabled, overrides);
             set(&mut d.max_message_bytes, &s.max_message_bytes);
@@ -521,23 +520,12 @@ fn signatures(d: &mut SignaturesSpec, s: &SignaturesSpec, overrides: bool) {
 
 fn openapi(d: &mut OpenApiSpec, s: &OpenApiSpec) {
     set(&mut d.sources, &s.sources);
-    deep(
-        &mut d.violation_scores,
-        &s.violation_scores,
-        |d: &mut ViolationScoresSpec, s| {
-            set(&mut d.undefined_endpoint, &s.undefined_endpoint);
-            set(&mut d.undefined_parameter, &s.undefined_parameter);
-            set(&mut d.type_mismatch, &s.type_mismatch);
-            set(&mut d.required_missing, &s.required_missing);
-            set(&mut d.body_schema, &s.body_schema);
-            set(&mut d.content_type, &s.content_type);
-            set(&mut d.auth_missing, &s.auth_missing);
-        },
-    );
-    if let Some(a) = &s.violation_actions {
-        let m = d.violation_actions.get_or_insert_with(BTreeMap::new);
-        for (k, v) in a {
-            m.insert(k.clone(), v.clone());
+    if let Some(v) = &s.violations {
+        let m = d.violations.get_or_insert_with(BTreeMap::new);
+        for (class, spec) in v {
+            let of = m.entry(class.clone()).or_default();
+            set(&mut of.action, &spec.action);
+            set(&mut of.score, &spec.score);
         }
     }
 }
@@ -579,7 +567,7 @@ mod tests {
     fn rule(name: &str, comment: &str) -> StaticRuleSpec {
         StaticRuleSpec {
             name: name.into(),
-            action: StaticActionSpec::Deny,
+            action: StaticActionSpec::Block,
             comment: comment.into(),
             ..Default::default()
         }
@@ -723,7 +711,7 @@ mod tests {
             }),
             limits: Some(LimitsSpec {
                 json: Some(JsonLimitsSpec {
-                    case_variant_keys: Some(crate::crd::CaseVariantKeysSpec::Reject),
+                    case_variant_keys: Some(crate::crd::CaseVariantKeysSpec::Block),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -739,7 +727,7 @@ mod tests {
         assert_eq!(j.max_depth, Some(8));
         assert_eq!(
             j.case_variant_keys,
-            Some(crate::crd::CaseVariantKeysSpec::Reject)
+            Some(crate::crd::CaseVariantKeysSpec::Block)
         );
     }
 
@@ -753,11 +741,13 @@ mod tests {
         let g = PolicySettings {
             openapi: Some(OpenApiSpec {
                 sources: Some(vec![src("a"), src("b")]),
-                violation_scores: Some(ViolationScoresSpec {
-                    body_schema: Some(9),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                violations: Some(BTreeMap::from([(
+                    "bodySchema".to_owned(),
+                    crate::crd::ViolationSpec {
+                        score: Some(9),
+                        action: None,
+                    },
+                )])),
             }),
             ..s()
         };
@@ -773,7 +763,7 @@ mod tests {
             .unwrap();
         let names: Vec<String> = m.sources.unwrap().into_iter().map(|x| x.name).collect();
         assert_eq!(names, ["c"]);
-        assert_eq!(m.violation_scores.unwrap().body_schema, Some(9));
+        assert_eq!(m.violations.unwrap()["bodySchema"].score, Some(9));
     }
 
     #[test]
@@ -929,31 +919,31 @@ mod tests {
                 Level::Gateway,
                 layer(serde_json::json!({
                     "responseInspection": {
-                        "bodyMode": "streamed", "maxRatio": 50,
+                        "bodyMode": "Streamed", "maxRatio": 50,
                         "dlp": {"rules": [
-                            {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
-                            {"name": "keys", "detect": "secrets"}
-                        ], "leaks": {"action": "replace"}}
+                            {"name": "cards", "detect": "CardNumber", "action": "Mask", "keepLast": 4},
+                            {"name": "keys", "detect": "Secrets", "action": "Log"}
+                        ], "leaks": {"action": "Replace"}}
                     },
                     "protocols": {"graphql": {"maxDepth": 5, "fieldCosts": {"Query.a": 1, "Query.b": 2}},
-                                  "websocket": {"binary": false}},
+                                  "webSocket": {"binary": false}},
                     "ipReputation": {"ruleSetRefs": [{"name": "a", "namespace": "infra"}],
-                                     "categories": {"scanner": {"action": "log"}, "tor": {"action": "block"}}},
-                    "ddosProtection": {"mode": "enforce", "ratePercent": 500}
+                                     "categories": {"scanner": {"action": "Log"}, "tor": {"action": "Block"}}},
+                    "ddosProtection": {"action": "Block", "ratePercent": 500}
                 })),
             ),
             (
                 Level::Route,
                 layer(serde_json::json!({
                     "responseInspection": {
-                        "bodyMode": "buffered",
-                        "dlp": {"rules": [{"name": "keys", "detect": "secrets", "action": "block"}],
+                        "bodyMode": "Buffered",
+                        "dlp": {"rules": [{"name": "keys", "detect": "Secrets", "action": "Block"}],
                                 "leaks": {"anyStatus": true}}
                     },
-                    "protocols": {"graphql": {"fieldCosts": {"Query.b": 9}}, "websocket": {"enabled": false}},
+                    "protocols": {"graphql": {"fieldCosts": {"Query.b": 9}}, "webSocket": {"enabled": false}},
                     "ipReputation": {"ruleSetRefs": [{"name": "b", "namespace": "shop"}],
-                                     "categories": {"scanner": {"action": "score", "score": 3}}},
-                    "ddosProtection": {"mode": "monitor"}
+                                     "categories": {"scanner": {"action": "Score", "score": 3}}},
+                    "ddosProtection": {"action": "Log"}
                 })),
             ),
         ]);
@@ -961,17 +951,17 @@ mod tests {
             serde_json::to_value(&m).unwrap(),
             serde_json::json!({
                 "responseInspection": {
-                    "bodyMode": "buffered", "maxRatio": 50,
+                    "bodyMode": "Buffered", "maxRatio": 50,
                     "dlp": {"rules": [
-                        {"name": "cards", "detect": "cardNumber", "action": "mask", "keepLast": 4},
-                        {"name": "keys", "detect": "secrets", "action": "block"}
-                    ], "leaks": {"action": "replace", "anyStatus": true}}
+                        {"name": "cards", "detect": "CardNumber", "action": "Mask", "keepLast": 4},
+                        {"name": "keys", "detect": "Secrets", "action": "Block"}
+                    ], "leaks": {"action": "Replace", "anyStatus": true}}
                 },
                 "protocols": {"graphql": {"maxDepth": 5, "fieldCosts": {"Query.a": 1, "Query.b": 9}},
-                              "websocket": {"enabled": false, "binary": false}},
+                              "webSocket": {"enabled": false, "binary": false}},
                 "ipReputation": {"ruleSetRefs": [{"name": "a", "namespace": "infra"}, {"name": "b", "namespace": "shop"}],
-                                 "categories": {"scanner": {"action": "score", "score": 3}, "tor": {"action": "block"}}},
-                "ddosProtection": {"mode": "monitor", "ratePercent": 500}
+                                 "categories": {"scanner": {"action": "Score", "score": 3}, "tor": {"action": "Block"}}},
+                "ddosProtection": {"action": "Log", "ratePercent": 500}
             })
         );
     }
@@ -980,10 +970,10 @@ mod tests {
         let s = |v: serde_json::Value| serde_json::from_value::<PolicySettings>(v).unwrap();
         let rule = |name: &str, action: &str| serde_json::json!({"name": name, "action": action});
         let route = s(serde_json::json!({
-            "botProtection": {"enabled": false, "rules": [rule("all", "allow"), rule("bad", "allow")]}
+            "botProtection": {"enabled": false, "rules": [rule("all", "Allow"), rule("bad", "Allow")]}
         }));
         let gateway = s(serde_json::json!({
-            "botProtection": {"rules": [rule("bad", "block"), rule("worse", "block")]}
+            "botProtection": {"rules": [rule("bad", "Block"), rule("worse", "Block")]}
         }));
         let merged = merge_chain(&[
             Layer {

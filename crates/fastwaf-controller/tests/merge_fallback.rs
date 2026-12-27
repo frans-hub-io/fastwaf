@@ -29,14 +29,14 @@ spec:
     - {group: gateway.networking.k8s.io, kind: Gateway, name: public}
   overrides:
     mode: OWNER_MODE
-    failureMode: failClosed
+    failureMode: FailClosed
     rateLimits:
-      - {name: owner-login, key: clientIP, requests: 5, period: 1m}
+      - {name: owner-login, key: ClientIP, requests: 5, period: 1m}
 "#;
 
 fn limits_policy(n: usize) -> String {
     let limits: Vec<String> = (0..n)
-        .map(|i| format!("      - {{name: t{i}, key: route, requests: 1000000}}"))
+        .map(|i| format!("      - {{name: t{i}, key: Route, requests: 1000000}}"))
         .collect();
     format!(
         r#"
@@ -48,7 +48,7 @@ spec:
   targetRefs:
     - {{group: gateway.networking.k8s.io, kind: HTTPRoute, name: login}}
   defaults:
-    mode: monitor
+    mode: Monitor
     rateLimits:
 {}
 "#,
@@ -65,8 +65,7 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: login}
   defaults:
-    mode: monitor
-    shadow: true
+    mode: Shadow
 "#;
 
 async fn reconcile(owner_mode: &str, tenant: &str) -> OfflineResult {
@@ -115,7 +114,7 @@ fn owner_condition(r: &OfflineResult) -> Option<(String, String, String)> {
 
 #[tokio::test]
 async fn route_policy_within_the_merged_limit_merges() {
-    let r = reconcile("strict", &limits_policy(15)).await;
+    let r = reconcile("Strict", &limits_policy(15)).await;
     let p = route_policy(&r).expect("route binding");
     assert_eq!(p["rateLimits"].as_array().map(Vec::len), Some(16));
     assert_eq!(state(&r, "tenant"), state(&r, "infra"));
@@ -124,7 +123,7 @@ async fn route_policy_within_the_merged_limit_merges() {
 
 #[tokio::test]
 async fn route_policy_that_breaks_the_merge_keeps_the_owner_overrides() {
-    let r = reconcile("strict", &limits_policy(16)).await;
+    let r = reconcile("Strict", &limits_policy(16)).await;
     let p = route_policy(&r).expect("the route keeps a binding");
     assert_eq!(p["mode"], "strict");
     let limits = p["rateLimits"].as_array().expect("rate limits");
@@ -147,10 +146,10 @@ async fn route_policy_that_breaks_the_merge_keeps_the_owner_overrides() {
 
 #[tokio::test]
 async fn shadow_route_policy_against_enforce_overrides_keeps_the_owner_mode() {
-    let r = reconcile("enforce-known", SHADOW_POLICY).await;
+    let r = reconcile("EnforceKnown", SHADOW_POLICY).await;
     let p = route_policy(&r).expect("the route keeps a binding");
     assert_eq!(p["mode"], "enforce-known");
     assert_ne!(p["shadow"], true);
-    assert_eq!(state(&r, "tenant"), "invalid");
-    assert!(owner_condition(&r).is_some());
+    assert_eq!(state(&r, "tenant"), state(&r, "infra"));
+    assert!(owner_condition(&r).is_none());
 }

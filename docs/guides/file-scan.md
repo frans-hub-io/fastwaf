@@ -42,14 +42,14 @@ spec:
   targetRefs:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: uploads}
   defaults:
-    fileScan: {action: block}
+    fileScan: {action: Block}
     bodyLimits:
       maxBodyBytes: 10Mi
       allowedContentTypes: ["multipart/form-data", "application/pdf", "image/*"]
 ```
 
 A request with a finding is refused with the reason `file_scan`; the rule id is `file-scan.` and the scanner's name for
-the finding. With `action: log` it is only recorded. To try it, upload the harmless
+the finding. With `action: Log` it is only recorded. To try it, upload the harmless
 [EICAR test file](https://www.eicar.org/download-anti-malware-testfile/).
 
 ## What is scanned
@@ -61,17 +61,17 @@ the finding. With `action: log` it is only recorded. To try it, upload the harml
 
 JSON and form bodies are data, not files; a file inside them, such as Base64 text, is not scanned. A request that
 another rule refuses is not sent to the scanner. A compressed body is unpacked first; archives are the scanner's job. With
-`decompression` set to `passThrough` a compressed body, JSON included, counts as one without an answer.
+`decompression` set to `PassThrough` a compressed body, JSON included, counts as one without an answer.
 
 Set `allowedContentTypes` to the types that the application takes: a client chooses the type it names.
 
 ## When there is no answer
 
-If the scanner is down, too slow, or refuses a file, the `failureMode` of the policy decides: `failClosed` answers 503,
-`failOpen` lets the request pass. A body above `maxBodyBytes` is not scanned either; its `oversizeAction` applies, so keep
-`block`.
+If the scanner is down, too slow, or refuses a file, the `failureMode` of the policy decides: `FailClosed` answers 503,
+`FailOpen` lets the request pass. A body above `maxBodyBytes` is not scanned either; its `oversizeAction` applies, so keep
+`Block`.
 
-With `bodyMode: streamed` the backend receives the beginning of a file while the rest arrives. FastWAF holds back
+With `bodyMode: Streamed` the backend receives the beginning of a file while the rest arrives. FastWAF holds back
 only the end, and the backend sees a broken upload when something is found. Keep the default mode if the backend stores
 files as they arrive.
 

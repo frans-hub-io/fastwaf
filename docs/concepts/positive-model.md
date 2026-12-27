@@ -15,7 +15,7 @@ rejects the rest. FastWAF compiles your OpenAPI specifications into that descrip
 
 Import limits protect the controller: a document up to 8 MiB after decompression, nesting depth 64, a bounded
 number of nodes, YAML aliases and operations. Patterns that use look-around or back-references cannot be
-compiled to a linear matcher; the constraint is dropped with a warning (in `strict` mode it is an error).
+compiled to a linear matcher; the constraint is dropped with a warning (in `Strict` mode it is an error).
 Warnings appear in `status.warnings`.
 
 ## What is checked
@@ -30,25 +30,25 @@ Warnings appear in `status.warnings`.
 
 ## Modes
 
-| Violation class | `monitor` | `enforce-known` | `strict` |
+| Violation class | `Monitor` | `EnforceKnown` | `Strict` |
 |---|---|---|---|
 | `undefinedEndpoint` (no operation matched) | log | not a violation; signatures still run | scored (default 5) |
 | `undefinedParameter` (query parameter not declared) | log | log only (score 0) | scored (5) |
 | `typeMismatch`, `requiredMissing`, `bodySchema`, `contentType`, `authMissing` | log | scored (5) | scored (5) |
 
-- **`monitor`**: nothing is blocked. Every would-be block is logged as `action: log` with `wouldBe: block`.
+- **`Monitor`**: nothing is blocked. Every would-be block is logged as `action: log` with `wouldBe: block`.
   Use it to introduce a policy.
-- **`enforce-known`** (default): requests to operations the specification describes are validated and
+- **`EnforceKnown`** (default): requests to operations the specification describes are validated and
   blocked when they violate it; requests to unknown endpoints are not blocked by the model (they still go through
   signatures). Good when the specification does not yet cover every route.
-- **`strict`**: everything must match the specification; unknown endpoints and undeclared query parameters
+- **`Strict`**: everything must match the specification; unknown endpoints and undeclared query parameters
   are violations, and normalization is strict.
 
 A declared query or cookie parameter that is not an exploded array and appears more than once is a `typeMismatch`
 (`duplicateParameter`). Every value of a repeated cookie is validated against the schema and scanned by signatures.
 
 Undeclared headers and cookies are never violations. Undeclared body properties follow the schema's
-`additionalProperties`. Violation scores are tunable per class with `openapi.violationScores` (0 to 1000,
+`additionalProperties`. Violation scores are tunable per class with `openapi.violations` (0 to 1000,
 default 5, which equals the default threshold).
 
 ### `propertyNames`
@@ -89,32 +89,34 @@ inspected.
 
 ## Per-class actions
 
-`openapi.violationActions` sets an action per violation class and overrides the mode's treatment of that class:
+`openapi.violations` sets an action per violation class and overrides the mode's treatment of that class:
 
-| Action | Effect |
+| `action` | Effect |
 |---|---|
-| `block` | a violation of the class blocks the request on its own, whatever its score, also where the mode would not count it (for example `undefinedEndpoint` in `enforce-known`); the audit detail is `openapi.violationAction` |
-| `log` | the violation is logged with score 0 and never contributes to a block |
-| `ignore` | the violation is not recorded |
+| `Score` (default) | the violation adds `score` points (0 to 1000, default per class) where the mode counts the class |
+| `Block` | a violation of the class blocks the request on its own, whatever its score, also where the mode would not count it (for example `undefinedEndpoint` in `EnforceKnown`); the audit detail is `openapi.violationAction` |
+| `Log` | the violation is logged with score 0 and never contributes to a block |
+| `Ignore` | the violation is not recorded |
 
-Classes not listed keep the behaviour of the table above. In `monitor` mode nothing is blocked: a `block` action is
+Classes not listed keep the behaviour of the table above. In `Monitor` mode nothing is blocked: a `Block` action is
 logged as `wouldBe: block`. The keys are the class names of the table; anything else is rejected by the API server.
 
 ```yaml
 openapi:
-  violationActions:
-    undefinedEndpoint: block    # enforce-known, but unknown endpoints are refused
-    undefinedParameter: log
-    authMissing: ignore         # credentials are checked by the gateway
+  violations:
+    undefinedEndpoint: {action: Block}   # EnforceKnown, but unknown endpoints are refused
+    undefinedParameter: {action: Log}
+    bodySchema: {score: 9}
+    authMissing: {action: Ignore}        # credentials are checked by the gateway
 ```
 
-Actions merge key by key across policy levels, like `violationScores`. The data plane of both editions honours them;
+Actions and scores merge field by field across policy levels. The data plane of both editions honours them;
 the controller accepts them only with the license feature, and after expiry keeps the accepted actions frozen.
 
 An action decides a class whatever the mode and the scores say. A Gateway owner who enforces a mode or scores in
-`overrides` (for example `mode: strict` with `violationScores`) should also pin the action of every class in
-`overrides.openapi.violationActions`; otherwise a route policy's `defaults` can set a class to `log` or `ignore` and
-that class stops counting on its routes, with no finding left for `ignore`. See [Policy merging](merging.md).
+`overrides` should also pin the action of every class in
+`overrides.openapi.violations`; otherwise a route policy's `defaults` can set a class to `Log` or `Ignore` and
+that class stops counting on its routes, with no finding left for `Ignore`. See [Policy merging](merging.md).
 
 ## Type-aware scanning
 
@@ -139,8 +141,8 @@ protection. See [OpenAPI extensions](../reference/openapi-extensions.md) for eve
 FastWAF validates what the specification says, so a specification that is only approximately true produces violations on
 legitimate traffic. These are the points that caused false violations when FastWAF checked a real application's traffic
 against its own OpenAPI document; each is something the specification should state the way the client really behaves.
-Introduce a policy in `monitor` mode and read the `openapi` findings in the [audit log](../reference/audit-log.md)
-before you move to `enforce-known`.
+Introduce a policy in `Monitor` mode and read the `openapi` findings in the [audit log](../reference/audit-log.md)
+before you move to `EnforceKnown`.
 
 - **Declare the media types that clients really send**, including `application/x-ndjson` for line-delimited JSON and
   `*/*` or a range such as `image/*` for uploads of any type. A request whose `Content-Type` matches no declared type of
@@ -166,7 +168,7 @@ before you move to `enforce-known`.
   credential is present, so this does not weaken authentication, which stays with the application.
 - **Document every path the clients call**, including health checks, authentication and configuration endpoints, proxy
   or compatibility routes and static assets served on the same host. A path without an operation is an
-  `undefinedEndpoint` violation: logged in `monitor`, scored in `strict`, and in `enforce-known` not a violation (see
+  `undefinedEndpoint` violation: logged in `Monitor`, scored in `Strict`, and in `EnforceKnown` not a violation (see
   [Modes](#modes)), so only signatures apply to such traffic. A path under no server in `servers` (or
   `basePath`) is undeclared too.
 - **Constrain free-text fields only as far as clients agree.** A `format`, `enum` or anchored `pattern` also tells
@@ -193,8 +195,8 @@ status:
   back-references (see [Inputs](#inputs)). Changes to this list are in the [release notes](../release-notes.md).
 - **OpenAPI violations cannot be excluded.** [Exclusions](../operations/tuning-exclusions.md) remove findings of rules
   by rule id or family; a violation has no rule id, so no exclusion applies to it. To relax a violation, lower its score
-  with `openapi.violationScores`, set `x-fastwaf-mode` on the operation, or use `openapi.violationActions`
-  with `log` or `ignore`; or correct the specification.
+  with a lower `score` in `openapi.violations`, set `x-fastwaf-mode` on the operation, or set the class
+  with `Log` or `Ignore`; or correct the specification.
 - **Line-delimited JSON is not parsed per line.** An `application/x-ndjson` body is matched against the declared media
   types, but its lines are not validated against a schema, and the whole body is scanned as one text.
 - **Only the request side is checked by default.** The field `responseInspection.validation` compares responses

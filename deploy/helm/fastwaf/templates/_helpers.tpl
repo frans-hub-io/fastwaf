@@ -486,7 +486,7 @@ true
 {{- with $f.source.oci -}}{{- $_ := set $s "oci" . -}}{{- end -}}
 {{- if $f.source.customCa -}}{{- $_ := set $s "caFile" "/etc/fastwaf/feed-source/ca.crt" -}}{{- end -}}
 {{- if and $f.source.existingSecret $f.source.credentials -}}{{- $_ := set $s "credentialsDir" "/etc/fastwaf/feed-source" -}}{{- end -}}
-{{- $ip := pick $f.ipReputation "enabled" "stage" "except" -}}
+{{- $ip := pick $f.ipReputation "enabled" "action" "except" -}}
 {{- with $f.ipReputation.version -}}{{- $_ := set $ip "version" . -}}{{- end -}}
 {{- toYaml (dict
   "namespace" .Release.Namespace

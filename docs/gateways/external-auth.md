@@ -40,8 +40,8 @@ filters:
   body is not inspected. Headers the filter does not forward are not inspected either.
 - A cross-namespace `backendRef` needs a `ReferenceGrant` in `fastwaf-system`.
 - A gateway built on Envoy (HTTP ext_authz) treats any 5xx from the authorization service as an error and applies its
-  own fail mode: with fail-open set on the gateway, FastWAF's 503 for a `failClosed` failure or a missing snapshot
-  lets the request pass. Keep the gateway's ext_authz fail-closed unless the policy is `failOpen`. Other gateways
+  own fail mode: with fail-open set on the gateway, FastWAF's 503 for a `FailClosed` failure or a missing snapshot
+  lets the request pass. Keep the gateway's ext_authz fail-closed unless the policy is `FailOpen`. Other gateways
   return the 503 to the client.
 - Let the gateway send its `x-request-id` to the authorization service where it can (Envoy: `allowed_headers`), so
   the audit event carries the gateway's request id.
@@ -79,9 +79,9 @@ The filter is yours, so TLS to port 8081 is yours too. See
 | Item | Behaviour |
 |---|---|
 | Endpoint | `ANY /v1/check/{namespace}/{name}` and `ANY /v1/check/{namespace}/{name}/{*original}` on port 8081 |
-| Allow or log | `200`, empty body; with a static `tag` rule also `X-Fastwaf-Tags` (see below) |
+| Allow or log | `200`, empty body; with a static `Tag` rule also `X-Fastwaf-Tags` (see below) |
 | Block | the policy status and the problem body, returned to the client by the gateway |
-| Internal failure | `failClosed`: 503 problem; `failOpen`: 200 |
+| Internal failure | `FailClosed`: 503 problem; `FailOpen`: 200 |
 | No snapshot yet | `noSnapshotAction` `gateway` (default) or `failClosed`: 503 problem; `allow`: 200 |
 | Unknown path | 404 (a misconfiguration; unmapped requests do not fall back to the baseline here) |
 | Body | as received, up to `http.maxBodyBytes` (16 MiB) |

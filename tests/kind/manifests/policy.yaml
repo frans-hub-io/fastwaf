@@ -55,11 +55,11 @@ spec:
       kind: TARGET_KIND
       name: TARGET_NAME
   defaults:
-    mode: enforce-known
-    failureMode: failClosed
+    mode: EnforceKnown
+    failureMode: FailClosed
     bodyLimits:
       maxBodyBytes: 64Ki
-      oversizeAction: block
+      oversizeAction: Block
     signatures:
       enabled: true
       ruleSet: crs-v4

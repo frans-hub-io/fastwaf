@@ -36,7 +36,7 @@ use crate::apispec::{self, ApiSpecType, Checked, FastWafApiSpec};
 use crate::bounded::{Bounded, json_size};
 use crate::config::{CvePackSettings, DistributedRateLimits, GeoDatabases, OnOff};
 use crate::crd::{
-    FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchStageSpec,
+    FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchActionSpec,
     PolicySettings, UrlSourceSpec, VirtualPatchPackStatus,
 };
 use crate::entitlements::{EnterpriseField, EntitlementState};
@@ -1255,7 +1255,7 @@ impl Resolver {
         wanted: &[RuleSetType],
         policy: &PolicyKey,
         env: &FetchEnv,
-    ) -> Result<(FetchedDocument, PatchStageSpec), SourceError> {
+    ) -> Result<(FetchedDocument, PatchActionSpec), SourceError> {
         let (key, shown) = check_ref(ruleset::KIND, r, policy, env)?;
         let o = env
             .rule_sets
@@ -1273,7 +1273,7 @@ impl Resolver {
         let doc = self.object_doc(format!("rules:{}/{}", key.0, key.1), &o.metadata, || {
             o.document()
         })?;
-        Ok((doc, o.spec.stage))
+        Ok((doc, o.spec.action))
     }
 
     fn count_fetch(&mut self, kind: SourceKind, result: &'static str) {
@@ -2036,11 +2036,11 @@ impl Resolver {
         {
             let found =
                 owner.held(|h| matches!(h, HeldRef::Rules { reference, .. } if reference == r));
-            let (doc, stage) = match found {
+            let (doc, action) = match found {
                 Some(HeldDoc {
-                    of: HeldRef::Rules { stage, .. },
+                    of: HeldRef::Rules { action, .. },
                     doc,
-                }) => (doc.clone(), *stage),
+                }) => (doc.clone(), *action),
                 _ => {
                     let reader = owner.key_for(ruleset::KIND, r, &env.grants);
                     self.fetch_rule_set(r, &[RuleSetType::Signatures], &reader, env)
@@ -2054,9 +2054,9 @@ impl Resolver {
                 reason: "SpecInvalid",
                 message: summarize(&format!("ruleSetRef {}: {}", r.name, doc.origin), &d),
             })?;
-            match stage {
-                PatchStageSpec::Block => user.push((doc.digest, rules)),
-                PatchStageSpec::Count => counted.push(CountedRules {
+            match action {
+                PatchActionSpec::Block => user.push((doc.digest, rules)),
+                PatchActionSpec::Log => counted.push(CountedRules {
                     name: r.name.clone(),
                     rules,
                 }),
@@ -2064,7 +2064,7 @@ impl Resolver {
             held.push(HeldDoc {
                 of: HeldRef::Rules {
                     reference: r.clone(),
-                    stage,
+                    action,
                 },
                 doc,
             });
@@ -3221,7 +3221,7 @@ mod tests {
         assert!(restarted.last_good_set().policies.is_empty());
     }
 
-    fn signatures(name: &str, stage: PatchStageSpec) -> FastWafRuleSet {
+    fn signatures(name: &str, action: PatchActionSpec) -> FastWafRuleSet {
         let doc = serde_json::json!({
             "apiVersion": fastwaf_rules::loader::API_VERSION,
             "kind": fastwaf_rules::loader::KIND,
@@ -3236,7 +3236,7 @@ mod tests {
             }],
         });
         let mut o = FastWafRuleSet::from_native(&doc, None).unwrap();
-        o.spec.stage = stage;
+        o.spec.action = action;
         o.metadata.namespace = Some("infra".into());
         o.metadata.uid = Some(format!("uid-{name}"));
         o.metadata.generation = Some(1);
@@ -3244,13 +3244,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn rule_sets_resolve_by_type_and_stage() {
+    async fn rule_sets_resolve_by_type_and_action() {
         let ent = EntitlementState::community();
-        for (stage, scored) in [(PatchStageSpec::Block, 1), (PatchStageSpec::Count, 0)] {
+        for (action, scored) in [(PatchActionSpec::Block, 1), (PatchActionSpec::Log, 0)] {
             let env = FetchEnv {
                 rule_sets: Arc::new(HashMap::from([(
                     ("infra".to_owned(), "shared".to_owned()),
-                    Arc::new(signatures("shared", stage)),
+                    Arc::new(signatures("shared", action)),
                 )])),
                 grants: grant_from("shop", ruleset::KIND),
                 ..env()
@@ -3292,7 +3292,7 @@ mod tests {
                 .iter()
                 .filter(|v| v.id.contains("shop.0001"))
                 .count();
-            assert_eq!(counted, 1 - scored, "{stage:?}");
+            assert_eq!(counted, 1 - scored, "{action:?}");
 
             p.spec.defaults = Some(PolicySettings {
                 virtual_patch_refs: Some(named),
@@ -3302,7 +3302,7 @@ mod tests {
             let res = r.resolve_policy(&p, &ent, None, &env, crate::now()).await;
             assert!(
                 matches!(&res.current, Resolution::RefsFailed { message, .. }
-                    if message.contains("FastWafRuleSet infra/shared has type signatures")),
+                    if message.contains("FastWafRuleSet infra/shared has type Signatures")),
                 "{:?}",
                 res.current
             );

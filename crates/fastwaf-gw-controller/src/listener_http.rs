@@ -29,11 +29,16 @@ struct HttpSpec {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TimeoutsSpec {
-    request_header_ms: Option<u32>,
-    body_idle_ms: Option<u32>,
-    keep_alive_ms: Option<u32>,
-    request_ms: Option<u32>,
-    backend_request_ms: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    request_header: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    body_idle: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    keep_alive: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    request: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::millis")]
+    backend_request: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -76,6 +81,7 @@ enum HeaderSpec {
     None,
     XForwardedFor,
     Forwarded,
+    #[serde(rename = "XRealIP")]
     XRealIp,
     Custom,
 }
@@ -86,7 +92,12 @@ struct CacheSpec {
     enabled: Option<bool>,
     max_bytes: Option<u64>,
     max_entry_bytes: Option<u32>,
-    max_ttl_seconds: Option<u32>,
+    #[serde(
+        rename = "maxTTL",
+        default,
+        deserialize_with = "crate::duration::seconds"
+    )]
+    max_ttl: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -96,7 +107,8 @@ struct Http3Spec {
     max_connections: Option<u32>,
     max_concurrent_streams: Option<u32>,
     advertised_port: Option<u16>,
-    advertised_seconds: Option<u32>,
+    #[serde(default, deserialize_with = "crate::duration::seconds")]
+    advertised_for: Option<u32>,
 }
 
 fn cache(base: Option<&ListenerCacheIr>, maxima: &LimitMaxima, s: &CacheSpec) -> ListenerCacheIr {
@@ -111,7 +123,7 @@ fn cache(base: Option<&ListenerCacheIr>, maxima: &LimitMaxima, s: &CacheSpec) ->
         out.max_entry_bytes = out.max_entry_bytes.min(whole);
     }
     set(&mut out.max_entry_bytes, s.max_entry_bytes);
-    set(&mut out.max_ttl_seconds, s.max_ttl_seconds);
+    set(&mut out.max_ttl_seconds, s.max_ttl);
     out
 }
 
@@ -126,7 +138,7 @@ fn http3(base: Option<&Http3Ir>, maxima: &LimitMaxima, s: &Http3Spec) -> Http3Ir
     });
     set(&mut out.max_connections, s.max_connections);
     set(&mut out.max_concurrent_streams, s.max_concurrent_streams);
-    set(&mut out.advertised_seconds, s.advertised_seconds);
+    set(&mut out.advertised_seconds, s.advertised_for);
     if s.advertised_port.is_some() {
         out.advertised_port = s.advertised_port;
     }
@@ -176,11 +188,11 @@ pub(crate) fn apply(
         serde_json::from_value(spec.clone()).map_err(|e| format!("spec.http: {e}"))?;
     let mut out = base.clone();
     let t = &mut out.timeouts;
-    set(&mut t.request_header_ms, spec.timeouts.request_header_ms);
-    set(&mut t.body_idle_ms, spec.timeouts.body_idle_ms);
-    set(&mut t.keep_alive_ms, spec.timeouts.keep_alive_ms);
-    set(&mut t.request_ms, spec.timeouts.request_ms);
-    set(&mut t.backend_request_ms, spec.timeouts.backend_request_ms);
+    set(&mut t.request_header_ms, spec.timeouts.request_header);
+    set(&mut t.body_idle_ms, spec.timeouts.body_idle);
+    set(&mut t.keep_alive_ms, spec.timeouts.keep_alive);
+    set(&mut t.request_ms, spec.timeouts.request);
+    set(&mut t.backend_request_ms, spec.timeouts.backend_request);
     let h = &mut out.http2;
     set(
         &mut h.max_concurrent_streams,
@@ -295,7 +307,7 @@ mod tests {
             &base,
             &maxima,
             &json!({
-                "timeouts": {"requestMs": 60000},
+                "timeouts": {"request": "1m"},
                 "clientAddress": {
                     "proxyProtocol": true, "trustedProxies": ["198.51.100.0/24"],
                     "header": "XForwardedFor", "trustedHops": 1
@@ -332,7 +344,7 @@ mod tests {
             json!({"clientAddress": {"proxyProtocol": true}}),
             json!({"clientAddress": {"trustedProxies": ["0.0.0.0/0"]}}),
             json!({"clientAddress": {"customHeader": "x-client"}}),
-            json!({"timeouts": {"requestMs": 1, "backendRequestMs": 2}}),
+            json!({"timeouts": {"request": "1ms", "backendRequest": "2ms"}}),
             json!({"cache": {"maxBytes": 0}}),
             json!({"cache": {"maxBytes": 1000, "maxEntryBytes": 1001}}),
             json!({"http3": {"maxConnections": 0}}),
@@ -367,7 +379,7 @@ mod tests {
         };
         let set =
             |base: &HttpListenerIr, spec: Value, protocol| apply(base, &maxima, &spec, protocol);
-        let spec = json!({"cache": {"maxTtlSeconds": 60}, "http3": {}, "webSocketOverHttp2": true});
+        let spec = json!({"cache": {"maxTTL": "60s"}, "http3": {}, "webSocketOverHttp2": true});
         let gateway = set(&defaults(&maxima), spec.clone(), L4Protocol::Https).unwrap();
         let c = gateway.cache.as_ref().unwrap();
         assert_eq!(

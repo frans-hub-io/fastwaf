@@ -40,7 +40,7 @@ broker's CONNACK, up to 64 KiB and 32 packets; a refused CONNACK drops them.
 | A client identity no longer allowed | closed at its next message (MQTT 5: DISCONNECT 0x87) |
 | A client without a verified certificate identity, on a policy with [`identity`](reference/brokerpolicy.md#specmqttidentity) | CONNECT: CONNACK 0x87 Not authorized (MQTT 3.1.1: return code 5), then close; later messages close the session |
 
-A route with a `FastWafBrokerPolicy` whose `mqtt` section is missing denies every topic operation (`default: DENY`).
+A route with a `FastWafBrokerPolicy` whose `mqtt` section is missing denies every topic operation (`default: Deny`).
 A policy the controller cannot compile is replaced by one that denies every topic operation, and the policy reports
 `Accepted=False` with reason `Invalid`: fix the policy to restore traffic. Most mistakes are refused earlier by the API
 server (see [FastWafBrokerPolicy validation](reference/brokerpolicy.md#validation)).

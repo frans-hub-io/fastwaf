@@ -212,9 +212,9 @@ async fn the_examples_of_the_guides_compile() {
 
 const EVERYTHING: &str = r#"openapi: {sources: [{name: a, inline: '{"openapi": "3.1.0", "info": {"title": "a", "version": "1"}, "paths": {}}'}]}
 signatures: {enabled: false}
-responseInspection: {bodyMode: buffered, maxBodyBytes: 3Mi, dlp: {leaks: {}}}
-protocols: {websocket: {}, graphql: {}}
-tlsFingerprint: {rules: [{name: a, ja4: [none], action: log}]}
+responseInspection: {bodyMode: Buffered, maxBodyBytes: 3Mi, dlp: {leaks: {}}}
+protocols: {webSocket: {}, graphql: {}}
+tlsFingerprint: {rules: [{name: a, ja4: [none], action: Log}]}
 ddosProtection: {mode: enforce}
 "#;
 
@@ -241,7 +241,7 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
         issues(&r),
         [
             "ddosProtection",
-            "protocols.websocket",
+            "protocols.webSocket",
             "responseInspection.dlp",
             "tlsFingerprint"
         ]
@@ -254,7 +254,7 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
     assert!(message.contains("traefik"), "{message}");
     for field in [
         "ddosProtection",
-        "protocols.websocket",
+        "protocols.webSocket",
         "responseInspection.dlp",
     ] {
         assert!(message.contains(field), "{field}: {message}");
@@ -262,7 +262,7 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
     assert_eq!(condition(&r, "Accepted").0, "True");
 
     let r = run(GatewayKind::EnvoyGateway).await.unwrap();
-    assert_eq!(issues(&r), ["protocols.websocket", "tlsFingerprint"]);
+    assert_eq!(issues(&r), ["protocols.webSocket", "tlsFingerprint"]);
     let objects = serde_json::to_string(&r.plan.glue_objects).unwrap();
     assert!(objects.contains("\"response\""), "{objects}");
     assert!(objects.contains("\"bufferLimit\":\"4Mi\""), "{objects}");
@@ -270,7 +270,7 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
 
 #[tokio::test]
 async fn inspection_needs_no_license() {
-    let limits = r#"rateLimits: [{name: a, key: apiKey, requests: 5, distributed: true, identity: {apiKey: {header: X-Api-Key}}}]"#;
+    let limits = r#"rateLimits: [{name: a, key: APIKey, requests: 5, distributed: true, identity: {apiKey: {header: X-Api-Key}}}]"#;
     let mut i = input(&policy(&format!("{EVERYTHING}{limits}\n")));
     i.granted.clear();
     let r = offline::run(i).await.unwrap();
@@ -326,22 +326,22 @@ async fn references_must_have_the_right_type() {
     for (defaults, object, want) in [
         (
             "protocols: {grpc: {descriptorSetRef: {name: x}}}",
-            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: shop}\nspec: {type: graphqlSchema, document: 'type Query { a: Int }'}",
-            "has type graphqlSchema, not protobufDescriptorSet",
+            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: shop}\nspec: {type: GraphQLSchema, document: 'type Query { a: Int }'}",
+            "has type GraphQLSchema, not ProtobufDescriptorSet",
         ),
         (
             "openapi: {sources: [{name: a, apiSpecRef: {name: x}}]}",
-            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: shop}\nspec: {type: graphqlSchema, document: 'type Query { a: Int }'}",
-            "has type graphqlSchema, not openapi",
+            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: shop}\nspec: {type: GraphQLSchema, document: 'type Query { a: Int }'}",
+            "has type GraphQLSchema, not OpenAPI",
         ),
         (
-            "ipReputation: {ruleSetRefs: [{name: x}], categories: {a: {action: log}}}",
-            "kind: FastWafRuleSet\nmetadata: {name: x, namespace: shop}\nspec: {type: signatures, rules: [{id: a, targets: [path], match: {contains: a}}]}",
-            "has type signatures, not ipReputation or virtualPatches",
+            "ipReputation: {ruleSetRefs: [{name: x}], categories: {a: {action: Log}}}",
+            "kind: FastWafRuleSet\nmetadata: {name: x, namespace: shop}\nspec: {type: Signatures, rules: [{id: a, targets: [path], match: {contains: a}}]}",
+            "has type Signatures, not IPReputation or VirtualPatches",
         ),
         (
             "protocols: {graphql: {schemaRef: {name: x, namespace: other}}}",
-            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: other}\nspec: {type: graphqlSchema, document: 'type Query { a: Int }'}",
+            "kind: FastWafApiSpec\nmetadata: {name: x, namespace: other}\nspec: {type: GraphQLSchema, document: 'type Query { a: Int }'}",
             "no ReferenceGrant",
         ),
     ] {
@@ -373,7 +373,7 @@ async fn shared_counting_follows_the_installation_setting() {
             unreachable!("the controller does not compile with the store")
         }
     }
-    let text = policy("rateLimits: [{name: a, key: route, requests: 5, distributed: true}]");
+    let text = policy("rateLimits: [{name: a, key: Route, requests: 5, distributed: true}]");
     let r = offline::run(input(&text)).await.unwrap();
     assert!(route_policy(&r).get("rateLimitOptions").is_none());
     assert!(warnings(&r).contains("each pod counts on its own"));
@@ -395,7 +395,7 @@ async fn shared_counting_follows_the_installation_setting() {
 #[tokio::test]
 async fn a_block_that_lacks_a_setting_warns() {
     let r = offline::run(input(&policy(
-        "responseInspection: {bodyMode: streamed, validation: {}}\nprotocols: {grpc: {maxDepth: 5}}",
+        "responseInspection: {bodyMode: Streamed, validation: {}}\nprotocols: {grpc: {maxDepth: 5}}",
     )))
     .await
     .unwrap();

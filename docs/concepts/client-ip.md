@@ -2,7 +2,7 @@
 
 FastWAF resolves one client address for every request. It is used by:
 
-- rate limits keyed on `clientIP` or `clientIPAndRoute`;
+- rate limits keyed on `ClientIP` or `ClientIPAndRoute`;
 - static rules that match a CIDR, and rules that target `client.ip`;
 - the audit log (`request.clientIp`) and the decision stream.
 
@@ -62,7 +62,7 @@ peer whatever the headers say.
 ## Configuration
 
 The keys live in the data-plane configuration (`dataplane.config.clientIp` in the chart; see
-[CLI](../reference/cli.md#data-plane-configuration) and [Helm values](../reference/helm-values.md)). `spec.clientIp` of the
+[CLI](../reference/cli.md#data-plane-configuration) and [Helm values](../reference/helm-values.md)). `spec.clientAddress` of the
 [`FastWafInstallation`](../reference/configuration-objects.md#fastwafinstallation) replaces them without a restart:
 `default` replaces the top-level rule, each `gateways.<kind>` replaces the rule of that kind, and `istioGateways` gives
 single Istio Gateways a rule of their own. The other gateways do not tell FastWAF which Gateway a request came through,
@@ -94,7 +94,7 @@ dataplane:
 ```
 
 The same in the `FastWafInstallation`, where the kinds are spelled `envoyGateway`, `kgateway`, `istio`, `traefik` and
-`externalAuth`:
+`externalAuth`, and the values of `header` are `XForwardedFor`, `Forwarded`, `XRealIP` and `Custom`:
 
 ```yaml
 apiVersion: fastwaf.franshub.io/v1alpha1
@@ -102,10 +102,10 @@ kind: FastWafInstallation
 metadata:
   name: default
 spec:
-  clientIp:
+  clientAddress:
     gateways:
       traefik:
-        header: custom
+        header: Custom
         customHeader: cf-connecting-ip
         trustedProxies: [203.0.113.0/24]
       envoyGateway:
@@ -120,12 +120,12 @@ kind: FastWafInstallation
 metadata:
   name: default
 spec:
-  clientIp:
+  clientAddress:
     istioGateways:
       - namespace: infra
         name: public
         rule:
-          header: custom
+          header: Custom
           customHeader: cf-connecting-ip
           trustedProxies: [203.0.113.0/24]
 ```

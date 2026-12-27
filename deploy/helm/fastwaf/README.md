@@ -102,7 +102,7 @@ ReferenceGrant.
 Turn packs off for the installation:
 
 - `cvePacks.packs.<pack>.enabled: false` does not install one pack;
-- `cvePacks.packs.<pack>.stage: count` keeps a pack but only logs its hits;
+- `cvePacks.packs.<pack>.action: Log` keeps a pack but only logs its hits;
 - `cvePacks.default: false` stops applying the packs by default (policies can still reference
   them with `virtualPatchRefs`);
 - `cvePacks.install: false` installs no pack and applies none by default.
@@ -628,7 +628,7 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `cvePacks.source` | `builtin` | `builtin`: the controller installs and updates the packs of its version; `external`: you keep the labelled objects yourself |
 | `cvePacks.default` | `true` | apply every installed pack to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
 | `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | install the pack (it then applies by default); an unknown name fails the install |
-| `cvePacks.packs.<pack>.stage` | `block` | `count` makes every rule of the pack only log; `block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
+| `cvePacks.packs.<pack>.action` | `Block` | `Log` makes every rule of the pack only log; `Block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
 | `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may reference the installed packs; renders a ReferenceGrant when not empty |
 | `console.enabled` | `false` | Enterprise console (see [Console](#console-enterprise)); needs `edition: enterprise` |
 | `console.namespace` / `createNamespace` | `fastwaf-console` / `false` | the console's own namespace (must differ from the release namespace); `createNamespace` renders it |

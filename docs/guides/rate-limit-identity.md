@@ -1,6 +1,6 @@
 # Rate limits per user or API key
 
-A limit can count per user of a signed token (`key: jwtClaim`) or per API key (`key: apiKey`) instead of per client
+A limit can count per user of a signed token (`key: JWTClaim`) or per API key (`key: APIKey`) instead of per client
 address.
 
 ```yaml
@@ -23,25 +23,25 @@ spec:
                   "y": "4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}]}
     rateLimits:
       - name: per-user
-        key: jwtClaim
+        key: JWTClaim
         requests: 100
         period: 1m
         identity: {claim: sub}
       - name: per-key
-        key: apiKey
+        key: APIKey
         requests: 1000
         period: 1m
         identity:
           apiKey: {header: X-Api-Key}
-          fallbackKey: clientIP
+          fallbackKey: ClientIP
 ```
 
 ## Tokens
 
-The key `jwtClaim` counts per value of a claim (default `sub`) in the token that
+The key `JWTClaim` counts per value of a claim (default `sub`) in the token that
 [`callerIdentity`](access-control.md#who-the-caller-is) verifies, so the policy needs `callerIdentity`. A nested claim is
-a JSON pointer, such as `/org/id`. A request without a valid token counts under `fallbackKey`: `clientIP` (default),
-`route` or `clientIPAndRoute`. FastWAF does not reject the request because of its token; your application, a
+a JSON pointer, such as `/org/id`. A request without a valid token counts under `fallbackKey`: `ClientIP` (default),
+`Route` or `ClientIPAndRoute`. FastWAF does not reject the request because of its token; your application, a
 `FastWafRoutePolicy` or `accessControl` does that.
 
 ## API keys

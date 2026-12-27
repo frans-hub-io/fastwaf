@@ -13,16 +13,15 @@ spec:
       name: orders-admin
       sectionName: bulk-import
   defaults:
-    mode: enforce-known
-    shadow: false
-    failureMode: failClosed
+    mode: EnforceKnown
+    failureMode: FailClosed
     blockResponse:
       status: 403
     bodyLimits:
       maxBodyBytes: 2Mi
-      bodyMode: bufferedPartial
-      oversizeAction: block
-      decompression: {mode: decompress, maxBytes: 8Mi, maxRatio: 100}
+      bodyMode: BufferedPartial
+      oversizeAction: Block
+      decompression: {mode: Decompress, maxBytes: 8Mi, maxRatio: 100}
     limits:
       maxHeaders: 100
       maxHeaderBytes: 8Ki
@@ -52,21 +51,21 @@ spec:
         - name: catalog
           file: {path: catalog/openapi.json}
           sha256: 4b5a8f6b2e0c4d0a6f1e2d3c4b5a69788776655443322110ffeeddccbbaa9988
-      violationScores:
-        undefinedEndpoint: 5
-        undefinedParameter: 5
-        typeMismatch: 5
-        requiredMissing: 5
-        bodySchema: 5
-        contentType: 5
-        authMissing: 5
+      violations:
+        undefinedEndpoint: {score: 5}
+        undefinedParameter: {score: 5}
+        typeMismatch: {score: 5}
+        requiredMissing: {score: 5}
+        bodySchema: {score: 5}
+        contentType: {score: 5}
+        authMissing: {score: 5}
     staticRules:
       - name: block-scanner-range
-        action: deny
+        action: Block
         comment: "abusive range seen in incident 2026-11"
         match: {sourceCIDRs: ["203.0.113.0/24"]}
       - name: health
-        action: allow
+        action: Allow
         comment: "gateway health probes"
         match: {methods: [GET], paths: [{type: Exact, value: /healthz}], sourceCIDRs: ["198.51.100.0/28"]}
     virtualPatches:
@@ -74,7 +73,7 @@ spec:
         comment: "CVE-2026-00000 in the import endpoint, until the fix ships"
         owner: team-orders
         expires: "2027-01-31T00:00:00Z"
-        stage: block
+        action: Block
         rule:
           targets: [body.names]
           transforms: [lowercase]
@@ -88,7 +87,7 @@ spec:
         fields: ["/body/notes"]
     rateLimits:
       - name: per-client
-        key: clientIP
+        key: ClientIP
         requests: 100
         period: 1s
         burst: 200
@@ -98,4 +97,4 @@ spec:
     audit:
       allowSamplePermille: 0
   overrides:
-    failureMode: failClosed
+    failureMode: FailClosed

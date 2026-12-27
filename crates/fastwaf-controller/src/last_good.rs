@@ -30,7 +30,7 @@ use kube::Api;
 use kube::api::{ListParams, ObjectMeta, PostParams};
 use serde::{Deserialize, Serialize};
 
-use crate::crd::{FastWafPolicySpec, JwksSpec, ObjectRef, OpenApiSourceSpec, PatchStageSpec};
+use crate::crd::{FastWafPolicySpec, JwksSpec, ObjectRef, OpenApiSourceSpec, PatchActionSpec};
 use crate::installation::FastWafInstallationSpec;
 use crate::plugin::FetchedDocument;
 
@@ -62,7 +62,7 @@ pub enum HeldRef {
         /// The reference.
         reference: ObjectRef,
         /// Stage of the rule set.
-        stage: PatchStageSpec,
+        action: PatchActionSpec,
     },
     /// `virtualPatchRefs[]` entry.
     Pack(ObjectRef),
