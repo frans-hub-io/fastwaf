@@ -67,7 +67,8 @@ issuers:
 
 The controller reads the address every `refreshInterval` (default 5 minutes) with the same settings as
 [remote specification sources](../concepts/remote-sources.md), and keeps the last good set when the address does not
-answer. `caCertificates` or a `secretRef` serve an address inside your network. Supported keys are RSA (2048 bits and
+answer. An address inside your network must be in the controller's `sources.remote.allowedCIDRs`; `caCertificates`
+names its CA. Credentials for the address (`secretRef`) need FastWAF Enterprise. Supported keys are RSA (2048 bits and
 more), P-256, P-384 and Ed25519. Encryption keys in the set are left out. A set with a private key is refused.
 
 `FastWafRoutePolicy` describes [issuers](../gateway/reference/routepolicy.md) in the same form.

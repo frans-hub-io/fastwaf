@@ -38,6 +38,8 @@ be read but no longer written. See
 
 ### Fixed
 
+- `callerIdentity.jwt.issuers[].jwks.url` works in the Community edition, as the documentation says. The controller connects
+  to public addresses and to those in `sources.remote.allowedCIDRs`.
 - The status of a `FastWafInstallation` says that its settings are in force only after they were applied.
 - Objects that the controller cannot read are named in its log; before, only its readiness showed that something was wrong.
 - A rule that cannot be read makes only its own `FastWafRuleSet` invalid.

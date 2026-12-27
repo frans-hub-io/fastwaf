@@ -24,7 +24,7 @@
 //! with [`Proxy::apply`] (the same path the sink takes) and drive real sockets.
 
 pub mod audit;
-mod backend_tls;
+pub mod backend_tls;
 pub mod budget;
 pub mod certid;
 pub mod conn;

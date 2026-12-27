@@ -989,6 +989,7 @@ dependencies = [
  "fastwaf-openapi",
  "fastwaf-rules",
  "fastwaf-snapshot",
+ "http",
  "jsonschema",
  "k8s-openapi",
  "kube",

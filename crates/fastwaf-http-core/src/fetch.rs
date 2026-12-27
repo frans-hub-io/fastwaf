@@ -32,7 +32,8 @@ pub struct FetchRequest {
 }
 
 impl FetchRequest {
-    pub(crate) fn get(url: &str) -> Self {
+    /// A `GET` of a JSON document.
+    pub fn get(url: &str) -> Self {
         let json = HeaderValue::from_static("application/json");
         FetchRequest {
             method: Method::GET,
