@@ -8,7 +8,7 @@
 //!   that the CRS transpiler emits for `multiMatch` rules), `tags` (any of the rule's tags; the pseudo-tag
 //!   `family/<family>` matches the rule family, e.g. `family/sqli`);
 //! - scope selectors: `operations` (matched operation id), `paths` (normalized path, exact, or a
-//!   prefix when the entry ends with `*`), `fields`.
+//!   prefix when the entry ends with `*`; `{name}` stands for one segment), `fields`.
 //!
 //! `fields` entries: `/body` or `/body/<pointer>` (a body field and everything under it),
 //! `/query/<name>`, `/headers/<name>` (case-insensitive), `/cookies/<name>`, `/path`, any other
@@ -34,6 +34,40 @@ use fastwaf_rules::split_base;
 enum PathSel {
     Exact(String),
     Prefix(String),
+    /// Segments; `None` is any one segment.
+    Template(Vec<Option<String>>),
+}
+
+impl PathSel {
+    fn new(raw: &str) -> Self {
+        if let Some(prefix) = raw.strip_suffix('*') {
+            return PathSel::Prefix(prefix.to_owned());
+        }
+        let any = |s: &str| s.len() > 2 && s.starts_with('{') && s.ends_with('}');
+        if !raw.split('/').any(any) {
+            return PathSel::Exact(raw.to_owned());
+        }
+        PathSel::Template(
+            raw.split('/')
+                .map(|s| (!any(s)).then(|| s.to_owned()))
+                .collect(),
+        )
+    }
+
+    fn matches(&self, path: &str) -> bool {
+        match self {
+            PathSel::Exact(v) => path == v,
+            PathSel::Prefix(v) => path.starts_with(v.as_str()),
+            PathSel::Template(segments) => {
+                let mut path = path.split('/');
+                segments.iter().all(|s| match (s, path.next()) {
+                    (Some(s), Some(p)) => s == p,
+                    (None, Some(p)) => !p.is_empty(),
+                    (_, None) => false,
+                }) && path.next().is_none()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -214,14 +248,7 @@ impl ExclusionIndex {
                     .map(|f| f.trim_start_matches("family/").to_owned())
                     .collect(),
                 operations: e.operations.clone(),
-                paths: e
-                    .paths
-                    .iter()
-                    .map(|p| match p.strip_suffix('*') {
-                        Some(prefix) => PathSel::Prefix(prefix.to_owned()),
-                        None => PathSel::Exact(p.clone()),
-                    })
-                    .collect(),
+                paths: e.paths.iter().map(|p| PathSel::new(p)).collect(),
                 fields: e.fields.iter().map(|f| parse_field(f)).collect(),
             });
         }
@@ -256,11 +283,7 @@ impl ExclusionIndex {
                     || ctx
                         .operation_id
                         .is_some_and(|op| e.operations.iter().any(|o| o == op)))
-                    && (e.paths.is_empty()
-                        || e.paths.iter().any(|p| match p {
-                            PathSel::Exact(v) => ctx.path == v,
-                            PathSel::Prefix(v) => ctx.path.starts_with(v.as_str()),
-                        }))
+                    && (e.paths.is_empty() || e.paths.iter().any(|p| p.matches(ctx.path)))
             })
             .collect();
         if live.is_empty() {

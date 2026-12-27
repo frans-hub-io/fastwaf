@@ -35,6 +35,10 @@ pub struct TestArgs {
     /// Client address of every request.
     #[arg(long, default_value = "198.51.100.7")]
     pub client_ip: IpAddr,
+    /// Policies to compare with, as `--policy`: prints only the requests that `--policy` refuses
+    /// and these do not, or the other way round. Repeatable.
+    #[arg(long)]
+    pub baseline: Vec<PathBuf>,
     /// Print one JSON document instead of text.
     #[arg(long)]
     pub json: bool,
@@ -53,6 +57,80 @@ pub struct TestResult {
     /// The decision.
     #[serde(flatten)]
     pub decision: Decision,
+    /// The decision of `--baseline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub baseline: Option<Decision>,
+}
+
+/// Refused, or would be outside monitor mode.
+fn refused(d: &Decision) -> bool {
+    d.action == "block" || d.would_be == Some("block")
+}
+
+/// Compiled policies with the route that the requests arrive on.
+struct Side {
+    snapshot: fastwaf_snapshot::EngineSnapshot,
+    resolved: fastwaf_dataplane::mapping::Resolved,
+    notes: Value,
+    ok: bool,
+}
+
+fn compile(input: &OfflineArgs, route: Option<&str>) -> Result<Side, ExitCode> {
+    let input_error = |e: String| {
+        eprintln!("test: {e}");
+        ExitCode::from(2)
+    };
+    let result = offline_input(input, true)
+        .and_then(run_offline)
+        .map_err(input_error)?;
+    print_notes(&result);
+    let failures = result.failures();
+    for (k, list) in &failures {
+        for (t, reason, message) in list {
+            eprintln!(
+                "error: {}: {} {reason}: {}",
+                crate::tooling::printable(&k.to_string()),
+                crate::tooling::printable(t),
+                crate::tooling::printable(message)
+            );
+        }
+    }
+    let snapshot = engine_snapshot(&result).map_err(|e| {
+        eprintln!("test: {e}");
+        ExitCode::FAILURE
+    })?;
+    let route = match route {
+        Some(r) => parse_route(r),
+        None => default_route(&result),
+    }
+    .map_err(input_error)?;
+    let resolved = resolve_route(&result, &snapshot, &route);
+    Ok(Side {
+        snapshot,
+        resolved,
+        notes: json!(result.notes),
+        ok: failures.is_empty(),
+    })
+}
+
+fn describe(d: &Decision) -> String {
+    let status = if d.status > 0 {
+        format!(" {}", d.status)
+    } else {
+        String::new()
+    };
+    let would = d
+        .would_be
+        .map(|w| format!(" (would {w})"))
+        .unwrap_or_default();
+    format!(
+        "{}{status}{would} {} score={}/{} rules=[{}]",
+        d.action,
+        d.reason,
+        d.score,
+        d.threshold,
+        d.rules.join(",")
+    )
 }
 
 fn text<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
@@ -174,8 +252,8 @@ pub fn parse_har(bytes: &[u8], client_ip: IpAddr) -> Result<Vec<(String, HttpReq
     Ok(out)
 }
 
-/// Runs `fastwaf test`: 0 when every request was evaluated, 1 when the policies do not compile,
-/// 2 for an input error.
+/// Runs `fastwaf test`: 0 when every request was evaluated, 1 when the policies do not compile or
+/// refuse a request that `--baseline` passes, 2 for an input error.
 pub fn run_test(args: &TestArgs) -> ExitCode {
     let requests = match read_limited(&args.requests, MAX_HAR_BYTES)
         .and_then(|b| parse_har(&b, args.client_ip))
@@ -186,99 +264,96 @@ pub fn run_test(args: &TestArgs) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result = match offline_input(&args.input, true).and_then(run_offline) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("test: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    print_notes(&result);
-    let failures = result.failures();
-    for (k, list) in &failures {
-        for (t, reason, message) in list {
-            eprintln!(
-                "error: {}: {} {reason}: {}",
-                crate::tooling::printable(&k.to_string()),
-                crate::tooling::printable(t),
-                crate::tooling::printable(message)
-            );
-        }
-    }
-    let snapshot = match engine_snapshot(&result) {
+    let route = args.route.as_deref();
+    let side = match compile(&args.input, route) {
         Ok(s) => s,
-        Err(e) => {
-            eprintln!("test: {e}");
-            return ExitCode::FAILURE;
+        Err(code) => return code,
+    };
+    let baseline = if args.baseline.is_empty() {
+        None
+    } else {
+        let input = OfflineArgs {
+            policies: args.baseline.clone(),
+            ..args.input.clone()
+        };
+        match compile(&input, route) {
+            Ok(s) => Some(s),
+            Err(code) => return code,
         }
     };
-    let route = match args.route.as_deref() {
-        Some(r) => parse_route(r),
-        None => default_route(&result),
-    };
-    let route = match route {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("test: {e}");
-            return ExitCode::from(2);
-        }
-    };
-    let resolved = resolve_route(&result, &snapshot, &route);
-    let results: Vec<TestResult> = requests
+    let mut results: Vec<TestResult> = requests
         .iter()
         .enumerate()
         .map(|(i, (url, req))| TestResult {
             index: i + 1,
             method: req.method.clone(),
             url: url.clone(),
-            decision: evaluate(&snapshot, &resolved, req),
+            decision: evaluate(&side.snapshot, &side.resolved, req),
+            baseline: baseline
+                .as_ref()
+                .map(|b| evaluate(&b.snapshot, &b.resolved, req)),
         })
         .collect();
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for r in &results {
         *counts.entry(r.decision.action).or_default() += 1;
     }
+    let total = results.len();
+    if baseline.is_some() {
+        results.retain(|r| {
+            r.baseline
+                .as_ref()
+                .is_some_and(|b| refused(b) != refused(&r.decision))
+        });
+    }
+    let newly_refused = results
+        .iter()
+        .filter(|r| r.baseline.is_some() && refused(&r.decision))
+        .count();
+    let ok = side.ok && baseline.as_ref().is_none_or(|b| b.ok);
     if args.json {
-        println!(
-            "{}",
-            json!({
-                "policiesOk": failures.is_empty(),
-                "notes": result.notes,
-                "requests": results,
-                "summary": counts,
-            })
-        );
+        let mut out = json!({
+            "policiesOk": ok,
+            "notes": side.notes,
+            "requests": results,
+            "summary": counts,
+        });
+        if baseline.is_some() {
+            out["compared"] = json!({
+                "requests": total,
+                "newlyRefused": newly_refused,
+                "newlyPassed": results.len() - newly_refused,
+            });
+        }
+        println!("{out}");
     } else {
         for r in &results {
             let d = &r.decision;
-            let status = if d.status > 0 {
-                format!(" {}", d.status)
-            } else {
-                String::new()
-            };
-            let would = d
-                .would_be
-                .map(|w| format!(" (would {w})"))
-                .unwrap_or_default();
             println!(
-                "{:>4} {} {} -> {}{status}{would} {} score={}/{} rules=[{}] binding={} policy={} requestId={}",
+                "{:>4} {} {} -> {} binding={} policy={} requestId={}",
                 r.index,
                 crate::tooling::printable(&r.method),
                 crate::tooling::printable(&r.url),
-                d.action,
-                d.reason,
-                d.score,
-                d.threshold,
-                d.rules.join(","),
+                describe(d),
                 d.binding,
                 d.policy,
                 d.request_id
             );
+            if let Some(b) = &r.baseline {
+                println!("     before: {}", describe(b));
+            }
         }
-        let summary: Vec<String> = counts.iter().map(|(k, v)| format!("{k} {v}")).collect();
-        println!("{} requests: {}", results.len(), summary.join(", "));
+        if baseline.is_some() {
+            println!(
+                "{total} requests: {newly_refused} newly refused, {} newly passed",
+                results.len() - newly_refused
+            );
+        } else {
+            let summary: Vec<String> = counts.iter().map(|(k, v)| format!("{k} {v}")).collect();
+            println!("{total} requests: {}", summary.join(", "));
+        }
     }
-    if failures.is_empty() {
+    if ok && newly_refused == 0 {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

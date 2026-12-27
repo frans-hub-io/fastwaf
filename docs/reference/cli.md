@@ -228,11 +228,24 @@ binding the data plane would look up for the route.
 | `--requests` | the HAR file: method, URL, headers (HTTP/2 pseudo-headers are left out, `:authority` is the host) and `postData` (`text`, or `params` form-encoded) of every entry |
 | `--route` | the route the requests arrive on, in the audit log's binding format: `[httproute/\|grpcroute/]<ns>/<name>[/rule/<n>]`. Default: the first target of the first policy; a Gateway target gets a probe HTTPRoute `fastwaf-probe`. A route with no binding takes the unmapped action, as in the data plane |
 | `--client-ip` | client address of every request (default `198.51.100.7`) |
+| `--baseline` | policies to compare with, as `--policy`; repeatable. Prints only the requests that one side refuses and the other does not. A request that monitor mode would refuse counts as refused |
 | `--json` | one JSON document: `requests[]` with `index`, `method`, `url`, `requestId`, `action`, `wouldBe`, `status`, `reason`, `score`, `threshold`, `rules`, `scored`, `operationId`, `binding`, `policy`, and a `summary` per action |
 
 The request id is the entry's `x-request-id` when it passes the data plane's checks, otherwise a new one, as on the
 ext_proc path. Exit code 0 when every entry was evaluated, 1 when a policy has errors (the entries are still
-evaluated with what applies), 2 for an input error.
+evaluated with what applies) or when `--policy` refuses a request that `--baseline` passes, 2 for an input error.
+
+## fastwaf tune
+
+```sh
+fastwaf tune [FILE]... [--policy NS/NAME] [--min-clients 3] [--since-hours N] [-o text|yaml|json] \
+  [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+```
+
+Proposes [exclusions](../operations/tuning-exclusions.md) from the requests that signature rules refused, or would have
+refused in monitor mode. Without files it reads the logs of all data-plane and gateway proxy pods, which needs `get` on
+`pods/log`; with files (`-` is standard input) it reads audit lines from them. It changes nothing. Exit code 1 when no
+log can be read, 2 for an input error.
 
 ## fastwaf conformance
 

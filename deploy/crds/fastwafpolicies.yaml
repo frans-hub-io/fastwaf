@@ -757,7 +757,7 @@ spec:
                           type: array
                         paths:
                           default: []
-                          description: Paths.
+                          description: "Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`."
                           items:
                             maxLength: 1024
                             minLength: 1
@@ -3838,7 +3838,7 @@ spec:
                           type: array
                         paths:
                           default: []
-                          description: Paths.
+                          description: "Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`."
                           items:
                             maxLength: 1024
                             minLength: 1

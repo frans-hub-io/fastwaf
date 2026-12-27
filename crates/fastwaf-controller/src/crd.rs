@@ -1224,7 +1224,7 @@ pub struct ExclusionSpec {
     #[schemars(length(max = 256))]
     #[schemars(inner(length(min = 1, max = 256)))]
     pub operations: Vec<String>,
-    /// Paths.
+    /// Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`.
     #[serde(default)]
     #[schemars(length(max = 256))]
     #[schemars(inner(length(min = 1, max = 1024)))]

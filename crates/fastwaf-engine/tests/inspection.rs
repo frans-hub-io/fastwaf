@@ -933,6 +933,29 @@ fn exclusions_by_id_tag_family_and_field() {
     );
     assert_block(&o, Reason::SignatureScore, 403);
 
+    let by_template = policy(|ir| {
+        ir.exclusions = vec![exclusion(|e| {
+            e.rule_ids = vec!["fw-100".into()];
+            e.paths = vec!["/orders/{id}/notes".into()];
+        })];
+    });
+    for (path, excluded) in [
+        ("/orders/7/notes", true),
+        ("/orders/notes", false),
+        ("/orders/7/8/notes", false),
+        ("/orders/7/notes/9", false),
+    ] {
+        let o = drive(
+            &by_template,
+            req("POST", path).body("application/json", &body),
+        );
+        assert_eq!(
+            o.finding("fw-100").excluded_by.is_some(),
+            excluded,
+            "{path}"
+        );
+    }
+
     let by_family_param = policy(|ir| {
         ir.exclusions = vec![exclusion(|e| {
             e.tags = vec!["family/sqli".into()];

@@ -241,7 +241,7 @@ Rule exclusions.
 | `exclusions[].families` | []string |  | `[]` | maxItems 16 | Rule families (`sqli`, `xss`, ...). |
 | `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
 | `exclusions[].operations` | []string |  | `[]` | maxItems 256 | Operation ids. |
-| `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Paths. |
+| `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`. |
 | `exclusions[].ruleIds` | []string |  | `[]` | maxItems 1000 | Rule ids. |
 | `exclusions[].tags` | []string |  | `[]` | maxItems 64 | Rule tags. |
 

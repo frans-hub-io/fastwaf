@@ -184,7 +184,7 @@ pub fn exclusion_field(location: &str, field: Option<&str>) -> Option<String> {
     }
 }
 
-fn yaml_str(s: &str) -> String {
+pub(crate) fn yaml_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".to_owned())
 }
 

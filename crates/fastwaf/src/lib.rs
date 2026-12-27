@@ -40,6 +40,7 @@ pub mod migrate;
 pub mod migrate_objects;
 pub mod test_cmd;
 pub mod tooling;
+pub mod tune;
 pub mod watch;
 pub mod wiring;
 

@@ -81,6 +81,9 @@ pub enum Command {
     /// Explain an audit log line: decision, deciding step, rules, fields, evidence and a
     /// scoped exclusion to review (never applied). Exit 0 explained, 2 input error.
     Explain(crate::explain::ExplainArgs),
+    /// Propose exclusions for rules that refused legitimate requests, from the audit log of the
+    /// cluster or from files (never applied).
+    Tune(crate::tune::TuneArgs),
     /// Watch requests as they are decided, allowed ones included, with your kubeconfig and RBAC.
     Watch(crate::watch::WatchArgs),
     /// List the endpoints that `apiDiscovery` recorded, or draft an OpenAPI document from them,
@@ -574,6 +577,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::Glue(args) => crate::compile_cmd::run_glue(&args),
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
+        Command::Tune(args) => crate::tune::run_tune(&args),
         Command::Watch(args) => crate::watch::run_watch(&args),
         Command::Apis(args) => crate::apis::run_apis(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),

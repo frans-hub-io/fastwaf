@@ -46,7 +46,7 @@ serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-std", "io-util", "sync"] }
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["compat"] }
 tracing.workspace = true
 
 [dev-dependencies]

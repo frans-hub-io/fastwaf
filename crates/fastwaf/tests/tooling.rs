@@ -160,6 +160,61 @@ fn test_runs_har_entries_through_the_policy() {
 }
 
 #[test]
+fn test_compares_with_a_baseline() {
+    let dir = common::scratch("tooling-baseline");
+    let f = fixtures();
+    let strict = f.join("policy.yaml");
+    std::fs::write(
+        dir.join("off.yaml"),
+        std::fs::read_to_string(&strict)
+            .unwrap()
+            .replace("mode: strict", "mode: monitor\n    inboundThreshold: 1000"),
+    )
+    .unwrap();
+    let compare = |policy: &str, baseline: &str| {
+        fastwaf(
+            &[
+                "test",
+                "--policy",
+                policy,
+                "--baseline",
+                baseline,
+                "--spec",
+                f.join("orders.yaml").to_str().unwrap(),
+                "--requests",
+                f.join("requests.har").to_str().unwrap(),
+                "--json",
+            ],
+            &dir,
+        )
+    };
+    let strict = strict.to_str().unwrap();
+    let same = compare(strict, strict);
+    assert_eq!(same.status.code(), Some(0), "{}", text(&same.stderr));
+    let v: Value = serde_json::from_slice(&same.stdout).expect("json");
+    assert_eq!(v["requests"], serde_json::json!([]));
+    assert_eq!(v["compared"]["requests"], 4);
+
+    let stricter = compare(strict, "off.yaml");
+    assert_eq!(
+        stricter.status.code(),
+        Some(1),
+        "{}",
+        text(&stricter.stderr)
+    );
+    let v: Value = serde_json::from_slice(&stricter.stdout).expect("json");
+    let n = v["compared"]["newlyRefused"].as_u64().unwrap();
+    assert!(n >= 1, "{v}");
+    assert_eq!(v["requests"][0]["action"], "block");
+    assert!(v["requests"][0]["baseline"].is_object());
+
+    let looser = compare("off.yaml", strict);
+    assert_eq!(looser.status.code(), Some(0), "{}", text(&looser.stderr));
+    let v: Value = serde_json::from_slice(&looser.stdout).expect("json");
+    assert_eq!(v["compared"]["newlyPassed"], n);
+}
+
+#[test]
 fn conformance_writes_go_ftw_files() {
     let dir = common::scratch("tooling-conformance");
     let f = fixtures();

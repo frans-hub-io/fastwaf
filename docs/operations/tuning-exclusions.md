@@ -6,26 +6,44 @@ rule everywhere.
 
 ## Workflow
 
-1. Run the policy in `monitor` mode, or with `blockingParanoia` below `detectionParanoia`, and collect audit events.
-2. For each unwanted finding, note `rule`, `location` and `field`, and the operation (`request.operationId`) or path.
-3. Add an exclusion that is as narrow as possible.
-4. Watch `fastwaf_exclusion_hits_total` and the audit field `excludedBy` to confirm it works, then move on to enforcing.
+1. Run the policy in `monitor` mode, or with `blockingParanoia` below `detectionParanoia`.
+2. Let `fastwaf tune` propose exclusions from what the rules would have refused.
+3. Check each proposed field, write the reason into `comment`, and add the exclusion to the policy.
+4. Compare the new policy with the old one on recorded requests.
+5. Watch `fastwaf_exclusion_hits_total` and the audit field `excludedBy`, then move on to enforcing.
 
-List the findings that add to the score (counted and not excluded), one line per finding, from every data-plane
-pod (needs `jq`):
+## Proposals from real traffic
 
-```sh
-kubectl -n fastwaf-system logs -l app.kubernetes.io/component=dataplane --tail=-1 \
-  | grep '"target":"audit"' \
-  | jq -c '.fields as $e | $e.findings[]? | select(.counted and (.excludedBy == null))
-      | {requestId: $e.requestId, policy: $e.policy.name, operationId: $e.request.operationId, path: $e.request.path,
-         rule, location, field}'
+```console
+$ fastwaf tune
+shop/orders-api  /api/orders/{id}/notes  /body/text
+  rules 942100, 942190: 41 requests from 12 clients
+
+58 requests refused by signature rules, 15 of them from clients that look like scanners.
+41 requests would pass with 1 exclusion. Print them with -o yaml and check each field first.
+Left out: 2 matches that too few clients sent (--min-clients).
 ```
 
-A plain `grep '"counted":true'` is not enough: `counted` says whether a finding can score at all (for example a rule
-at or below `blockingParanoia`), not whether an exclusion suppressed it, so excluded findings also carry
-`"counted":true` ([Audit log](../reference/audit-log.md#fields)). Replace `.excludedBy == null` with
-`.excludedBy != null` to see what your exclusions suppressed.
+`fastwaf tune` reads the logs of the pods. A pod keeps only its latest log, so give it files from your log storage for a
+longer time: `fastwaf tune audit.jsonl`. Each file holds audit lines, whole or only their `fields`.
+
+Attackers write to the same log. A proposal therefore needs three different client addresses (`--min-clients`), and the
+requests of a client do not count when a virtual patch refused it or when rules refused it in ten or more places. This does
+not prove that a request is legitimate: many addresses can belong to one attacker. Ask whether people write such text in
+this field, and whether the application uses the field safely. If all your clients come through one address, fix the
+[client IP](../concepts/client-ip.md) first or use `--min-clients 1`.
+
+## Checking a policy before you enable it
+
+`fastwaf test` runs recorded requests through a policy without a cluster. With `--baseline` it prints only what changes:
+
+```sh
+fastwaf test --policy new.yaml --baseline current.yaml --requests session.har
+```
+
+It exits with 1 when the new policy refuses a request that the current one passes, so a CI job can stop the change. The
+requests are a HAR file from the developer tools of a browser, a test run or a proxy. To check a policy on live traffic,
+use `mode: monitor`.
 
 The audit `location` and `field` of a finding map directly to an exclusion field: `location: body`, `field: /notes`
 is `/body/notes`; `location: query`, `field: id` is `/query/id`; `header` and `cookie` become `/headers/<name>` and
@@ -47,7 +65,7 @@ spec:
         fields: ["/body/notes"]
 ```
 
-List every rule id the audit query above reports for the field: SQL-like text in `notes` often matches more rules
+List every rule id reported for the field: SQL-like text in `notes` often matches more rules
 than these two (for example 942270 and 942360), and a rule left out keeps scoring. To cover a whole attack family on
 that field, use `families: [sqli]` instead of `ruleIds`.
 
@@ -57,6 +75,7 @@ An exclusion needs a mandatory `comment` (the reason, kept in the policy for rev
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
 
 `fields` syntax: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
+`paths` are exact, or a prefix with `*` at the end; `{name}` stands for one segment, as in `/orders/{id}/notes`.
 In a body pointer a `*` segment matches any array index: `/body/*/error/message` covers the `error.message` member of every
 element of a top-level array, for example the lines of an NDJSON body.
 An exclusion of rule id `X` also covers the split rule `X.full` that some translated CRS rules have.
