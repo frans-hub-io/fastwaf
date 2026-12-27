@@ -7,6 +7,7 @@ use crate::decision::Reason;
 use crate::decode::{HeadFacts, PluginContext};
 use crate::error::CompileError;
 use crate::plugin::{Feature, LimitKey};
+use crate::request::ResponseHead;
 
 /// A request guard plugin.
 pub trait RequestGuard: Send + Sync + 'static {
@@ -59,7 +60,19 @@ pub enum GuardDecision {
 /// A compiled guard.
 pub trait CompiledGuard: Send + Sync {
     /// Decides on a request head. Must not block.
-    fn check(&self, head: &HeadFacts<'_>) -> GuardDecision;
+    fn check(&self, head: &HeadFacts<'_>) -> GuardDecision {
+        let _ = head;
+        GuardDecision::Pass
+    }
+    /// Like [`CompiledGuard::check`], for a guard that follows the request until its response.
+    /// A visit is returned only for a request the guard lets through.
+    fn visit(&self, head: &HeadFacts<'_>) -> (GuardDecision, Option<Box<dyn GuardVisit>>) {
+        (self.check(head), None)
+    }
+    /// True when [`CompiledGuard::visit`] may return a visit.
+    fn visits(&self) -> bool {
+        false
+    }
     /// True when a static `allow` rule exempts the request from this guard. A guard that is a
     /// limit answers `false` (limits always apply).
     fn honours_allow(&self) -> bool {
@@ -80,6 +93,19 @@ pub trait CompiledGuard: Send + Sync {
     fn on_refused(&self, route: &str) {
         let _ = route;
     }
+}
+
+/// One request a guard follows. Exactly one of [`GuardVisit::on_response`] and
+/// [`GuardVisit::on_refused`] ends it; neither is called when the backend gives no answer.
+pub trait GuardVisit: Send + Sync {
+    /// True when the visit reads fields of the body.
+    fn wants_body(&self) -> bool;
+    /// The text fields of a parsed body with their JSON pointers or form names.
+    fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision;
+    /// The response head of the backend.
+    fn on_response(&mut self, head: &ResponseHead<'_>);
+    /// A check refused the request; the backend never saw it.
+    fn on_refused(&mut self);
 }
 
 /// Derives rate-limit keys from who sent the request.

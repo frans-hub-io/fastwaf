@@ -34,6 +34,7 @@ impl LimitState {
                     | Reason::IpReputation
                     | Reason::Geo
                     | Reason::TlsFingerprint
+                    | Reason::LoginProtection
                     | Reason::RateLimited
             )
         })
@@ -101,12 +102,14 @@ impl Transaction {
         let skip = self.skip_inspection;
         let mut decisions: Vec<GuardDecision> = Vec::with_capacity(policy.guards.len());
         let mut admitted = Vec::new();
+        let mut visits = Vec::new();
         self.with_facts(head, |facts| {
             for (i, g) in policy.guards.iter().enumerate() {
                 if skip && g.honours_allow() {
                     continue;
                 }
-                let d = g.check(facts);
+                let (d, visit) = g.visit(facts);
+                visits.extend(visit);
                 let stop = matches!(d, GuardDecision::Deny { .. });
                 if !stop && g.wants_outcome() {
                     admitted.push(i);
@@ -118,6 +121,52 @@ impl Transaction {
             }
         });
         self.admitted_by = admitted;
+        self.visits = visits;
+        self.take_guard_decisions(policy, decisions)
+    }
+
+    /// Passes the text fields of the body to the visits that want them.
+    pub(super) fn guard_body(&mut self, policy: &CompiledPolicy) {
+        if self.hard.is_some()
+            || self.failure.is_some()
+            || !self.visits.iter().any(|v| v.wants_body())
+        {
+            return;
+        }
+        let mut visits = std::mem::take(&mut self.visits);
+        let mut pointers = String::new();
+        let free: Vec<_> = self
+            .body_free
+            .iter()
+            .map(|f| {
+                let start = pointers.len();
+                f.push_pointer(&mut pointers);
+                (start..pointers.len(), f.value())
+            })
+            .collect();
+        let fields: Vec<(&[u8], &[u8])> = free
+            .iter()
+            .map(|(at, v)| (&pointers.as_bytes()[at.clone()], v.as_bytes()))
+            .chain(
+                self.body_text
+                    .iter()
+                    .map(|(n, v)| (n.as_bytes(), v.as_slice())),
+            )
+            .collect();
+        let decisions = visits
+            .iter_mut()
+            .filter(|v| v.wants_body())
+            .map(|v| v.on_body(&fields))
+            .collect();
+        self.visits = visits;
+        self.take_guard_decisions(policy, decisions);
+    }
+
+    fn take_guard_decisions(
+        &mut self,
+        policy: &CompiledPolicy,
+        decisions: Vec<GuardDecision>,
+    ) -> bool {
         for d in decisions {
             match d {
                 GuardDecision::Pass => {}
@@ -145,6 +194,9 @@ impl Transaction {
 
     /// Tells the guards that learn from outcomes that the request does not reach the backend.
     pub(super) fn release_guards(&mut self) {
+        for mut v in self.visits.drain(..) {
+            v.on_refused();
+        }
         let admitted = std::mem::take(&mut self.admitted_by);
         let Some(policy) = self.policy.as_ref() else {
             return;

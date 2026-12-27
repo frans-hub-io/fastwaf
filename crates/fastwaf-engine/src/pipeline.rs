@@ -683,6 +683,8 @@ pub struct Transaction {
     decided_at: Option<Instant>,
     /// Guards that learn from outcomes and let this request through (indexes in the policy).
     admitted_by: Vec<usize>,
+    /// Guards that follow this request until its response.
+    visits: Vec<Box<dyn fastwaf_core::GuardVisit>>,
     /// Decoded bytes the decoders produced for what is judged next.
     decoded_bytes: usize,
 }
@@ -759,6 +761,7 @@ impl Transaction {
             response_bodyless: false,
             decided_at: None,
             admitted_by: Vec::new(),
+            visits: Vec::new(),
             decoded_bytes: 0,
         }
     }
@@ -1708,6 +1711,9 @@ impl Transaction {
     }
 
     fn finish_body_phase(&mut self) -> Step {
+        if let Some(policy) = self.policy.clone() {
+            self.guard_body(&policy);
+        }
         self.step7_body_signatures();
         self.done()
     }

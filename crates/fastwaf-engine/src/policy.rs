@@ -911,7 +911,10 @@ pub fn compile_policy(
     let needs = PhaseNeeds {
         request_body: true,
         response_headers: !plugins.response.is_empty()
-            || plugins.guards.iter().any(|g| g.wants_outcome()),
+            || plugins
+                .guards
+                .iter()
+                .any(|g| g.wants_outcome() || g.visits()),
         response_body: reads_response,
     };
     let limiters = compile_limiters(ir, registry, limits, &mut diags);

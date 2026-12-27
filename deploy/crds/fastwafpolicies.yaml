@@ -574,6 +574,224 @@ spec:
                       rule: "!has(self.maxHeaderBytes) || (type(self.maxHeaderBytes) == int ? self.maxHeaderBytes >= 1 : (isQuantity(self.maxHeaderBytes) && quantity(self.maxHeaderBytes).isGreaterThan(quantity('0'))))"
                     - message: maxTotalHeaderBytes must be a positive integer or quantity
                       rule: "!has(self.maxTotalHeaderBytes) || (type(self.maxTotalHeaderBytes) == int ? self.maxTotalHeaderBytes >= 1 : (isQuantity(self.maxTotalHeaderBytes) && quantity(self.maxTotalHeaderBytes).isGreaterThan(quantity('0'))))"
+                  loginProtection:
+                    description: Limits on failed logins.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      endpoints:
+                        description: Where clients log in.
+                        items:
+                          description: "`loginProtection.endpoints[]`."
+                          properties:
+                            accountField:
+                              description: "Where the body has the account: a JSON pointer, or `/` and the name of a form field."
+                              maxLength: 256
+                              minLength: 2
+                              nullable: true
+                              pattern: ^/.+$
+                              type: string
+                            failureLocations:
+                              description: |-
+                                Values of the `Location` header that say the login failed, for an application that
+                                redirects; `*` at the end stands for any rest.
+                              items:
+                                maxLength: 512
+                                minLength: 1
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            failureStatuses:
+                              description: Statuses that say the login failed (default 401 and 403).
+                              items:
+                                format: int64
+                                maximum: 599.0
+                                minimum: 200.0
+                                type: integer
+                              maxItems: 16
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            methods:
+                              description: Methods (default `POST`).
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 4
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy.
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            path:
+                              description: The whole path that takes the credentials, without the query.
+                              maxLength: 1024
+                              minLength: 1
+                              pattern: ^/[^?#]*$
+                              type: string
+                          required:
+                          - name
+                          - path
+                          type: object
+                        maxItems: 16
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      perAccount:
+                        description: Failures for one account at an endpoint, from any address. Needs `accountField`.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      perClient:
+                        description: "Failures of one client address (IPv6: one /64) at an endpoint."
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      perEndpoint:
+                        description: All failures at an endpoint.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                    type: object
                   mode:
                     description: Policy mode.
                     enum:
@@ -2818,6 +3036,224 @@ spec:
                       rule: "!has(self.maxHeaderBytes) || (type(self.maxHeaderBytes) == int ? self.maxHeaderBytes >= 1 : (isQuantity(self.maxHeaderBytes) && quantity(self.maxHeaderBytes).isGreaterThan(quantity('0'))))"
                     - message: maxTotalHeaderBytes must be a positive integer or quantity
                       rule: "!has(self.maxTotalHeaderBytes) || (type(self.maxTotalHeaderBytes) == int ? self.maxTotalHeaderBytes >= 1 : (isQuantity(self.maxTotalHeaderBytes) && quantity(self.maxTotalHeaderBytes).isGreaterThan(quantity('0'))))"
+                  loginProtection:
+                    description: Limits on failed logins.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      endpoints:
+                        description: Where clients log in.
+                        items:
+                          description: "`loginProtection.endpoints[]`."
+                          properties:
+                            accountField:
+                              description: "Where the body has the account: a JSON pointer, or `/` and the name of a form field."
+                              maxLength: 256
+                              minLength: 2
+                              nullable: true
+                              pattern: ^/.+$
+                              type: string
+                            failureLocations:
+                              description: |-
+                                Values of the `Location` header that say the login failed, for an application that
+                                redirects; `*` at the end stands for any rest.
+                              items:
+                                maxLength: 512
+                                minLength: 1
+                                type: string
+                              maxItems: 8
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            failureStatuses:
+                              description: Statuses that say the login failed (default 401 and 403).
+                              items:
+                                format: int64
+                                maximum: 599.0
+                                minimum: 200.0
+                                type: integer
+                              maxItems: 16
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            methods:
+                              description: Methods (default `POST`).
+                              items:
+                                pattern: ^[A-Z]{1,16}$
+                                type: string
+                              maxItems: 4
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            name:
+                              description: Name, unique in the policy.
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            path:
+                              description: The whole path that takes the credentials, without the query.
+                              maxLength: 1024
+                              minLength: 1
+                              pattern: ^/[^?#]*$
+                              type: string
+                          required:
+                          - name
+                          - path
+                          type: object
+                        maxItems: 16
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      perAccount:
+                        description: Failures for one account at an endpoint, from any address. Needs `accountField`.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      perClient:
+                        description: "Failures of one client address (IPv6: one /64) at an endpoint."
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                      perEndpoint:
+                        description: All failures at an endpoint.
+                        nullable: true
+                        properties:
+                          action:
+                            description: |-
+                              What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+                              anomaly score) or `block` (429 with `Retry-After`).
+                            enum:
+                            - log
+                            - tag
+                            - score
+                            - block
+                            type: string
+                          failures:
+                            description: Failed logins allowed in `period`.
+                            format: int64
+                            maximum: 1000000.0
+                            minimum: 1.0
+                            type: integer
+                          period:
+                            description: Period (duration, default 10m, at most 24h). The count drains evenly over it.
+                            nullable: true
+                            pattern: ^([0-9]{1,5}(h|m|s|ms)){1,4}$
+                            type: string
+                            x-kubernetes-validations:
+                            - message: period must be between 1s and 24h
+                              rule: duration(self) >= duration('1s') && duration(self) <= duration('24h')
+                          score:
+                            description: "`score`: points."
+                            format: int64
+                            maximum: 1000.0
+                            minimum: 1.0
+                            nullable: true
+                            type: integer
+                          tag:
+                            description: "`tag`: value added to `X-Fastwaf-Tags`."
+                            nullable: true
+                            pattern: ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$
+                            type: string
+                        required:
+                        - action
+                        - failures
+                        type: object
+                        x-kubernetes-validations:
+                        - message: action tag requires tag, and tag requires action tag
+                          rule: (self.action == 'tag') == has(self.tag)
+                        - message: action score requires score, and score requires action score
+                          rule: (self.action == 'score') == has(self.score)
+                    type: object
                   mode:
                     description: Policy mode.
                     enum:

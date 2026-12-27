@@ -363,6 +363,9 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     if s.tls_fingerprint.is_some() {
         out.push("tlsFingerprint");
     }
+    if s.login_protection.is_some() {
+        out.push("loginProtection");
+    }
     if s.ddos_protection.is_some() {
         out.push("ddosProtection");
     }

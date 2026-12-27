@@ -78,6 +78,7 @@ fn stubs() -> PluginRegistry {
         (ids::IP_REPUTATION_SET, read::<plugins::IpSetIr>),
         (ids::GEO, read::<plugins::GeoIr>),
         (ids::TLS_FINGERPRINT, read::<plugins::TlsFingerprintIr>),
+        (ids::LOGIN_PROTECTION, read::<plugins::LoginProtectionIr>),
         (ids::ADAPTIVE, read::<plugins::AdaptiveIr>),
     ] {
         r.detectors.push(Arc::new(Stub(id, f)));
@@ -158,6 +159,7 @@ async fn the_examples_of_the_guides_compile() {
         ("ddos-protection", vec![ids::ADAPTIVE]),
         ("geo", vec![ids::GEO]),
         ("graphql", vec![ids::GRAPHQL]),
+        ("login-protection", vec![ids::LOGIN_PROTECTION]),
         ("tls-fingerprint", vec![ids::TLS_FINGERPRINT]),
         ("grpc", vec![ids::GRPC]),
         (

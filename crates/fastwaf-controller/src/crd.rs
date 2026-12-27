@@ -333,6 +333,9 @@ pub struct PolicySettings {
     /// Rules on the TLS fingerprint of the client. Only FastWAF's own gateway knows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_fingerprint: Option<TlsFingerprintSpec>,
+    /// Limits on failed logins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_protection: Option<LoginProtectionSpec>,
     /// Adaptive layer-7 protection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ddos_protection: Option<DdosProtectionSpec>,

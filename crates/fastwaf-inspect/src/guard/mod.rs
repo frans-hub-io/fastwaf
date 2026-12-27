@@ -3,11 +3,13 @@
 //! - [`reputation`]: the client address against a compiled address set (`ip-reputation`);
 //! - [`geo`]: the country and network of the client (`geo`);
 //! - [`fingerprint`]: the TLS fingerprint of the client (`tls-fingerprint`);
+//! - [`login`]: limits on failed logins (`login-protection`);
 //! - [`adaptive`]: layer-7 protection against a learned baseline (`adaptive-protection`).
 
 pub mod adaptive;
 pub mod fingerprint;
 pub mod geo;
+pub mod login;
 pub mod reputation;
 
 use std::collections::HashMap;
@@ -24,6 +26,7 @@ pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(reputation::IpReputation));
     registry.guards.push(Arc::new(geo::Geo));
     registry.guards.push(Arc::new(fingerprint::TlsFingerprint));
+    registry.guards.push(Arc::new(login::LoginProtection));
     registry.guards.push(Arc::new(adaptive::AdaptiveProtection));
 }
 

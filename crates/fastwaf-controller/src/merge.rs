@@ -48,9 +48,9 @@ use fastwaf_ir::Level;
 use crate::crd::{
     AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, DdosProtectionSpec,
     DecompressionSpec, DlpSpec, ExclusionSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec,
-    JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, McpSpec, MultipartLimitsSpec,
-    NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
-    ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
+    JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
+    MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings,
+    ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
     TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
@@ -187,6 +187,17 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         |d: &mut TlsFingerprintSpec, s| {
             set(&mut d.enabled, &s.enabled);
             keyed(&mut d.rules, &s.rules, |r| r.name.clone());
+        },
+    );
+    deep(
+        &mut dst.login_protection,
+        &src.login_protection,
+        |d: &mut LoginProtectionSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            keyed(&mut d.endpoints, &s.endpoints, |e| e.name.clone());
+            set(&mut d.per_client, &s.per_client);
+            set(&mut d.per_account, &s.per_account);
+            set(&mut d.per_endpoint, &s.per_endpoint);
         },
     );
     deep(

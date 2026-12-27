@@ -17,6 +17,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   See [Country and network rules](docs/guides/geo.md).
 - `tlsFingerprint` in a policy: rules on the JA4 fingerprint of the TLS client, on FastWAF's own gateway. The audit log and
   `fastwaf watch -o json` show the fingerprint. See [TLS fingerprint rules](docs/guides/tls-fingerprint.md).
+- `loginProtection` in a policy: limits on failed logins per client, per account and per login endpoint. See
+  [Login protection](docs/guides/login-protection.md).
 
 ### Changed
 

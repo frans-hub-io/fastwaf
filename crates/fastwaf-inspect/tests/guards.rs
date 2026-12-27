@@ -177,6 +177,105 @@ fn a_rule_names_tls_fingerprints() {
     }
 }
 
+/// One login: the action, the status and the rules; the backend answers with `answer`.
+fn login(
+    p: &std::sync::Arc<fastwaf_engine::CompiledPolicy>,
+    body: (&str, &str),
+    answer: Option<(u16, &[(&str, &str)])>,
+) -> (Action, Option<u16>, Vec<String>) {
+    let (mut tx, v) = request(
+        p,
+        "POST",
+        "/login",
+        &[("content-type", body.0)],
+        Some(body.1.as_bytes()),
+    );
+    let found = rules(&tx);
+    if let (true, Some((status, head))) = (tx.wants_response(), answer) {
+        respond(&mut tx, status, head, &[b""]);
+    }
+    (
+        v.action,
+        (v.action == Action::Block).then_some(v.status),
+        found,
+    )
+}
+
+fn login_policy(extra: serde_json::Value) -> std::sync::Arc<fastwaf_engine::CompiledPolicy> {
+    let mut ir = serde_json::json!({"endpoints": [{
+        "name": "web", "path": "/login", "methods": ["POST"], "accountField": "/user",
+        "failureStatuses": [401, 403], "failureLocations": ["/login?error*"]
+    }]});
+    ir.as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    policy(
+        &registry(),
+        vec![object(ids::LOGIN_PROTECTION, &ir)],
+        |_| {},
+    )
+}
+
+const FORM: &str = "application/x-www-form-urlencoded";
+const FAILED: Option<(u16, &[(&str, &str)])> = Some((401, &[]));
+
+#[test]
+fn failed_logins_of_a_client_are_limited() {
+    // The counters are the process's: every test has limits with a name of its own.
+    let p = login_policy(serde_json::json!({
+        "perClient": {"failures": 3, "periodMs": 600_000, "action": "block"}
+    }));
+    let body = (FORM, "user=jane&password=x");
+    for _ in 0..20 {
+        assert_eq!(login(&p, body, Some((200, &[]))).0, Action::Allow);
+        let redirect: &[(&str, &str)] = &[("location", "/home")];
+        assert_eq!(login(&p, body, Some((302, redirect))).0, Action::Allow);
+    }
+    let back: &[(&str, &str)] = &[("location", "/login?error=1")];
+    assert_eq!(login(&p, body, Some((302, back))).0, Action::Allow);
+    assert_eq!(login(&p, body, FAILED).0, Action::Allow);
+    // No answer counts as a failure.
+    assert_eq!(login(&p, body, None).0, Action::Allow);
+    let (action, status, found) = login(&p, body, FAILED);
+    assert_eq!((action, status), (Action::Block, Some(429)));
+    assert_eq!(found, ["login-protection.web.client"]);
+    let (tx, v) = request(&p, "GET", "/login", &[], None);
+    assert_eq!(v.action, Action::Allow);
+    assert!(!tx.wants_response(), "only logins need their response");
+}
+
+#[test]
+fn failed_logins_for_an_account_are_limited() {
+    let p = login_policy(serde_json::json!({
+        "perAccount": {"failures": 2, "periodMs": 600_000, "action": "block"}
+    }));
+    let json = "application/json";
+    assert_eq!(
+        login(&p, (json, r#"{"user": "Bob "}"#), FAILED).0,
+        Action::Allow
+    );
+    assert_eq!(login(&p, (FORM, "user=bob"), FAILED).0, Action::Allow);
+    let (action, status, found) = login(&p, (json, r#"{"user": "BOB"}"#), FAILED);
+    assert_eq!((action, status), (Action::Block, Some(429)));
+    assert_eq!(found, ["login-protection.web.account"]);
+    assert_eq!(
+        login(&p, (json, r#"{"user": "eve"}"#), FAILED).0,
+        Action::Allow
+    );
+    assert_eq!(login(&p, (json, "{}"), FAILED).0, Action::Allow);
+}
+
+#[test]
+fn an_endpoint_under_attack_tags_its_logins() {
+    let p = login_policy(serde_json::json!({
+        "perEndpoint": {"failures": 1, "periodMs": 600_000, "action": {"tag": "stuffing"}}
+    }));
+    assert_eq!(login(&p, (FORM, "user=a"), FAILED).0, Action::Allow);
+    let (action, _, found) = login(&p, (FORM, "user=b"), FAILED);
+    assert_eq!(action, Action::Tag);
+    assert_eq!(found, ["login-protection.web.endpoint"]);
+}
+
 const ROUTE: &str = "httproute/demo/orders/rule/0";
 
 struct Load {

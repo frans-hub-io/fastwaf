@@ -53,7 +53,8 @@ pub use finding::{
 };
 pub use geo::{ClientGeo, Country};
 pub use guard::{
-    CompiledGuard, CompiledLimitKeyer, GuardDecision, GuardHit, LimitKeyer, RequestGuard,
+    CompiledGuard, CompiledLimitKeyer, GuardDecision, GuardHit, GuardVisit, LimitKeyer,
+    RequestGuard,
 };
 pub use ids::{
     Digest, DigestParseError, HeaderList, HeaderPair, PolicyKey, RequestId, RequestIdSource,

@@ -211,6 +211,54 @@ Validation rules (CEL, evaluated by the API server):
 | `limits.multipart` | `!has(self.maxPartHeaderBytes) \|\| (type(self.maxPartHeaderBytes) == int ? self.maxPartHeaderBytes >= 1 : (isQuantity(self.maxPartHeaderBytes) && quantity(self.maxPartHeaderBytes).isGreaterThan(quantity('0'))))` | maxPartHeaderBytes must be a positive integer or quantity |
 | `limits.multipart` | `!has(self.maxFilenameBytes) \|\| (type(self.maxFilenameBytes) == int ? self.maxFilenameBytes >= 1 : (isQuantity(self.maxFilenameBytes) && quantity(self.maxFilenameBytes).isGreaterThan(quantity('0'))))` | maxFilenameBytes must be a positive integer or quantity |
 
+### loginProtection
+
+Limits on failed logins.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `loginProtection` | object |  |  |  |  |
+| `loginProtection.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `loginProtection.endpoints` | []object |  |  | minItems 1; maxItems 16 | Where clients log in. |
+| `loginProtection.endpoints[].accountField` | string |  |  | minLength 2; maxLength 256; pattern `^/.+$` | Where the body has the account: a JSON pointer, or `/` and the name of a form field. |
+| `loginProtection.endpoints[].failureLocations` | []string |  |  | minItems 1; maxItems 8 | Values of the `Location` header that say the login failed, for an application that redirects; `*` at the end stands for any rest. |
+| `loginProtection.endpoints[].failureStatuses` | []integer (int64) |  |  | minItems 1; maxItems 16 | Statuses that say the login failed (default 401 and 403). |
+| `loginProtection.endpoints[].methods` | []string |  |  | minItems 1; maxItems 4 | Methods (default `POST`). |
+| `loginProtection.endpoints[].name` | string | yes |  | pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
+| `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^/[^?#]*$` | The whole path that takes the credentials, without the query. |
+| `loginProtection.perAccount` | object |  |  |  | Failures for one account at an endpoint, from any address. Needs `accountField`. |
+| `loginProtection.perAccount.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perAccount.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
+| `loginProtection.perAccount.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
+| `loginProtection.perAccount.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `loginProtection.perAccount.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `loginProtection.perClient` | object |  |  |  | Failures of one client address (IPv6: one /64) at an endpoint. |
+| `loginProtection.perClient.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perClient.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
+| `loginProtection.perClient.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
+| `loginProtection.perClient.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `loginProtection.perClient.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+| `loginProtection.perEndpoint` | object |  |  |  | All failures at an endpoint. |
+| `loginProtection.perEndpoint.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
+| `loginProtection.perEndpoint.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
+| `loginProtection.perEndpoint.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). The count drains evenly over it. |
+| `loginProtection.perEndpoint.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
+| `loginProtection.perEndpoint.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `loginProtection.perAccount` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `loginProtection.perAccount` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perAccount.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
+| `loginProtection.perClient` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `loginProtection.perClient` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perClient.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
+| `loginProtection.perEndpoint` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
+| `loginProtection.perEndpoint` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
+| `loginProtection.perEndpoint.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
+
 ### mode
 
 Policy mode.

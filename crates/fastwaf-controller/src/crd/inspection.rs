@@ -733,6 +733,86 @@ pub struct TlsFingerprintRuleSpec {
     pub score: Option<i64>,
 }
 
+/// `loginProtection`: limits on failed logins. Each data-plane pod counts on its own.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginProtectionSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Where clients log in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16))]
+    pub endpoints: Option<Vec<LoginEndpointSpec>>,
+    /// Failures of one client address (IPv6: one /64) at an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_client: Option<LoginLimitSpec>,
+    /// Failures for one account at an endpoint, from any address. Needs `accountField`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_account: Option<LoginLimitSpec>,
+    /// All failures at an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_endpoint: Option<LoginLimitSpec>,
+}
+
+/// `loginProtection.endpoints[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginEndpointSpec {
+    /// Name, unique in the policy.
+    #[schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$"))]
+    pub name: String,
+    /// The whole path that takes the credentials, without the query.
+    #[schemars(length(min = 1, max = 1024), regex(pattern = r"^/[^?#]*$"))]
+    pub path: String,
+    /// Methods (default `POST`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4), inner(regex(pattern = r"^[A-Z]{1,16}$")))]
+    pub methods: Option<Vec<String>>,
+    /// Where the body has the account: a JSON pointer, or `/` and the name of a form field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 2, max = 256), regex(pattern = r"^/.+$"))]
+    pub account_field: Option<String>,
+    /// Statuses that say the login failed (default 401 and 403).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 16), inner(range(min = 200, max = 599)))]
+    pub failure_statuses: Option<Vec<i64>>,
+    /// Values of the `Location` header that say the login failed, for an application that
+    /// redirects; `*` at the end stands for any rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 8), inner(length(min = 1, max = 512)))]
+    pub failure_locations: Option<Vec<String>>,
+}
+
+/// A limit of `loginProtection`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "(self.action == 'tag') == has(self.tag)", "message": "action tag requires tag, and tag requires action tag"},
+    {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
+]))]
+pub struct LoginLimitSpec {
+    /// Failed logins allowed in `period`.
+    #[schemars(range(min = 1, max = 1_000_000))]
+    pub failures: i64,
+    /// Period (duration, default 10m, at most 24h). The count drains evenly over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^([0-9]{1,5}(h|m|s|ms)){1,4}$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "duration(self) >= duration('1s') && duration(self) <= duration('24h')", "message": "period must be between 1s and 24h"}]))]
+    pub period: Option<String>,
+    /// What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the
+    /// anomaly score) or `block` (429 with `Retry-After`).
+    pub action: ReputationActionKind,
+    /// `tag`: value added to `X-Fastwaf-Tags`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$"))]
+    pub tag: Option<String>,
+    /// `score`: points.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub score: Option<i64>,
+}
+
 /// `ddosProtection`: protection of a route against a rate far
 /// above its learned baseline while the backend shows distress. Each data-plane pod learns on
 /// its own.

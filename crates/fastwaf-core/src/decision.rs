@@ -90,6 +90,8 @@ pub enum Reason {
     Geo,
     /// The TLS fingerprint of the client is refused (hard).
     TlsFingerprint,
+    /// Too many failed logins (hard, 429 with `Retry-After`).
+    LoginProtection,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -114,7 +116,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 24] = [
+    pub const ALL: [Reason; 25] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -130,6 +132,7 @@ impl Reason {
         Reason::IpReputation,
         Reason::Geo,
         Reason::TlsFingerprint,
+        Reason::LoginProtection,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -159,6 +162,7 @@ impl Reason {
             Reason::IpReputation => "ip_reputation",
             Reason::Geo => "geo",
             Reason::TlsFingerprint => "tls_fingerprint",
+            Reason::LoginProtection => "login_protection",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -193,7 +197,7 @@ impl Reason {
             | Reason::ParseError => 400,
             Reason::HeaderLimit => 431,
             Reason::BodyOversize => 413,
-            Reason::RateLimited | Reason::AdaptiveProtection => 429,
+            Reason::RateLimited | Reason::AdaptiveProtection | Reason::LoginProtection => 429,
             Reason::Unmapped
             | Reason::BudgetExceeded
             | Reason::Overloaded

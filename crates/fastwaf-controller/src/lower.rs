@@ -123,7 +123,7 @@ impl Ctx {
         }
     }
 
-    fn duration(&mut self, v: &Option<String>, pointer: &str, default: u64) -> u64 {
+    pub(crate) fn duration(&mut self, v: &Option<String>, pointer: &str, default: u64) -> u64 {
         match v {
             None => default,
             Some(s) => match parse_duration_ms(s) {

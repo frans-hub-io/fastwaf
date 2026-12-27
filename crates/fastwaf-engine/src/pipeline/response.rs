@@ -265,13 +265,19 @@ impl Transaction {
                 .verdict
                 .as_ref()
                 .is_some_and(|v| v.action == Action::Block)
-            && (!self.skip_inspection || self.learns_outcomes())
+            && (self.learns_outcomes() || !self.skip_inspection && self.reads_responses())
     }
 
     fn learns_outcomes(&self) -> bool {
-        self.policy
-            .as_ref()
-            .is_some_and(|p| p.guards.iter().any(|g| g.wants_outcome()))
+        !self.visits.is_empty()
+            || self
+                .policy
+                .as_ref()
+                .is_some_and(|p| p.guards.iter().any(|g| g.wants_outcome()))
+    }
+
+    fn reads_responses(&self) -> bool {
+        self.policy.as_ref().is_some_and(|p| !p.response.is_empty())
     }
 
     /// Whether a response body will be inspected: the gateway must then not let the client pick
@@ -465,6 +471,10 @@ impl Transaction {
                 g.on_outcome(route.as_deref().unwrap_or(""), head.status, latency);
             }
         }
+        for v in &mut self.visits {
+            v.on_response(head);
+        }
+        self.visits.clear();
         state.progress = Progress::Done;
         if state.stages.is_empty() || self.skip_inspection || head.status == 101 {
             return Step::Continue;

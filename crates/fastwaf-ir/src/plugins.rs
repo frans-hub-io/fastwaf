@@ -35,6 +35,8 @@ pub mod ids {
     pub const GEO: &str = "geo";
     /// [`super::TlsFingerprintIr`].
     pub const TLS_FINGERPRINT: &str = "tls-fingerprint";
+    /// [`super::LoginProtectionIr`].
+    pub const LOGIN_PROTECTION: &str = "login-protection";
     /// [`super::AdaptiveIr`].
     pub const ADAPTIVE: &str = "adaptive-protection";
     /// [`super::AiTrafficIr`].
@@ -459,6 +461,55 @@ pub struct TlsFingerprintRuleIr {
     #[serde(default)]
     pub not_ja4: Vec<String>,
     /// What happens.
+    pub action: ReputationActionIr,
+}
+
+/// `login-protection`: limits on failed logins.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginProtectionIr {
+    /// Where clients log in.
+    pub endpoints: Vec<LoginEndpointIr>,
+    /// Failures of one client at an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_client: Option<LoginLimitIr>,
+    /// Failures for one account at an endpoint, by whichever clients.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_account: Option<LoginLimitIr>,
+    /// All failures at an endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub per_endpoint: Option<LoginLimitIr>,
+}
+
+/// One login endpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginEndpointIr {
+    /// Name.
+    pub name: String,
+    /// The whole normalised path.
+    pub path: String,
+    /// Methods.
+    pub methods: Vec<String>,
+    /// JSON pointer or form name of the account in the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_field: Option<String>,
+    /// Statuses of a failed login.
+    pub failure_statuses: Vec<u16>,
+    /// `Location` of a failed login; `*` at the end stands for any rest.
+    #[serde(default)]
+    pub failure_locations: Vec<String>,
+}
+
+/// Failures allowed in a period and what happens over it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct LoginLimitIr {
+    /// Failures.
+    pub failures: u32,
+    /// Period in milliseconds.
+    pub period_ms: u64,
+    /// What happens to further attempts.
     pub action: ReputationActionIr,
 }
 

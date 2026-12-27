@@ -12,9 +12,9 @@ use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
     AdaptiveIr, AiTrafficIr, ApiKeyIr, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr,
     GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
-    LeakActionIr, LeaksIr, LlmIr, McpIr, PromptInjectionIr, RateLimitIdentityIr,
-    ReputationActionIr, ResponseModelIr, ResponseValidationIr, TlsFingerprintIr,
-    TlsFingerprintRuleIr, WebSocketIr, ids,
+    LeakActionIr, LeaksIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr,
+    PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
+    ResponseValidationIr, TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
@@ -23,9 +23,9 @@ use crate::config::GeoDatabases;
 use crate::crd::{
     AiTrafficSpec, CheckActionSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec,
     DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
-    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
-    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, TlsFingerprintSpec,
-    WebSocketSpec,
+    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
+    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
+    ResponseValidationSpec, TlsFingerprintSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -75,6 +75,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::IP_REPUTATION | ids::IP_REPUTATION_SET => "ipReputation",
         ids::GEO => "geo",
         ids::TLS_FINGERPRINT => "tlsFingerprint",
+        ids::LOGIN_PROTECTION => "loginProtection",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -100,6 +101,10 @@ fn needs_of(plugin: &str) -> Needs {
             n.response_body = true;
         }
         ids::ADAPTIVE => n.response_headers = true,
+        ids::LOGIN_PROTECTION => {
+            n.request_body = true;
+            n.response_headers = true;
+        }
         ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC => n.request_body = true,
         _ => {}
     }
@@ -684,6 +689,72 @@ impl Builder {
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
 
+    fn login_limit(&mut self, field: &str, l: &Option<LoginLimitSpec>) -> Option<LoginLimitIr> {
+        let l = l.as_ref()?;
+        let at = format!("/loginProtection/{field}");
+        let action = self.reaction(&at, l.action, &l.tag, l.score)?;
+        let period_ms = self
+            .cx
+            .duration(&l.period, &format!("{at}/period"), 600_000);
+        if !(1000..=86_400_000).contains(&period_ms) {
+            self.cx
+                .errors
+                .push(bad(&format!("{at}/period"), "must be between 1s and 24h"));
+        }
+        Some(LoginLimitIr {
+            failures: self
+                .cx
+                .int(Some(l.failures), &format!("{at}/failures"), 1)
+                .max(1),
+            period_ms,
+            action,
+        })
+    }
+
+    fn login(&mut self, l: &LoginProtectionSpec) {
+        let mut ir = LoginProtectionIr {
+            endpoints: Vec::new(),
+            per_client: self.login_limit("perClient", &l.per_client),
+            per_account: self.login_limit("perAccount", &l.per_account),
+            per_endpoint: self.login_limit("perEndpoint", &l.per_endpoint),
+        };
+        for (i, e) in l.endpoints.iter().flatten().enumerate() {
+            let at = format!("/loginProtection/endpoints/{i}");
+            let statuses = e.failure_statuses.clone().unwrap_or_else(|| vec![401, 403]);
+            if ir.per_account.is_some() && e.account_field.is_none() {
+                self.out.warnings.push(
+                    Diagnostic::warning(
+                        codes::POLICY_FEATURE_INACTIVE,
+                        format!(
+                            "loginProtection: perAccount does not count at endpoint {}, which has no accountField",
+                            e.name
+                        ),
+                    )
+                    .with_source("policy")
+                    .with_pointer(&at),
+                );
+            }
+            ir.endpoints.push(LoginEndpointIr {
+                name: e.name.clone(),
+                path: e.path.clone(),
+                methods: e.methods.clone().unwrap_or_else(|| vec!["POST".into()]),
+                account_field: e.account_field.clone(),
+                failure_statuses: statuses
+                    .iter()
+                    .map(|s| self.cx.int(Some(*s), &format!("{at}/failureStatuses"), 401))
+                    .collect(),
+                failure_locations: e.failure_locations.clone().unwrap_or_default(),
+            });
+        }
+        if ir.endpoints.is_empty() {
+            self.inactive("loginProtection", "it has no endpoints");
+        } else if ir.per_client.is_none() && ir.per_account.is_none() && ir.per_endpoint.is_none() {
+            self.inactive("loginProtection", "it has no limit");
+        } else {
+            self.push(ids::LOGIN_PROTECTION, &ir);
+        }
+    }
+
     fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
         let Some(set) = &docs.addresses else {
             self.inactive("ipReputation", "it names no ruleSetRefs");
@@ -764,6 +835,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(t) = s.tls_fingerprint.as_ref().filter(|t| on(t.enabled)) {
         b.tls_fingerprint(t, docs);
     }
+    if let Some(l) = s.login_protection.as_ref().filter(|l| on(l.enabled)) {
+        b.login(l);
+    }
     if let Some(d) = s.ddos_protection.as_ref().filter(|d| on(d.enabled)) {
         let v = AdaptiveIr::default();
         let at = |f: &str| format!("/ddosProtection/{f}");
@@ -839,6 +913,11 @@ mod tests {
                 {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
             ]},
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
+            "loginProtection": {
+                "endpoints": [{"name": "web", "path": "/login"}],
+                "perClient": {"failures": 10, "action": "block"},
+                "perAccount": {"failures": 20, "period": "1h", "action": "score", "score": 5}
+            },
             "ddosProtection": {"mode": "enforce", "ratePercent": 400}
         }));
         let docs = Documents {
@@ -870,6 +949,7 @@ mod tests {
                 ids::IP_REPUTATION_SET,
                 ids::GEO,
                 ids::TLS_FINGERPRINT,
+                ids::LOGIN_PROTECTION,
                 ids::ADAPTIVE
             ]
         );
@@ -898,15 +978,25 @@ mod tests {
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
         assert_eq!(
+            config(ids::LOGIN_PROTECTION),
+            &json!({
+                "endpoints": [{"name": "web", "path": "/login", "methods": ["POST"],
+                               "failureStatuses": [401, 403], "failureLocations": []}],
+                "perClient": {"failures": 10, "periodMs": 600_000, "action": "block"},
+                "perAccount": {"failures": 20, "periodMs": 3_600_000, "action": {"score": 5}}
+            })
+        );
+        assert_eq!(
             config(ids::GEO)["rules"][1]["asns"],
             json!([64496, 4_294_967_295_u32])
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 3
+            warnings.len() == 4
                 && warnings[0].contains("category gone")
                 && warnings[1].contains("no network database")
-                && warnings[2].contains("tlsFingerprint"),
+                && warnings[2].contains("tlsFingerprint")
+                && warnings[3].contains("no accountField"),
             "{warnings:?}"
         );
     }
