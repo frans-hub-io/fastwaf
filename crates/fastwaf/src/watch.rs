@@ -61,6 +61,9 @@ pub struct WatchArgs {
     /// Only this client address.
     #[arg(long)]
     pub client: Option<std::net::IpAddr>,
+    /// Only clients of these countries, comma-separated two-letter codes; `ZZ` when unknown.
+    #[arg(long, value_delimiter = ',')]
+    pub country: Vec<fastwaf_core::Country>,
     /// Only this request id.
     #[arg(long)]
     pub request_id: Option<String>,
@@ -101,6 +104,10 @@ impl WatchArgs {
         }
         if let Some(c) = self.client {
             add("client", &c.to_string());
+        }
+        if !self.country.is_empty() {
+            let all: Vec<String> = self.country.iter().map(ToString::to_string).collect();
+            add("country", &all.join(","));
         }
         let path = fastwaf_dataplane::live::PATH;
         if q.is_empty() {
@@ -489,10 +496,12 @@ mod tests {
             "/a b&c",
             "--client",
             "2001:db8::1",
+            "--country",
+            "UA,ZZ",
         ]);
         assert_eq!(
             a.target(),
-            "/live?action=allow%2Cblock&path=%2Fa%20b%26c&client=2001%3Adb8%3A%3A1"
+            "/live?action=allow%2Cblock&path=%2Fa%20b%26c&client=2001%3Adb8%3A%3A1&country=UA%2CZZ"
         );
     }
 

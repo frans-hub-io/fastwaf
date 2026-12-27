@@ -278,14 +278,19 @@ pub struct Filter {
     pub binding: Option<String>,
     /// Client address.
     pub client: Option<IpAddr>,
+    /// Countries of the client, comma-separated: two-letter codes, or `ZZ` for an unknown one.
+    pub country: Option<String>,
     /// Request id.
     pub request_id: Option<String>,
 }
 
 impl Filter {
-    /// Whether every given decision exists.
+    /// Whether every given decision exists and every country is a code.
     pub fn valid(&self) -> bool {
-        self.action.as_deref().is_none_or(|a| {
+        self.country.as_deref().is_none_or(|c| {
+            c.split(',')
+                .all(|c| c.parse::<fastwaf_core::Country>().is_ok())
+        }) && self.action.as_deref().is_none_or(|a| {
             a.split(',').all(|a| {
                 [Action::Allow, Action::Tag, Action::Log, Action::Block]
                     .iter()
@@ -309,6 +314,11 @@ impl Filter {
                 .as_deref()
                 .is_none_or(|b| e.binding.as_deref().is_some_and(|r| r.contains(b)))
             && self.client.is_none_or(|c| e.client_ip == Some(c))
+            && self.country.as_deref().is_none_or(|all| {
+                let country = e.country.map(|c| c.to_string());
+                all.split(',')
+                    .any(|c| c == country.as_deref().unwrap_or("ZZ"))
+            })
             && self
                 .request_id
                 .as_deref()
@@ -595,6 +605,7 @@ mod tests {
         assert_eq!(status(a, "/scripts", "").await, "200");
         assert_eq!(status(a, "/live?hots=x", "").await, "400");
         assert_eq!(status(a, "/live?action=drop", "").await, "400");
+        assert_eq!(status(a, "/live?country=ua", "").await, "400");
         idle(&tap).await;
         let held: Vec<_> = (0..MAX_WATCHERS)
             .map(|_| tap.watch().expect("slot"))
@@ -651,6 +662,32 @@ mod tests {
         assert_eq!(feed.next().await, Some(Received::Gap(7)));
         tap.send(event("block", "b.example", "/"));
         assert!(matches!(feed.next().await, Some(Received::Event(e)) if e.host == "b.example"));
+    }
+
+    #[test]
+    fn countries_are_compared_as_codes() {
+        let filter = |c: &str| Filter {
+            country: Some(c.into()),
+            ..Filter::default()
+        };
+        let unknown = event("allow", "a.example", "/");
+        let known = LiveEvent {
+            country: "UA".parse().ok(),
+            ..unknown.clone()
+        };
+        for (codes, of_known, of_unknown) in [
+            ("UA", true, false),
+            ("PL,ZZ", false, true),
+            ("PL,UA", true, false),
+        ] {
+            let f = filter(codes);
+            assert!(f.valid());
+            assert_eq!(
+                (f.matches(&known), f.matches(&unknown)),
+                (of_known, of_unknown)
+            );
+        }
+        assert!(!filter("UA,").valid() && !filter("Ukraine").valid());
     }
 
     #[tokio::test]

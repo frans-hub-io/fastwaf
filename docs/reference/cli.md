@@ -382,7 +382,7 @@ explanation. Exit code 0, 2 when the input holds no decision event.
 
 ```sh
 fastwaf watch [--action allow,tag,log,block] [--host HOST] [--path PREFIX] [--route TEXT] [--client IP] \
-  [--request-id ID] [-o text|json] [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+  [--country CODE,...] [--request-id ID] [-o text|json] [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
 ```
 
 Prints one line per request from every data-plane and gateway proxy pod until it is interrupted, see

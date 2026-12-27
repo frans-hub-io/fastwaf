@@ -41,9 +41,12 @@ explains that event.
 fastwaf watch --action block
 fastwaf watch --route httproute/shop/ --action allow,log
 fastwaf watch --host shop.example.com --path /api/ --client 192.0.2.9
+fastwaf watch --country PL,ZZ
 fastwaf watch --request-id q8d2m4x6c7v3b5n7k2j4h6g3fa
 fastwaf watch -o json | jq 'select(.wafMicros > 1000)'
 ```
+
+`--country` needs a [country database](../guides/geo.md); `ZZ` stands for clients whose country is unknown.
 
 The pods apply the filters, so a narrow filter also works on a busy cluster. A pod sends at most 1000
 events per second to one watcher. What does not fit, or what the connection cannot carry, is skipped, and a line says how

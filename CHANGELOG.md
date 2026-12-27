@@ -25,6 +25,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - `pageScripts` in a policy: a list of the scripts that pages such as the checkout may carry, with an alert or a refusal for
   any other, and `fastwaf scripts`, which lists what the pages carried and drafts the list. See
   [Scripts on payment pages](docs/guides/page-scripts.md).
+- `fastwaf watch --country` shows only clients of the given countries.
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27
