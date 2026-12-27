@@ -1966,9 +1966,16 @@ impl CompiledDetector for CompiledStall {
         match self.stall {
             Stall::Sleep(d) => std::thread::sleep(d),
             Stall::Spin(d) => {
-                let start = Instant::now();
+                // CPU time where it can be read: a busy machine gives less of it than wall time.
+                let wall = Instant::now();
+                let cpu = fastwaf_rules::clock::thread_cpu_time;
+                let start = cpu();
+                let spent = || match (cpu(), start) {
+                    (Some(now), Some(start)) => now.saturating_sub(start),
+                    _ => wall.elapsed(),
+                };
                 let mut x = 0u64;
-                while start.elapsed() < d {
+                while spent() < d {
                     x = std::hint::black_box(x.wrapping_add(1));
                 }
             }
