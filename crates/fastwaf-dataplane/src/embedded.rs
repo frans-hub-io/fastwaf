@@ -505,6 +505,11 @@ impl EmbeddedWaf {
         self.applier.clone()
     }
 
+    /// Country and network of an address.
+    pub fn client_geo(&self, ip: std::net::IpAddr) -> fastwaf_core::ClientGeo {
+        self.shared.geo.lookup(Some(ip))
+    }
+
     /// Whether a snapshot is applied.
     pub fn ready(&self) -> bool {
         self.shared.store.has_snapshot()

@@ -17,7 +17,7 @@ reconnecting them.
 | Override `Observe` set or cleared | applies | next message |
 | Override `Passthrough` set | raw forwarding | switch to raw forwarding at the next frame boundary |
 | Override `Passthrough` cleared or expired | parsed | raw connections of routes that inspect MQTT go through the [staged drain](operations/rollout.md#staged-drain) (audit reason `override_end`), so their clients reconnect and are parsed |
-| Listener `allowCidrs` or `denyCidrs` changed | new lists | open connections whose source the new lists refuse are closed: TCP and TLS when the change is applied, UDP sessions at the next datagram or within 250 ms (close reason `denied`, audit `l4_refused` with `mode: close`) |
+| Listener `allowCIDRs`, `denyCIDRs` or `sourceRules` changed | new lists and rules | open connections whose source they refuse are closed: TCP and TLS when the change is applied, UDP sessions at the next datagram or within 250 ms (close reason `denied`, audit `l4_refused` with `mode: close`) |
 | `FastWafListenerPolicy` or chart limits changed | new limits | keep the slot and memory they already hold; a lower limit never evicts |
 
 A changed policy starts with fresh rate-limit counters. An unchanged policy keeps them across snapshots.

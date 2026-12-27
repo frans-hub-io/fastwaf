@@ -162,6 +162,78 @@ spec:
                       x-kubernetes-validations:
                       - rule: isCIDR(self)
                         message: must be a CIDR, for example 203.0.113.0/24
+                  sourceRules:
+                    type: array
+                    maxItems: 16
+                    x-kubernetes-list-type: map
+                    x-kubernetes-list-map-keys:
+                    - name
+                    description: "Rules on the country and the network of the client, for connections and UDP sessions that the CIDR lists let in. Every rule that matches acts. They need the address databases of the chart (geo)."
+                    items:
+                      type: object
+                      required:
+                      - name
+                      - action
+                      x-kubernetes-validations:
+                      - rule: "has(self.countries) || has(self.notCountries) || has(self.asns) || has(self.notAsns)"
+                        message: a rule needs countries, notCountries, asns or notAsns
+                      - rule: "!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))"
+                        message: use either a list or its not form
+                      properties:
+                        name:
+                          type: string
+                          minLength: 1
+                          maxLength: 63
+                          pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                          description: Name, shown in the audit log.
+                        countries:
+                          type: array
+                          minItems: 1
+                          maxItems: 250
+                          x-kubernetes-list-type: set
+                          description: "The client is in one of these countries: two-letter ISO 3166-1 codes, ZZ for an address without a known country."
+                          items:
+                            type: string
+                            maxLength: 2
+                            pattern: ^[A-Z]{2}$
+                        notCountries:
+                          type: array
+                          minItems: 1
+                          maxItems: 250
+                          x-kubernetes-list-type: set
+                          description: The client is in none of these countries. An address without a known country matches, unless ZZ is listed.
+                          items:
+                            type: string
+                            maxLength: 2
+                            pattern: ^[A-Z]{2}$
+                        asns:
+                          type: array
+                          minItems: 1
+                          maxItems: 500
+                          x-kubernetes-list-type: set
+                          description: "The client is in one of these autonomous systems; 0 is an unknown one."
+                          items:
+                            type: integer
+                            format: int64
+                            minimum: 0
+                            maximum: 4294967295
+                        notAsns:
+                          type: array
+                          minItems: 1
+                          maxItems: 500
+                          x-kubernetes-list-type: set
+                          description: The client is in none of these autonomous systems. An address without a known one matches, unless 0 is listed.
+                          items:
+                            type: integer
+                            format: int64
+                            minimum: 0
+                            maximum: 4294967295
+                        action:
+                          type: string
+                          enum:
+                          - Log
+                          - Block
+                          description: "Log: only write to the audit log. Block: refuse the client."
                   idleTimeout:
                     type: string
                     maxLength: 32

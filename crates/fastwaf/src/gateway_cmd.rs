@@ -357,12 +357,13 @@ pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
 
 /// Runs both controllers until `shutdown`; when one ends, the other is stopped too.
 async fn run_controllers(
-    cfg: fastwaf_gw_controller::GatewayControllerConfig,
+    mut cfg: fastwaf_gw_controller::GatewayControllerConfig,
     waf: ControllerConfig,
     wiring: &Wiring,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
     let joined = Arc::new(GatewayWaf::watching(&waf.watch_namespaces));
+    cfg.dataplane.geo = waf.data_plane.geo;
     let client = crate::controller_cmd::client().await?;
     let stop = shutdown.child_token();
     let both = |r| {

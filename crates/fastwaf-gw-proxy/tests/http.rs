@@ -401,6 +401,46 @@ async fn https_shares_a_port_with_tls_passthrough() {
 }
 
 #[tokio::test]
+async fn source_rules_use_the_address_of_the_proxy_header_and_hold_per_host() {
+    let (proxy, log) = start_proxy_with_places();
+    let port = free_port();
+    let (www, _) = web("www").await;
+    let (admin, seen) = web("admin").await;
+    let mut site = Site::new();
+    for (id, host) in [(1, "www.example.com"), (2, "admin.example.com")] {
+        site.http_listener(id, port, L4Protocol::Http, Some(host));
+        let l = site.world.listener_mut(id);
+        let a = &mut l.http.as_mut().unwrap().client_address;
+        a.proxy_protocol = true;
+        a.trusted_proxies = vec!["127.0.0.0/8".parse().unwrap()];
+    }
+    site.world.listener_mut(1).limits.source_rules =
+        vec![source_rule("watch", &["UA", "ZZ"], &[], false)];
+    site.world.listener_mut(2).limits.source_rules = vec![source_rule("home", &["UA"], &[], true)];
+    site.route(1, "www", 1, "www.example.com", www);
+    site.route(2, "admin", 2, "admin.example.com", admin);
+    site.apply(&proxy).await;
+
+    let mut c = connect(port).await;
+    c.write_all(b"PROXY TCP4 203.0.113.5 198.51.100.1 4000 80\r\n")
+        .await
+        .unwrap();
+    assert_eq!(ask(&mut c, "www.example.com", "/").await.0, 200);
+    assert_eq!(ask(&mut c, "admin.example.com", "/").await.0, 403);
+    assert!(seen.lock().unwrap().is_empty());
+    let logged: Vec<_> = {
+        let log = log.lock().unwrap();
+        log.iter()
+            .filter(|e| e.kind == "l4_source_rule")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(logged.len(), 1);
+    assert_eq!(logged[0].source, "203.0.113.5".parse().ok());
+    assert_eq!(logged[0].asn, Some(64500));
+}
+
+#[tokio::test]
 async fn proxy_protocol_gives_the_client_address() {
     let (proxy, log) = start_proxy();
     let port = free_port();

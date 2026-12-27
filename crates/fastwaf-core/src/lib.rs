@@ -62,7 +62,7 @@ pub use finding::{
     FieldRef, Finding, FindingKind, Findings, Location, MatchMeta, MatchOperator, SchemaMeta,
     Snippet, ViolationClass, XssMeta,
 };
-pub use geo::{ClientGeo, Country};
+pub use geo::{ClientGeo, Country, PlaceConditions};
 pub use guard::{
     CompiledGuard, CompiledLimitKeyer, FieldValues, GuardDecision, GuardHit, GuardVisit,
     LimitKeyer, RequestGuard,

@@ -91,6 +91,8 @@ pub struct DataPlaneTemplate {
     pub scheduling: serde_json::Map<String, serde_json::Value>,
     /// The WAF configuration of the proxies and what it needs.
     pub waf: ProxyWaf,
+    /// Which address databases the proxies have.
+    pub geo: fastwaf_controller::config::GeoDatabases,
 }
 
 /// The WAF configuration of the proxy pods and what its plugins need, copied as given into every

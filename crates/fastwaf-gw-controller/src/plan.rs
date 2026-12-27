@@ -27,8 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use fastwaf_controller::crd::parse_duration_ms;
-use fastwaf_core::{Digest, RateLimitIr, RateLimitKey, SnapshotError};
+use fastwaf_controller::config::GeoDatabases;
+use fastwaf_controller::crd::{PatchActionSpec, parse_duration_ms};
+use fastwaf_core::{Digest, PlaceConditions, RateLimitIr, RateLimitKey, SnapshotError};
 use fastwaf_gw_model::builder::{SealedSnapshot, SnapshotBuilder};
 use fastwaf_gw_model::http::{HttpAttachmentIr, HttpListenerIr, HttpRouteIr, hosts_intersect};
 use fastwaf_gw_model::ids::{ListenerId, RouteId};
@@ -36,7 +37,7 @@ use fastwaf_gw_model::ir::{
     AuditIr, BackendIr, ClientAuth, ClientCaIr, ClientRulesIr, EndpointsIr, GatewayRefIr,
     GwPolicyIr, GwSettingsIr, GwTopologyIr, L4Protocol, ListenerIr, ListenerLimitsIr, ListenerMode,
     ListenerTlsIr, MqttLimitsIr, MqttPolicyIr, NsNameIr, PolicyAction, ProtocolIr, RouteIr,
-    RouteKindIr, TlsMode, UdpDefaultsIr, WafRefIr,
+    RouteKindIr, SourceRuleIr, TlsMode, UdpDefaultsIr, WafRefIr,
 };
 use fastwaf_snapshot::ObjectKind;
 use rustls::pki_types::CertificateDer;
@@ -1797,6 +1798,7 @@ struct LimitsSpec {
     allow_cidrs: Option<Vec<String>>,
     #[serde(rename = "denyCIDRs")]
     deny_cidrs: Option<Vec<String>>,
+    source_rules: Option<Vec<SourceRuleSpec>>,
     #[serde(default, deserialize_with = "crate::duration::millis")]
     idle_timeout: Option<u32>,
     #[serde(default, deserialize_with = "crate::duration::millis")]
@@ -1825,6 +1827,39 @@ struct UdpSpec {
     reply_ratio: Option<u32>,
     reply_allowance_bytes: Option<u32>,
     max_unconfirmed_sessions: Option<u32>,
+}
+
+/// `spec.limits.sourceRules[]`.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceRuleSpec {
+    name: String,
+    #[serde(default)]
+    countries: Vec<String>,
+    #[serde(default)]
+    not_countries: Vec<String>,
+    #[serde(default)]
+    asns: Vec<u32>,
+    #[serde(default)]
+    not_asns: Vec<u32>,
+    action: PatchActionSpec,
+}
+
+impl SourceRuleSpec {
+    fn lower(self) -> Result<SourceRuleIr, String> {
+        let of = PlaceConditions::new(
+            &self.countries,
+            &self.not_countries,
+            self.asns,
+            self.not_asns,
+        )
+        .map_err(|e| format!("spec.limits.sourceRules[{}]: {e}", self.name))?;
+        Ok(SourceRuleIr {
+            name: self.name,
+            of,
+            block: self.action == PatchActionSpec::Block,
+        })
+    }
 }
 
 fn cidrs(list: &[String], field: &str) -> Result<Vec<ipnet::IpNet>, String> {
@@ -1890,6 +1925,12 @@ fn apply_listener_policy(
     }
     if let Some(v) = &spec.deny_cidrs {
         out.deny_cidrs = cidrs(v, "denyCIDRs")?;
+    }
+    if let Some(rules) = spec.source_rules {
+        out.source_rules = rules
+            .into_iter()
+            .map(SourceRuleSpec::lower)
+            .collect::<Result<_, _>>()?;
     }
     if let Some(v) = spec.idle_timeout {
         out.idle_timeout_ms = v;
@@ -2014,6 +2055,26 @@ fn http_note(
         .filter_map(|i| listener_http::relaxed(&settings[*i].http))
         .collect();
     relaxed.iter().map(|r| format!("; {r}")).collect()
+}
+
+/// What a policy with source rules needs and the proxies do not have.
+fn place_note(p: &ListenerPolicyView, limits: &ListenerLimitsIr, has: GeoDatabases) -> String {
+    if p.limits["sourceRules"].is_null() {
+        return String::new();
+    }
+    let rules = &limits.source_rules;
+    let country = |r: &SourceRuleIr| !(r.of.countries.is_empty() && r.of.not_countries.is_empty());
+    let network = |r: &SourceRuleIr| !(r.of.asns.is_empty() && r.of.not_asns.is_empty());
+    [
+        (rules.iter().any(country) && !has.country, "country"),
+        (rules.iter().any(network) && !has.network, "network"),
+    ]
+    .iter()
+    .filter(|(missing, _)| *missing)
+    .map(|(_, what)| {
+        format!("; sourceRules: the proxies have no {what} database, so the {what} of every client is unknown; set geo.{what}Database in the Helm values")
+    })
+    .collect()
 }
 
 /// The limits and HTTP settings of every listener: the chart defaults (amendment A12), then the oldest
@@ -2149,8 +2210,9 @@ fn plan_listener_settings(
                         true,
                         reasons::ACCEPTED,
                         format!(
-                            "sets the limits of every listener of Gateway {key}{}",
-                            http_note(p, listeners, &out, &targets)
+                            "sets the limits of every listener of Gateway {key}{}{}",
+                            http_note(p, listeners, &out, &targets),
+                            place_note(p, &out[targets[0]].limits, world.dataplane.geo)
                         ),
                     ));
                 }
@@ -2177,10 +2239,11 @@ fn plan_listener_settings(
                     true,
                     reasons::ACCEPTED,
                     format!(
-                        "sets the limits of listener {} of Gateway {key}{}{}",
+                        "sets the limits of listener {} of Gateway {key}{}{}{}",
                         l.spec.name,
                         shared_port(listeners, i, |j| programmed(j) || refusing(j)),
-                        http_note(p, listeners, &out, &[i])
+                        http_note(p, listeners, &out, &[i]),
+                        place_note(p, &out[i].limits, world.dataplane.geo)
                     ),
                 ));
             }

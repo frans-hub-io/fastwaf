@@ -43,6 +43,7 @@ pub mod metrics;
 pub mod mqtt;
 mod quic;
 pub mod sink;
+mod sources;
 pub mod tls;
 pub mod udp;
 pub mod waf;

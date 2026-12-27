@@ -36,13 +36,10 @@ use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureSc
 use tokio_util::sync::CancellationToken;
 
 use crate::Ctx;
-use crate::conn::{
-    BindKey, CLIENT_CERT_EXPIRED, ConnInfo, ListenerState, Refusal, SourceSlot, cidr_allowed,
-    source_key,
-};
+use crate::conn::{BindKey, CLIENT_CERT_EXPIRED, ConnInfo, ListenerState, SourceSlot, source_key};
 use crate::listeners::{
     Admitted, CLOSE_GRACE, admit, client_cert_expired, close_at_expiry, first_on,
-    hold_peer_for_recheck, override_audit, refuse, source_allowed, take_slot, unix_now,
+    hold_peer_for_recheck, override_audit, refused_on, take_slot, unix_now,
 };
 use crate::metrics::l2;
 use crate::mqtt::{ClientAuthState, PeerTls};
@@ -100,7 +97,7 @@ impl QuicAdmission for Door {
         if !validated
             && (self.state.holds(source)
                 || first.ir.limits.conn_rate_per_source.is_some()
-                || !source_allowed(&snap, self.key, ip))
+                || refused_on(ctx, &snap, self.key, ip).is_some())
         {
             return QuicDecision::Retry;
         }
@@ -225,8 +222,8 @@ impl Choice {
             .tls_listener_for(conn.key.port, name)
             .filter(|l| conn.key.serves(&l.ir))
             .ok_or("sni")?;
-        if !cidr_allowed(&l.ir.limits, conn.source) {
-            refuse(ctx, &l.ir.name, conn.source, Refusal::Denied);
+        if let Some(why) = ctx.refusal(&l.ir.limits, conn.source) {
+            ctx.refuse_source("tcp", &l.ir.name, conn.source, why);
             return Err("denied");
         }
         let (Some(tls), Some(config)) = (&l.ir.tls, &l.tls) else {
@@ -235,6 +232,7 @@ impl Choice {
         if self.shared {
             conn.set_listener(l.ir.id, &l.ir.name);
             override_audit(ctx, &l.ir.name, l.ir.current_mode(), conn.source);
+            ctx.log_source(&l.ir.limits, &l.ir.name, conn.source);
         }
         conn.set_certificates(tls.certificates.clone());
         Ok(Chosen {

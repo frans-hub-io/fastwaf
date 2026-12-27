@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use fastwaf_core::{PluginRegistry, SnapshotError};
+use fastwaf_core::{ClientGeo, PluginRegistry, SnapshotError};
 use fastwaf_dataplane::embedded::EmbeddedWaf;
 use fastwaf_dataplane::live::LiveTap;
 use fastwaf_dataplane::{DataPlaneConfig, PeerService};
@@ -45,9 +45,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::backend_tls::client_config;
 use crate::budget::Budget;
-use crate::conn::{ConnInfo, cidr_allowed, lock};
+use crate::conn::{ConnInfo, lock};
 use crate::features::{self, Features, NextCaches};
 use crate::metrics::{Metrics, l1, l2};
+use crate::sources::refusal;
 use crate::waf::{WafInspector, route_id};
 
 /// The most a rule buffers of a request body for the inspection. The policy's own limit, which
@@ -349,6 +350,14 @@ impl HttpRuntime {
         snapshot: &GatewaySnapshot,
         objects: &ObjectBytes,
     ) -> Result<(), Vec<SnapshotError>> {
+        if snapshot
+            .listeners
+            .iter()
+            .any(|l| !l.ir.limits.source_rules.is_empty())
+        {
+            // The address databases are part of the WAF.
+            self.core().map_err(|e| vec![e])?;
+        }
         let has_http = snapshot.listeners.iter().any(|l| l.ir.protocol.is_http());
         if !has_http {
             self.swap(HashMap::new()).map_err(|e| vec![e])?;
@@ -480,6 +489,29 @@ impl HttpRuntime {
         Ok(())
     }
 
+    /// Country and network of a client; unknown before the WAF runs.
+    pub(crate) fn client_geo(&self, ip: IpAddr) -> ClientGeo {
+        self.core
+            .get()
+            .map(|c| c.waf.client_geo(ip))
+            .unwrap_or_default()
+    }
+
+    /// The sources of a listener, for the requests to its hosts: a connection to a shared port
+    /// is accepted when any listener of the port allows it.
+    fn source_filter(&self, limits: &ListenerLimitsIr) -> Option<SourceFilter> {
+        let blocks = limits.source_rules.iter().any(|r| r.block);
+        if limits.allow_cidrs.is_empty() && limits.deny_cidrs.is_empty() && !blocks {
+            return None;
+        }
+        let limits = limits.clone();
+        let waf = self.core.get().map(|c| Arc::clone(&c.waf));
+        Some(SourceFilter::new(move |ip| {
+            let place = || waf.as_ref().map(|w| w.client_geo(ip)).unwrap_or_default();
+            refusal(&limits, ip, place).is_none()
+        }))
+    }
+
     fn plan(
         &self,
         snapshot: &GatewaySnapshot,
@@ -521,7 +553,7 @@ impl HttpRuntime {
             hostname: l.hostname.clone(),
             options: Arc::new(ListenerOptions {
                 cache: caches.of(l.id),
-                sources: source_filter(&l.limits),
+                sources: self.source_filter(&l.limits),
                 client_memory_percent: Some(l.limits.memory_percent_per_source()),
                 ..listener_options(&settings)
             }),
@@ -744,16 +776,6 @@ fn connect_attempts(up: &UpstreamIr, retries: Option<u32>) -> u32 {
         .div_ceil(up.connect_timeout_ms.max(1))
         .max(1);
     retries.unwrap_or(up.retries).saturating_add(1).min(fit)
-}
-
-/// The CIDR lists of a listener, for the requests to its hosts: a connection to a shared port is
-/// accepted when any listener of the port allows it.
-fn source_filter(limits: &ListenerLimitsIr) -> Option<SourceFilter> {
-    if limits.allow_cidrs.is_empty() && limits.deny_cidrs.is_empty() {
-        return None;
-    }
-    let limits = limits.clone();
-    Some(SourceFilter::new(move |ip| cidr_allowed(&limits, ip)))
 }
 
 fn listener_options(s: &ConnectionSettings) -> ListenerOptions {

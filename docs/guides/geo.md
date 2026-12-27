@@ -68,3 +68,9 @@ networks and proxies are placed elsewhere.
 
 The [audit log](../reference/audit-log.md) has the country and network of every client as `request.clientCountry` and
 `request.clientAsn`, and [`fastwaf watch`](../operations/watch.md) shows them, also without a rule.
+
+## Before the first request
+
+On [FastWAF's own gateway](../gateway/index.md) the same conditions work for whole connections, also for TCP, TLS, MQTT and
+UDP, with `limits.sourceRules` of a
+[FastWafListenerPolicy](../gateway/reference/listenerpolicy.md#rules-on-the-country-and-network).

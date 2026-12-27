@@ -1774,6 +1774,16 @@ fn listener_policies_set_limits_per_gateway_and_listener() {
             Value::Null,
         ),
         listener_policy(
+            "places",
+            t0,
+            section("tls"),
+            json!({"sourceRules": [
+                {"name": "home", "notCountries": ["ZZ", "UA"], "action": "Block"},
+                {"name": "hosting", "asns": [64500, 64496], "action": "Log"}
+            ]}),
+            Value::Null,
+        ),
+        listener_policy(
             "missing",
             t0,
             section("nope"),
@@ -1794,6 +1804,18 @@ fn listener_policies_set_limits_per_gateway_and_listener() {
     assert_eq!((rate.requests, rate.period_ms, rate.burst), (10, 1000, 10));
     assert_eq!(mqtt.udp, None, "udp settings only on UDP listeners");
     let tls = &topo_listener(&p, "tls").limits;
+    assert_eq!(
+        json!(tls.source_rules),
+        json!([
+            {"name": "home", "notCountries": ["UA", "ZZ"], "block": true},
+            {"name": "hosting", "asns": [64496, 64500], "block": false}
+        ])
+    );
+    let places = policy_condition(&w, &[&p], now(), PolicyKind::Listener, "places");
+    assert!(places.status, "{places:?}");
+    for what in ["geo.countryDatabase", "geo.networkDatabase"] {
+        assert!(places.message.contains(what), "{places:?}");
+    }
     assert_eq!(
         (tls.max_connections, tls.max_connections_per_source),
         (5000, 256)
