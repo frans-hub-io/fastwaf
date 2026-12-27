@@ -15,6 +15,7 @@ on:
           - traefik
           - fastwaf
           - gates
+          - apiserver
   schedule:
     - cron: "37 2 * * *"
 
@@ -52,6 +53,7 @@ jobs:
 
   build:
     name: build the static binary
+    if: ${{ inputs.gateway != 'apiserver' }}
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -93,6 +95,40 @@ jobs:
           path: dist
           retention-days: 3
           if-no-files-found: error
+
+  apiserver:
+    name: controllers and the upgrade against a real API server
+    if: ${{ (github.event_name == 'workflow_dispatch' && (inputs.gateway == 'all' || inputs.gateway == 'apiserver')) || (github.event_name == 'schedule' && !github.event.repository.private) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-${{ runner.os }}-apiserver-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-apiserver-
+      - name: run the suites and the upgrade
+        env:
+          WORK_DIR: ${{ runner.temp }}/apiserver
+        run: tests/apiserver/run.sh
+      - if: ${{ !cancelled() && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cache.outputs.cache-primary-key }}
 
   gates:
     name: TCP, TLS and MQTT under load
@@ -139,7 +175,7 @@ jobs:
 
   kind:
     name: kind (${{ matrix.gateway }})
-    if: ${{ inputs.gateway != 'gates' }}
+    if: ${{ inputs.gateway != 'gates' && inputs.gateway != 'apiserver' }}
     needs: [plan, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
