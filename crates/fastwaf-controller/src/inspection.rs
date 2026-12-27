@@ -11,23 +11,23 @@ use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
     AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr,
-    BotSign, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, FileScanIr, GeoIr, GeoRuleIr,
-    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
-    LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
+    BotSign, CheckAction, CsrfIr, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, FileScanIr, GeoIr,
+    GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr,
+    LeaksIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
     RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
-    TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
+    SecurityHeadersIr, TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
 };
 use fastwaf_ir::{ExtensionIr, OversizeAction, PolicyIr, ResponseBodyMode, ResponseIr};
 use serde_json::Value;
 
 use crate::config::GeoDatabases;
 use crate::crd::{
-    AiTrafficSpec, BotActionKind, BotProtectionSpec, BotSignSpec, CheckActionSpec, DdosModeSpec,
-    DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanAction, FileScanSpec, GeoSpec,
-    GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec,
-    LoginProtectionSpec, OversizeActionSpec, PolicySettings, PromptInjectionActionSpec,
-    ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec,
-    TlsFingerprintSpec, WebSocketSpec,
+    AiTrafficSpec, BlockOrLog, BotActionKind, BotProtectionSpec, BotSignSpec, CheckActionSpec,
+    CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
+    FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
+    LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
+    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
+    ResponseValidationSpec, SecurityHeadersSpec, TlsFingerprintSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -83,6 +83,8 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::BOT_PROTECTION => "botProtection",
         ids::API_DISCOVERY => "apiDiscovery",
         ids::FILE_SCAN => "fileScan",
+        ids::CSRF => "csrf",
+        ids::SECURITY_HEADERS => "securityHeaders",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -107,7 +109,7 @@ fn needs_of(plugin: &str) -> Needs {
             n.response_headers = true;
             n.response_body = true;
         }
-        ids::ADAPTIVE => n.response_headers = true,
+        ids::ADAPTIVE | ids::SECURITY_HEADERS => n.response_headers = true,
         ids::LOGIN_PROTECTION | ids::API_DISCOVERY => {
             n.request_body = true;
             n.response_headers = true;
@@ -691,6 +693,84 @@ impl Builder {
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
 
+    fn csrf(&mut self, c: &CsrfSpec) {
+        let ir = CsrfIr {
+            trusted_origins: c.trusted_origins.clone().unwrap_or_default(),
+            exempt_paths: c.exempt_paths.clone().unwrap_or_default(),
+            block: c.action.unwrap_or_default() == BlockOrLog::Block,
+        };
+        self.push(ids::CSRF, &ir);
+    }
+
+    fn security_headers(&mut self, h: &SecurityHeadersSpec) {
+        let hsts = h.strict_transport_security.as_ref().map(|s| {
+            let mut v = format!("max-age={}", s.max_age_seconds.max(0));
+            if s.include_sub_domains == Some(true) {
+                v.push_str("; includeSubDomains");
+            }
+            if s.preload == Some(true) {
+                v.push_str("; preload");
+            }
+            v
+        });
+        let frames = h.frame_options.map(|f| match f {
+            FrameOptions::Deny => "DENY".to_owned(),
+            FrameOptions::SameOrigin => "SAMEORIGIN".to_owned(),
+        });
+        let sniff = (h.no_sniff == Some(true)).then(|| "nosniff".to_owned());
+        let set: BTreeMap<String, String> = [
+            ("strict-transport-security", hsts),
+            ("content-security-policy", h.content_security_policy.clone()),
+            (
+                "content-security-policy-report-only",
+                h.content_security_policy_report_only.clone(),
+            ),
+            ("x-content-type-options", sniff),
+            ("x-frame-options", frames),
+            ("referrer-policy", h.referrer_policy.clone()),
+            ("permissions-policy", h.permissions_policy.clone()),
+        ]
+        .into_iter()
+        .filter_map(|(k, v)| Some((k.to_owned(), v?)))
+        .collect();
+        let remove: Vec<String> = h
+            .remove
+            .iter()
+            .flatten()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        const FRAMING: [&str; 6] = [
+            "connection",
+            "content-encoding",
+            "content-length",
+            "content-type",
+            "transfer-encoding",
+            "upgrade",
+        ];
+        if let Some(n) = remove
+            .iter()
+            .find(|n| set.contains_key(*n) || FRAMING.contains(&n.as_str()))
+        {
+            self.cx.errors.push(bad(
+                "/securityHeaders/remove",
+                format!("{n} cannot be removed"),
+            ));
+        }
+        if set.is_empty() && remove.is_empty() {
+            self.inactive("securityHeaders", "it sets and removes nothing");
+            return;
+        }
+        let replace = h.replace.unwrap_or(false);
+        self.push(
+            ids::SECURITY_HEADERS,
+            &SecurityHeadersIr {
+                set,
+                remove,
+                replace,
+            },
+        );
+    }
+
     fn files(&mut self, f: &FileScanSpec, docs: &Documents) {
         if docs.file_scan.is_zero() {
             self.inactive(
@@ -701,7 +781,7 @@ impl Builder {
         // A second for the way to the gateway and back.
         self.out.file_scan_ms =
             u64::try_from(docs.file_scan.as_millis()).unwrap_or(u64::MAX) + 1000;
-        let block = f.action.unwrap_or_default() == FileScanAction::Block;
+        let block = f.action.unwrap_or_default() == BlockOrLog::Block;
         self.push(ids::FILE_SCAN, &FileScanIr { block });
     }
 
@@ -939,6 +1019,12 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(f) = s.file_scan.as_ref().filter(|f| on(f.enabled)) {
         b.files(f, docs);
     }
+    if let Some(c) = s.csrf.as_ref().filter(|c| on(c.enabled)) {
+        b.csrf(c);
+    }
+    if let Some(h) = s.security_headers.as_ref().filter(|h| on(h.enabled)) {
+        b.security_headers(h);
+    }
     if let Some(p) = s.bot_protection.as_ref().filter(|p| on(p.enabled)) {
         b.bots(p, docs);
     }
@@ -1019,6 +1105,9 @@ mod tests {
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
             "apiDiscovery": {},
             "fileScan": {"action": "log"},
+            "csrf": {"trustedOrigins": ["https://*.example.com"]},
+            "securityHeaders": {"strictTransportSecurity": {"maxAgeSeconds": 300, "includeSubDomains": true},
+                "noSniff": true, "frameOptions": "sameOrigin", "remove": ["Server"]},
             "botProtection": {"rules": [
                 {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "allow"},
                 {"name": "tools", "signs": ["tool", "fakeBrowser"], "action": "challenge"}
@@ -1062,6 +1151,8 @@ mod tests {
                 ids::LOGIN_PROTECTION,
                 ids::API_DISCOVERY,
                 ids::FILE_SCAN,
+                ids::CSRF,
+                ids::SECURITY_HEADERS,
                 ids::BOT_PROTECTION,
                 ids::ADAPTIVE
             ]
@@ -1090,6 +1181,15 @@ mod tests {
             json!({"score": 4})
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
+        assert_eq!(
+            config(ids::SECURITY_HEADERS),
+            &json!({"set": {
+                "strict-transport-security": "max-age=300; includeSubDomains",
+                "x-content-type-options": "nosniff",
+                "x-frame-options": "SAMEORIGIN"
+            }, "remove": ["server"], "replace": false})
+        );
+        assert_eq!(config(ids::CSRF)["block"], true);
         assert_eq!(config(ids::FILE_SCAN), &json!({"block": false}));
         assert_eq!(b.file_scan_ms, 11_000);
         let bots = config(ids::BOT_PROTECTION);

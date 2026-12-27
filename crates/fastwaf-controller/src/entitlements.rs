@@ -372,6 +372,12 @@ pub(crate) fn inspection_fields(s: &PolicySettings) -> Vec<&'static str> {
     if s.file_scan.is_some() {
         out.push("fileScan");
     }
+    if s.csrf.is_some() {
+        out.push("csrf");
+    }
+    if s.security_headers.is_some() {
+        out.push("securityHeaders");
+    }
     if s.bot_protection.is_some() {
         out.push("botProtection");
     }

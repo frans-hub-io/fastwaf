@@ -4,6 +4,7 @@
 //! - [`geo`]: the country and network of the client (`geo`);
 //! - [`fingerprint`]: the TLS fingerprint of the client (`tls-fingerprint`);
 //! - [`bots`]: rules for automated clients (`bot-protection`);
+//! - [`csrf`]: requests that another site makes a browser send;
 //! - [`discovery`]: the endpoints of an API as its traffic shows them (`api-discovery`);
 //! - [`files`]: uploaded files through an external scanner (`file-scan`);
 //! - [`login`]: limits on failed logins (`login-protection`);
@@ -11,6 +12,7 @@
 
 pub mod adaptive;
 pub mod bots;
+pub mod csrf;
 pub mod discovery;
 pub mod files;
 pub mod fingerprint;
@@ -33,6 +35,7 @@ pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(geo::Geo));
     registry.guards.push(Arc::new(fingerprint::TlsFingerprint));
     registry.guards.push(Arc::new(discovery::ApiDiscovery));
+    registry.guards.push(Arc::new(csrf::Csrf));
     registry.guards.push(Arc::new(files::FileScan));
     registry.guards.push(Arc::new(bots::BotProtection));
     registry.guards.push(Arc::new(login::LoginProtection));

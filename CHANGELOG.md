@@ -25,6 +25,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   shows undocumented and open ones and drafts an OpenAPI document. See [API discovery](docs/guides/api-discovery.md).
 - `fileScan` in a policy sends uploaded files to ClamAV or an ICAP service before the request goes on. See
   [Scan uploaded files](docs/guides/file-scan.md).
+- `csrf` in a policy refuses requests that another site makes a browser send, and `securityHeaders` adds HSTS, CSP and
+  other headers to responses. See [Browser security](docs/guides/browser-security.md).
 
 ### Changed
 

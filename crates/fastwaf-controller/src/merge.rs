@@ -47,12 +47,13 @@ use fastwaf_ir::Level;
 
 use crate::crd::{
     AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec,
-    BotChallengeSpec, BotProtectionSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec,
+    BotChallengeSpec, BotProtectionSpec, CsrfSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec,
     ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec,
     LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec, MultipartLimitsSpec,
     NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
-    ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
-    TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec, SignaturesSpec,
+    TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec,
+    WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
@@ -212,6 +213,34 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         |d: &mut FileScanSpec, s| {
             set(&mut d.enabled, &s.enabled);
             set(&mut d.action, &s.action);
+        },
+    );
+    deep(&mut dst.csrf, &src.csrf, |d: &mut CsrfSpec, s| {
+        set(&mut d.enabled, &s.enabled);
+        set(&mut d.trusted_origins, &s.trusted_origins);
+        set(&mut d.exempt_paths, &s.exempt_paths);
+        set(&mut d.action, &s.action);
+    });
+    deep(
+        &mut dst.security_headers,
+        &src.security_headers,
+        |d: &mut SecurityHeadersSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(
+                &mut d.strict_transport_security,
+                &s.strict_transport_security,
+            );
+            set(&mut d.content_security_policy, &s.content_security_policy);
+            set(
+                &mut d.content_security_policy_report_only,
+                &s.content_security_policy_report_only,
+            );
+            set(&mut d.no_sniff, &s.no_sniff);
+            set(&mut d.frame_options, &s.frame_options);
+            set(&mut d.referrer_policy, &s.referrer_policy);
+            set(&mut d.permissions_policy, &s.permissions_policy);
+            set(&mut d.remove, &s.remove);
+            set(&mut d.replace, &s.replace);
         },
     );
     deep(

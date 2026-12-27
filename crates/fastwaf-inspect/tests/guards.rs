@@ -687,3 +687,86 @@ async fn uploaded_files_are_scanned_before_the_request_goes_on() {
     assert_eq!(v.action, Action::Log);
     assert!(rules(&tx).contains(&"file-scan.Eicar-Test-1".to_owned()));
 }
+
+#[test]
+fn requests_of_other_sites_are_refused() {
+    let ir = serde_json::json!({"trustedOrigins": ["https://app.example.net", "https://*.example.org"],
+        "exemptPaths": ["/pay/*"], "block": true});
+    let p = policy(&registry(), vec![object(ids::CSRF, &ir)], |_| {});
+    let ask = |method: &str, path: &str, head: &[(&str, &str)]| {
+        request(&p, method, path, head, None).1.reason
+    };
+    let site = |s: &'static str| ("sec-fetch-site", s);
+    let origin = |o: &'static str| ("origin", o);
+    let ok: &[&[(&str, &str)]] = &[
+        &[],
+        &[site("same-origin")],
+        &[site("none")],
+        &[site("same-origin"), origin("null")],
+        &[origin("https://www.example.com")],
+        &[origin("https://WWW.example.com:443")],
+        &[site("cross-site"), origin("https://app.example.net")],
+        &[site("cross-site"), origin("https://a.b.example.org")],
+    ];
+    for h in ok {
+        assert_eq!(ask("POST", "/", h), Reason::Allowed, "{h:?}");
+    }
+    let foreign: &[&[(&str, &str)]] = &[
+        &[site("cross-site")],
+        &[site("same-site"), origin("https://shop.example.com")],
+        &[site("cross-site"), origin("https://www.example.com")],
+        &[site("")],
+        &[origin("null")],
+        &[origin("https://evil.example")],
+        &[origin("https://www.example.com.evil.example")],
+        &[origin("https://www.example.com:8443")],
+        &[origin("http://app.example.net")],
+        &[origin("https://example.org")],
+        &[origin("https://.example.org")],
+        &[origin("https://notexample.org")],
+    ];
+    for h in foreign {
+        assert_eq!(ask("DELETE", "/", h), Reason::Csrf, "{h:?}");
+        assert_eq!(ask("GET", "/", h), Reason::Allowed, "{h:?}");
+        assert_eq!(ask("POST", "/pay/return", h), Reason::Allowed, "{h:?}");
+    }
+}
+
+#[test]
+fn security_headers_fill_in_what_the_backend_lacks() {
+    let mut r = registry();
+    fastwaf_inspect::response::register(&mut r);
+    let answer = |replace: bool| {
+        let ir = serde_json::json!({"set": {"x-frame-options": "DENY", "referrer-policy": "origin"},
+            "remove": ["server", "x-powered-by"], "replace": replace});
+        let p = policy(&r, vec![object(ids::SECURITY_HEADERS, &ir)], |_| {});
+        let (mut tx, _) = request(&p, "GET", "/", &[], None);
+        assert!(tx.wants_response() && !tx.wants_response_body());
+        let head = [("server", "x/1"), ("x-frame-options", "SAMEORIGIN")];
+        let a = respond(&mut tx, 200, &head, &[]);
+        let set: Vec<String> = a
+            .changes
+            .iter()
+            .flat_map(|c| &c.set_headers)
+            .map(|h| {
+                format!(
+                    "{}={}",
+                    String::from_utf8_lossy(&h.name),
+                    String::from_utf8_lossy(&h.value)
+                )
+            })
+            .collect();
+        let removed: Vec<String> = a
+            .changes
+            .iter()
+            .flat_map(|c| c.remove_headers.clone())
+            .collect();
+        assert_eq!(removed, ["server"]);
+        set
+    };
+    assert_eq!(answer(false), ["referrer-policy=origin"]);
+    assert_eq!(
+        answer(true),
+        ["referrer-policy=origin", "x-frame-options=DENY"]
+    );
+}

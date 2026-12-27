@@ -342,6 +342,12 @@ pub struct PolicySettings {
     /// Sends uploaded files to the scanner of the installation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_scan: Option<FileScanSpec>,
+    /// Refuses requests that another site makes a browser send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub csrf: Option<CsrfSpec>,
+    /// Headers of responses that tell the browser to protect the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security_headers: Option<SecurityHeadersSpec>,
     /// Rules for automated clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_protection: Option<BotProtectionSpec>,

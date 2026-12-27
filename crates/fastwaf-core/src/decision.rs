@@ -96,6 +96,8 @@ pub enum Reason {
     BotProtection,
     /// The scanner found something in an uploaded file (hard).
     FileScan,
+    /// Another site made the browser send the request (hard).
+    Csrf,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -120,7 +122,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 27] = [
+    pub const ALL: [Reason; 28] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -139,6 +141,7 @@ impl Reason {
         Reason::LoginProtection,
         Reason::BotProtection,
         Reason::FileScan,
+        Reason::Csrf,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -171,6 +174,7 @@ impl Reason {
             Reason::LoginProtection => "login_protection",
             Reason::BotProtection => "bot_protection",
             Reason::FileScan => "file_scan",
+            Reason::Csrf => "csrf",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -199,6 +203,7 @@ impl Reason {
             | Reason::TlsFingerprint
             | Reason::BotProtection
             | Reason::FileScan
+            | Reason::Csrf
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation

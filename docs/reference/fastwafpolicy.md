@@ -130,6 +130,18 @@ Validation rules (CEL, evaluated by the API server):
 | `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 
+### csrf
+
+Refuses requests that another site makes a browser send.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `csrf` | object |  |  |  |  |
+| `csrf.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `csrf.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `csrf.exemptPaths` | []string |  |  | maxItems 32 | Whole paths, or beginnings of paths before `*`, that other sites may post to, such as the return address of a payment or login service. |
+| `csrf.trustedOrigins` | []string |  |  | maxItems 64 | Other origins that may send such requests, as `https://app.example.com`. A host that starts with `*.` stands for all its subdomains. |
+
 ### ddosProtection
 
 Adaptive layer-7 protection.
@@ -182,7 +194,7 @@ Sends uploaded files to the scanner of the installation.
 | Field | Type | Required | Default | Constraints | Description |
 |---|---|---|---|---|---|
 | `fileScan` | object |  |  |  |  |
-| `fileScan.action` | string |  |  | one of: `block`, `log` | Action of `fileScan`. |
+| `fileScan.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
 | `fileScan.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
 
 ### geo
@@ -577,6 +589,33 @@ Validation rules (CEL, evaluated by the API server):
 | `responseInspection.dlp.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | dlp rules must be unique by name |
 | `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |
 | `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| (has(self.action) && self.action == 'mask')` | keepLast is only used with action mask |
+
+### securityHeaders
+
+Headers of responses that tell the browser to protect the page.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `securityHeaders` | object |  |  |  |  |
+| `securityHeaders.contentSecurityPolicy` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Content-Security-Policy`. |
+| `securityHeaders.contentSecurityPolicyReportOnly` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Content-Security-Policy-Report-Only`: the browser reports but does not block. |
+| `securityHeaders.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `securityHeaders.frameOptions` | string |  |  | one of: `deny`, `sameOrigin` | `X-Frame-Options`. |
+| `securityHeaders.noSniff` | boolean |  |  |  | `X-Content-Type-Options: nosniff`. |
+| `securityHeaders.permissionsPolicy` | string |  |  | minLength 1; maxLength 4096; pattern `^[ -~]+$` | `Permissions-Policy`. |
+| `securityHeaders.referrerPolicy` | string |  |  | pattern `^(no-referrer\|no-referrer-when-downgrade\|origin\|origin-when-cross-origin\|same-origin\|strict-origin\|strict-origin-when-cross-origin\|unsafe-url)$` | `Referrer-Policy`. |
+| `securityHeaders.remove` | []string |  |  | maxItems 32 | Headers of the backend to remove, such as `Server` and `X-Powered-By`. |
+| `securityHeaders.replace` | boolean |  |  |  | Also replace the headers above when the backend sends its own (default false). |
+| `securityHeaders.strictTransportSecurity` | object |  |  |  | `Strict-Transport-Security`. |
+| `securityHeaders.strictTransportSecurity.includeSubDomains` | boolean |  |  |  | Also for all subdomains (default false). |
+| `securityHeaders.strictTransportSecurity.maxAgeSeconds` | integer (int64) | yes |  | min 0; max 63072000 | How long the browser uses only HTTPS for the host; 0 makes it forget. |
+| `securityHeaders.strictTransportSecurity.preload` | boolean |  |  |  | Agree to be in the lists that browsers ship with (default false). |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `securityHeaders.strictTransportSecurity` | `!has(self.preload) \|\| !self.preload \|\| (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)` | preload needs includeSubDomains and maxAgeSeconds of at least 31536000 |
 
 ### shadow
 

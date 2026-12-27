@@ -128,6 +128,7 @@ nav:
       - Bot protection: guides/bot-protection.md
       - API discovery: guides/api-discovery.md
       - Scan uploaded files: guides/file-scan.md
+      - Browser security (CSRF, HSTS, CSP): guides/browser-security.md
       - Adaptive layer-7 protection: guides/ddos-protection.md
   - Gateways:
       - Overview: gateways/index.md

@@ -39,6 +39,10 @@ pub mod ids {
     pub const LOGIN_PROTECTION: &str = "login-protection";
     /// [`super::ApiDiscoveryIr`].
     pub const API_DISCOVERY: &str = "api-discovery";
+    /// [`super::CsrfIr`].
+    pub const CSRF: &str = "csrf";
+    /// [`super::SecurityHeadersIr`].
+    pub const SECURITY_HEADERS: &str = "security-headers";
     /// [`super::FileScanIr`].
     pub const FILE_SCAN: &str = "file-scan";
     /// [`super::BotProtectionIr`].
@@ -517,6 +521,30 @@ pub struct LoginLimitIr {
     pub period_ms: u64,
     /// What happens to further attempts.
     pub action: ReputationActionIr,
+}
+
+/// `csrf`: requests from other sites.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CsrfIr {
+    /// Origins that may send requests, lowercase; the host may start with `*.`.
+    pub trusted_origins: Vec<String>,
+    /// Whole paths, or beginnings before `*`, that are not checked.
+    pub exempt_paths: Vec<String>,
+    /// Refuse the request; otherwise only record it.
+    pub block: bool,
+}
+
+/// `security-headers`: headers of responses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SecurityHeadersIr {
+    /// Headers to add, lowercase.
+    pub set: std::collections::BTreeMap<String, String>,
+    /// Headers to remove, lowercase.
+    pub remove: Vec<String>,
+    /// Also replace what the backend sent.
+    pub replace: bool,
 }
 
 /// `file-scan`: uploaded files through the scanner of the installation.

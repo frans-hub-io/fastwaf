@@ -823,6 +823,112 @@ pub struct ApiDiscoverySpec {
     pub enabled: Option<bool>,
 }
 
+/// `csrf`: a request that changes something (any method but `GET`, `HEAD` and `OPTIONS`) must
+/// come from the site itself or from a trusted origin. The browser says where it comes from;
+/// clients that are no browsers are not affected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CsrfSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Other origins that may send such requests, as `https://app.example.com`. A host that
+    /// starts with `*.` stands for all its subdomains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(max = 64),
+        inner(
+            length(max = 300),
+            regex(pattern = r"^https?://(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$")
+        )
+    )]
+    pub trusted_origins: Option<Vec<String>>,
+    /// Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
+    /// the return address of a payment or login service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(max = 32),
+        inner(length(max = 1024), regex(pattern = r"^/[^?#]*$"))
+    )]
+    pub exempt_paths: Option<Vec<String>>,
+    /// `block` (default) or `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<BlockOrLog>,
+}
+
+/// `securityHeaders`: a field that is set adds its header to responses that lack it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SecurityHeadersSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// `Strict-Transport-Security`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strict_transport_security: Option<HstsSpec>,
+    /// `Content-Security-Policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[ -~]+$"))]
+    pub content_security_policy: Option<String>,
+    /// `Content-Security-Policy-Report-Only`: the browser reports but does not block.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[ -~]+$"))]
+    pub content_security_policy_report_only: Option<String>,
+    /// `X-Content-Type-Options: nosniff`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_sniff: Option<bool>,
+    /// `X-Frame-Options`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_options: Option<FrameOptions>,
+    /// `Referrer-Policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(regex(
+        pattern = r"^(no-referrer|no-referrer-when-downgrade|origin|origin-when-cross-origin|same-origin|strict-origin|strict-origin-when-cross-origin|unsafe-url)$"
+    ))]
+    pub referrer_policy: Option<String>,
+    /// `Permissions-Policy`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 4096), regex(pattern = r"^[ -~]+$"))]
+    pub permissions_policy: Option<String>,
+    /// Headers of the backend to remove, such as `Server` and `X-Powered-By`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(max = 32),
+        inner(length(max = 128), regex(pattern = r"^[A-Za-z0-9-]+$"))
+    )]
+    pub remove: Option<Vec<String>>,
+    /// Also replace the headers above when the backend sends its own (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+/// `securityHeaders.strictTransportSecurity`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [{"rule": "!has(self.preload) || !self.preload || (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)", "message": "preload needs includeSubDomains and maxAgeSeconds of at least 31536000"}]))]
+pub struct HstsSpec {
+    /// How long the browser uses only HTTPS for the host; 0 makes it forget.
+    #[schemars(range(min = 0, max = 63_072_000))]
+    pub max_age_seconds: i64,
+    /// Also for all subdomains (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_sub_domains: Option<bool>,
+    /// Agree to be in the lists that browsers ship with (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preload: Option<bool>,
+}
+
+/// `X-Frame-Options`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum FrameOptions {
+    /// No page may show it in a frame.
+    Deny,
+    /// Only pages of the same origin.
+    SameOrigin,
+}
+
 /// `fileScan`: uploaded files go to the antivirus scanner that the installation is configured
 /// with (`fileScan` in the Helm values) before the request is forwarded. When it gives no
 /// answer, the failure mode of the policy applies.
@@ -834,14 +940,14 @@ pub struct FileScanSpec {
     pub enabled: Option<bool>,
     /// When something is found: `block` (default) or `log`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action: Option<FileScanAction>,
+    pub action: Option<BlockOrLog>,
 }
 
-/// Action of `fileScan`.
+/// Action of a check that finds or does not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 #[schemars(inline)]
-pub enum FileScanAction {
+pub enum BlockOrLog {
     /// Refuse the request.
     #[default]
     Block,

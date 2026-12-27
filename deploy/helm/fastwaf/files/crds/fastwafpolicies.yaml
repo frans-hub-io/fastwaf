@@ -304,6 +304,44 @@ spec:
                         nullable: true
                         type: array
                     type: object
+                  csrf:
+                    description: Refuses requests that another site makes a browser send.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of a check that finds or does not.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      exemptPaths:
+                        description: |-
+                          Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
+                          the return address of a payment or login service.
+                        items:
+                          maxLength: 1024
+                          pattern: ^/[^?#]*$
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
+                      trustedOrigins:
+                        description: |-
+                          Other origins that may send such requests, as `https://app.example.com`. A host that
+                          starts with `*.` stands for all its subdomains.
+                        items:
+                          maxLength: 300
+                          pattern: ^https?://(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$
+                          type: string
+                        maxItems: 64
+                        nullable: true
+                        type: array
+                    type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true
@@ -445,7 +483,7 @@ spec:
                     nullable: true
                     properties:
                       action:
-                        description: Action of `fileScan`.
+                        description: Action of a check that finds or does not.
                         enum:
                         - block
                         - log
@@ -2152,6 +2190,90 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: contentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  securityHeaders:
+                    description: Headers of responses that tell the browser to protect the page.
+                    nullable: true
+                    properties:
+                      contentSecurityPolicy:
+                        description: "`Content-Security-Policy`."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      contentSecurityPolicyReportOnly:
+                        description: "`Content-Security-Policy-Report-Only`: the browser reports but does not block."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      frameOptions:
+                        description: "`X-Frame-Options`."
+                        enum:
+                        - deny
+                        - sameOrigin
+                        nullable: true
+                        type: string
+                      noSniff:
+                        description: "`X-Content-Type-Options: nosniff`."
+                        nullable: true
+                        type: boolean
+                      permissionsPolicy:
+                        description: "`Permissions-Policy`."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      referrerPolicy:
+                        description: "`Referrer-Policy`."
+                        nullable: true
+                        pattern: >-
+                          ^(no-referrer|no-referrer-when-downgrade|origin|origin-when-cross-origin|same-origin|strict-origin|strict-origin-when-cross-origin|unsafe-url)$
+                        type: string
+                      remove:
+                        description: Headers of the backend to remove, such as `Server` and `X-Powered-By`.
+                        items:
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9-]+$
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
+                      replace:
+                        description: Also replace the headers above when the backend sends its own (default false).
+                        nullable: true
+                        type: boolean
+                      strictTransportSecurity:
+                        description: "`Strict-Transport-Security`."
+                        nullable: true
+                        properties:
+                          includeSubDomains:
+                            description: Also for all subdomains (default false).
+                            nullable: true
+                            type: boolean
+                          maxAgeSeconds:
+                            description: How long the browser uses only HTTPS for the host; 0 makes it forget.
+                            format: int64
+                            maximum: 63072000.0
+                            minimum: 0.0
+                            type: integer
+                          preload:
+                            description: Agree to be in the lists that browsers ship with (default false).
+                            nullable: true
+                            type: boolean
+                        required:
+                        - maxAgeSeconds
+                        type: object
+                        x-kubernetes-validations:
+                        - message: preload needs includeSubDomains and maxAgeSeconds of at least 31536000
+                          rule: "!has(self.preload) || !self.preload || (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)"
+                    type: object
                   shadow:
                     description: "Shadow processing (only with `mode: monitor`)."
                     nullable: true
@@ -2926,6 +3048,44 @@ spec:
                         nullable: true
                         type: array
                     type: object
+                  csrf:
+                    description: Refuses requests that another site makes a browser send.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of a check that finds or does not.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      exemptPaths:
+                        description: |-
+                          Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
+                          the return address of a payment or login service.
+                        items:
+                          maxLength: 1024
+                          pattern: ^/[^?#]*$
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
+                      trustedOrigins:
+                        description: |-
+                          Other origins that may send such requests, as `https://app.example.com`. A host that
+                          starts with `*.` stands for all its subdomains.
+                        items:
+                          maxLength: 300
+                          pattern: ^https?://(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$
+                          type: string
+                        maxItems: 64
+                        nullable: true
+                        type: array
+                    type: object
                   ddosProtection:
                     description: Adaptive layer-7 protection.
                     nullable: true
@@ -3067,7 +3227,7 @@ spec:
                     nullable: true
                     properties:
                       action:
-                        description: Action of `fileScan`.
+                        description: Action of a check that finds or does not.
                         enum:
                         - block
                         - log
@@ -4774,6 +4934,90 @@ spec:
                       rule: "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))"
                     - message: contentTypes entries must be type/subtype, type/*, type/*+suffix or */*
                       rule: "!has(self.contentTypes) || self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+|[*]|[*][+][A-Za-z0-9!#$&^_.+-]+)|[*]/[*])$'))"
+                  securityHeaders:
+                    description: Headers of responses that tell the browser to protect the page.
+                    nullable: true
+                    properties:
+                      contentSecurityPolicy:
+                        description: "`Content-Security-Policy`."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      contentSecurityPolicyReportOnly:
+                        description: "`Content-Security-Policy-Report-Only`: the browser reports but does not block."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      frameOptions:
+                        description: "`X-Frame-Options`."
+                        enum:
+                        - deny
+                        - sameOrigin
+                        nullable: true
+                        type: string
+                      noSniff:
+                        description: "`X-Content-Type-Options: nosniff`."
+                        nullable: true
+                        type: boolean
+                      permissionsPolicy:
+                        description: "`Permissions-Policy`."
+                        maxLength: 4096
+                        minLength: 1
+                        nullable: true
+                        pattern: ^[ -~]+$
+                        type: string
+                      referrerPolicy:
+                        description: "`Referrer-Policy`."
+                        nullable: true
+                        pattern: >-
+                          ^(no-referrer|no-referrer-when-downgrade|origin|origin-when-cross-origin|same-origin|strict-origin|strict-origin-when-cross-origin|unsafe-url)$
+                        type: string
+                      remove:
+                        description: Headers of the backend to remove, such as `Server` and `X-Powered-By`.
+                        items:
+                          maxLength: 128
+                          pattern: ^[A-Za-z0-9-]+$
+                          type: string
+                        maxItems: 32
+                        nullable: true
+                        type: array
+                      replace:
+                        description: Also replace the headers above when the backend sends its own (default false).
+                        nullable: true
+                        type: boolean
+                      strictTransportSecurity:
+                        description: "`Strict-Transport-Security`."
+                        nullable: true
+                        properties:
+                          includeSubDomains:
+                            description: Also for all subdomains (default false).
+                            nullable: true
+                            type: boolean
+                          maxAgeSeconds:
+                            description: How long the browser uses only HTTPS for the host; 0 makes it forget.
+                            format: int64
+                            maximum: 63072000.0
+                            minimum: 0.0
+                            type: integer
+                          preload:
+                            description: Agree to be in the lists that browsers ship with (default false).
+                            nullable: true
+                            type: boolean
+                        required:
+                        - maxAgeSeconds
+                        type: object
+                        x-kubernetes-validations:
+                        - message: preload needs includeSubDomains and maxAgeSeconds of at least 31536000
+                          rule: "!has(self.preload) || !self.preload || (has(self.includeSubDomains) && self.includeSubDomains && self.maxAgeSeconds >= 31536000)"
+                    type: object
                   shadow:
                     description: "Shadow processing (only with `mode: monitor`)."
                     nullable: true
