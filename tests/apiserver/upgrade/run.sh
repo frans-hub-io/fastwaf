@@ -17,7 +17,7 @@ finish() {
   if [ "$code" -ne 0 ]; then
     tail -n 20 "$work"/*.log 2>/dev/null || true
   fi
-  for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done
+  for p in "${pids[@]}"; do kill -9 "$p" 2>/dev/null || true; done
   for p in "${pids[@]}"; do wait "$p" 2>/dev/null || true; done
   rm -rf "${work:?}"
   exit "$code"
@@ -104,9 +104,33 @@ grep -q 'fastwaf migrate v1beta1' refused.log || fail "the refusal does not name
 pass "a write in the old version is refused with the command to use"
 
 printf 'listen:\n  admin: 127.0.0.1:0\n' > controller.yaml
-POD_NAME=c-0 POD_NAMESPACE=fastwaf-system timeout -s KILL 20 "$fastwaf" controller --config controller.yaml > controller.log 2>&1 || true
+controller() {
+  POD_NAME=c-0 POD_NAMESPACE=fastwaf-system FASTWAF_LOG=info timeout -s KILL 20 "$fastwaf" "$@" > controller.log 2>&1 || true
+}
+gateway=(gateway controller --config controller.yaml --gateway-namespace shop --proxy-image example.com/fastwaf:test)
+
+controller controller --config controller.yaml
 grep -q 'shop/orders' controller.log || fail "the controller does not name the object that was not converted"
-pass "the controller names an object that was not converted"
+pass "the controller names an object it cannot read"
+
+python3 - new.yaml <<'P'
+import sys
+
+docs = open(sys.argv[1]).read().split("\n---\n")
+for name in ("orders", "renamed", "edge"):
+    found = [d for d in docs if f"\n  name: {name}\n" in "\n" + d]
+    assert len(found) == 1, name
+    open(f"new-{name}.yaml", "w").write(found[0])
+P
+k replace -f new-orders.yaml > /dev/null
+controller controller --config controller.yaml
+grep -q 'FastWafPolicy shop/renamed' controller.log || fail "a policy that would lose a renamed field is not named"
+pass "the controller names a policy that would lose a renamed field"
+
+k replace -f new-renamed.yaml > /dev/null
+controller "${gateway[@]}"
+grep -q 'FastWafListenerPolicy shop/edge' controller.log || fail "a listener policy that would lose its address list is not named"
+pass "the gateway controller names a listener policy that would lose its address list"
 
 k replace -f new.yaml > /dev/null
 [ "$before" = "$(uid fastwafpolicies/orders) $(uid fastwaflistenerpolicies/edge)" ] || fail "the objects were created anew"
@@ -114,3 +138,6 @@ k replace -f new.yaml > /dev/null
 [ "$(k get fastwafpolicies orders -n shop -o 'jsonpath={.status.virtualPatchPacks[0].pack}')" = strapi ] || fail "the status was lost"
 k apply -f new.yaml > /dev/null 2>&1 || fail "the converted objects cannot be applied again"
 pass "the objects are replaced in place"
+controller "${gateway[@]}"
+if grep -q 'format of 0.4' controller.log; then fail "a converted object is taken for an old one"; fi
+pass "nothing is held back once every object is converted"

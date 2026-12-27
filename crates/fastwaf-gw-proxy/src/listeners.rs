@@ -78,7 +78,7 @@ use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
     BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, ListenerState, Refusal,
-    SlotGuard, SlotsFull, SourceSlot, min_idle, protocol_label, source_key,
+    SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, protocol_label, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::http::Watched;
@@ -242,6 +242,9 @@ fn source_still_allowed(ctx: &Ctx, snap: &GatewaySnapshot, conn: &ConnInfo) -> b
         return true;
     };
     let ip = conn.client_ip();
+    if !conn.is_proxied() && takes_proxy_header(snap, conn.key) {
+        return refused_peer(ctx, snap, conn.key, ip).is_none();
+    }
     if ctx.refusal(&l.ir.limits, ip).is_none() {
         return true;
     }
@@ -847,6 +850,16 @@ pub(crate) fn refused_on(
     first
 }
 
+/// Why the socket refuses a new connection of `ip`. When a proxy in front names the client in a
+/// PROXY header, the source rules wait for that address: the country of the proxy means nothing.
+fn refused_peer(ctx: &Ctx, snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> Option<Refused> {
+    if !takes_proxy_header(snap, key) {
+        return refused_on(ctx, snap, key, ip);
+    }
+    let allowed = key.listeners(snap).any(|l| cidr_allowed(&l.ir.limits, ip));
+    (!allowed).then_some(Refused::Address)
+}
+
 /// Logs the source rules that match a new connection. Of several TLS listeners on the socket the
 /// one the client asks for does so once it is known.
 fn log_sources(ctx: &Ctx, snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) {
@@ -872,7 +885,7 @@ pub(crate) fn take_slot(
     let (l, _) = first_on(snap, key)?;
     let ip = peer.ip().to_canonical();
     let sk = source_key(ip);
-    if let Some(why) = refused_on(ctx, snap, key, ip) {
+    if let Some(why) = refused_peer(ctx, snap, key, ip) {
         ctx.refuse_source("tcp", &l.ir.name, ip, why);
         return None;
     }
@@ -958,7 +971,7 @@ async fn admit_making_room(ctx: &Ctx, mut s: Slotted, bytes: u64) -> Option<Admi
     let reservation = reserve_making_room(ctx, s.key, &mut s.claim, bytes).await;
     let snap = ctx.store.load()?;
     let (l, _) = first_on(&snap, s.key)?;
-    if let Some(why) = refused_on(ctx, &snap, s.key, s.ip) {
+    if let Some(why) = refused_peer(ctx, &snap, s.key, s.ip) {
         ctx.refuse_source("tcp", &l.ir.name, s.ip, why);
         return None;
     }

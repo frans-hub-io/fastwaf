@@ -417,6 +417,9 @@ async fn source_rules_use_the_address_of_the_proxy_header_and_hold_per_host() {
     site.world.listener_mut(1).limits.source_rules =
         vec![source_rule("watch", &["UA", "ZZ"], &[], false)];
     site.world.listener_mut(2).limits.source_rules = vec![source_rule("home", &["UA"], &[], true)];
+    // The proxy in front is in none of these countries, and its own does not count.
+    let markets = source_rule("markets", &["UA", "PL"], &[], true);
+    site.world.listener_mut(1).limits.source_rules.push(markets);
     site.route(1, "www", 1, "www.example.com", www);
     site.route(2, "admin", 2, "admin.example.com", admin);
     site.apply(&proxy).await;

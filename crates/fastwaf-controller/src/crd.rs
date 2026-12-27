@@ -1135,7 +1135,7 @@ fn patch_match_schema(_: &mut SchemaGenerator) -> Schema {
             "eq": {"type": "string", "maxLength": 1024},
             "detect": {"type": "string", "maxLength": 64},
             "ipMatch": {"type": "array", "maxItems": 256, "items": {"type": "string", "maxLength": 64}},
-            "lengthGt": {"type": "integer", "minimum": 0},
+            "lengthGt": {"type": "integer", "minimum": 0, "maximum": 2_147_483_647},
             "prefilter": {"type": "array", "maxItems": 64, "items": {"type": "string", "maxLength": 256}}
         },
         "x-kubernetes-validations": [{
@@ -1369,13 +1369,13 @@ pub struct VirtualPatchPackStatus {
 /// case and stays in the objects until the controller writes it again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum PackSourceStatus {
-    /// Named in the policy's `virtualPatchRefs`.
-    #[default]
-    #[serde(alias = "explicit")]
-    Explicit,
     /// Installed with FastWAF and applied to every policy.
     #[serde(alias = "default")]
     Default,
+    /// Named in the policy's `virtualPatchRefs`.
+    #[default]
+    #[serde(other)]
+    Explicit,
 }
 
 impl PackSourceStatus {

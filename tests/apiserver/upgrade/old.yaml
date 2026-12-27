@@ -18,6 +18,21 @@ spec:
         period: 1m
 ---
 apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata:
+  name: renamed
+  namespace: shop
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: renamed
+  defaults:
+    openapi:
+      violationActions:
+        typeMismatch: block
+---
+apiVersion: fastwaf.franshub.io/v1alpha1
 kind: FastWafListenerPolicy
 metadata:
   name: edge

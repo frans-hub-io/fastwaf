@@ -48,6 +48,7 @@ use kube::runtime::watcher::{self, watcher};
 use kube::{Client, Resource, ResourceExt};
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use serde_json::value::RawValue;
 use tokio::sync::{Notify, watch};
 use tokio_stream::StreamExt;
 use tokio_util::sync::CancellationToken;
@@ -84,6 +85,7 @@ use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
 };
 use crate::summary::{ENTITLEMENTS_CONFIG_MAP, EntitlementSummary, SUMMARY_KEY};
+use crate::unconverted::{self, MAX_NAMED, RawList, Stored};
 
 /// Field manager of every write.
 pub const FIELD_MANAGER: &str = "fastwaf-controller";
@@ -185,8 +187,6 @@ where
 
 /// How often the same unreadable objects are named again.
 const REPEAT_WARNING: Duration = Duration::from_secs(600);
-/// Most unreadable objects named at once.
-const MAX_NAMED: usize = 20;
 
 fn not_understood(e: &watcher::Error) -> bool {
     matches!(
@@ -206,13 +206,8 @@ where
     let Ok(request) = request else {
         return Vec::new();
     };
-    match api
-        .clone()
-        .into_client()
-        .request::<serde_json::Value>(request)
-        .await
-    {
-        Ok(list) => misfits::<K>(&list),
+    match api.clone().into_client().request::<RawList>(request).await {
+        Ok(list) => misfits::<K>(&list.items),
         Err(e) => {
             tracing::debug!(error = %e, "listing unreadable objects failed");
             Vec::new()
@@ -220,15 +215,20 @@ where
     }
 }
 
-fn misfits<K: DeserializeOwned>(list: &serde_json::Value) -> Vec<String> {
-    let items = list["items"].as_array().into_iter().flatten();
+fn misfits<K: DeserializeOwned>(items: &[Box<RawValue>]) -> Vec<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        metadata: kube::core::ObjectMeta,
+    }
     items
+        .iter()
         .filter_map(|o| {
-            let e = K::deserialize(o).err()?;
-            let text = |p: &str| o.pointer(p).and_then(|v| v.as_str()).unwrap_or_default();
-            let (ns, name) = (text("/metadata/namespace"), text("/metadata/name"));
+            let e = serde_json::from_str::<K>(o.get()).err()?;
+            let meta = serde_json::from_str::<Named>(o.get()).map(|n| n.metadata);
+            let meta = meta.unwrap_or_default();
+            let ns = meta.namespace.unwrap_or_default();
             let slash = if ns.is_empty() { "" } else { "/" };
-            Some(format!("{ns}{slash}{name}: {e}"))
+            Some(format!("{ns}{slash}{}: {e}", meta.name.unwrap_or_default()))
         })
         .take(MAX_NAMED)
         .collect()
@@ -515,6 +515,10 @@ struct Ctl {
     in_force: InForce,
     /// The last accepted installation spec.
     installation: Option<FastWafInstallationSpec>,
+    /// No object is in the format of 0.4 any more.
+    converted: bool,
+    /// The kinds that are looked through for such objects.
+    stored: Vec<Stored>,
     /// Uid and generation of the installation object that was applied last.
     installation_read: Option<(Option<String>, Option<i64>)>,
     /// Why the current installation object is not in force.
@@ -1318,6 +1322,13 @@ impl Ctl {
 
     async fn reconcile(&mut self) -> anyhow::Result<()> {
         let started = Instant::now();
+        if !self.converted {
+            let old = unconverted::unconverted(&self.client, &self.stored)
+                .await
+                .map_err(|e| anyhow::anyhow!("looking for objects of 0.4: {}", short_error(&e)))?;
+            anyhow::ensure!(old.is_empty(), "{}", unconverted::message(&old));
+            self.converted = true;
+        }
         if !self.state_loaded {
             let set =
                 self.last_good.load().await.map_err(|e| {
@@ -2886,6 +2897,16 @@ pub async fn run_controller_with(
         installation: None,
         installation_issue: None,
         installation_read: None,
+        converted: false,
+        stored: crate::crds()
+            .iter()
+            .filter_map(|(_, c)| Stored::from_crd(&to_json(c)))
+            .map(|k| match k.kind() {
+                installation::KIND => k,
+                crate::ruleset::KIND => k.within(rule_namespaces.clone()),
+                _ => k.within(namespaces.clone()),
+            })
+            .collect(),
         last_good: LastGoodStore::new(client.clone(), &cfg.pod.namespace),
         state_loaded: false,
         object_status: HashMap::new(),
@@ -3050,7 +3071,8 @@ mod tests {
         let list = serde_json::json!({
             "items": [policy("new", "EnforceKnown"), policy("old", "enforce-known")]
         });
-        let bad = misfits::<FastWafPolicy>(&list);
+        let list: RawList = serde_json::from_value(list).unwrap();
+        let bad = misfits::<FastWafPolicy>(&list.items);
         assert_eq!(bad.len(), 1);
         assert!(bad[0].starts_with("shop/old: unknown variant"), "{bad:?}");
     }

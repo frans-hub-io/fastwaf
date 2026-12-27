@@ -39,7 +39,18 @@ impl Endpoints {
     pub(crate) fn new(paths: &[String]) -> Result<Self, String> {
         paths
             .iter()
-            .map(|p| PathPattern::parse(p))
+            .map(|p| {
+                PathPattern::parse(p)?;
+                // Written like a request path, so it is read like one.
+                let (path, below) = match p.strip_suffix("/*") {
+                    Some(path) => (path, true),
+                    None => (p.as_str(), false),
+                };
+                let path = String::from_utf8(lenient(path.as_bytes()))
+                    .map_err(|_| format!("{p}: the decoded path is not UTF-8"))?;
+                let path = path.trim_end_matches(|c| below && c == '/');
+                PathPattern::parse(&format!("{path}{}", if below { "/*" } else { "" }))
+            })
             .collect::<Result<_, _>>()
             .map(Endpoints)
     }
@@ -77,6 +88,19 @@ mod tests {
         ] {
             assert_eq!(e.contains(path.as_bytes()), yes, "{path}");
         }
+        for path in [
+            "/my%20api/graphql",
+            "/caf%C3%A9",
+            "/a;v=1/b",
+            "/a//b",
+            "/A/{x}/c",
+            "/",
+        ] {
+            let e = Endpoints::new(&[path.into()]).unwrap();
+            assert!(e.contains(path.as_bytes()), "{path}");
+            assert!(!e.contains(b"/other/x"), "{path}");
+        }
+        assert!(Endpoints::new(&["/a%2Ab".into()]).is_err());
         assert!(Endpoints::new(&["/*".into()]).unwrap().contains(b"/a"));
         assert!(Endpoints::new(&["/a*".into()]).is_err());
     }

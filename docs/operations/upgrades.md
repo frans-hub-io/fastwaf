@@ -70,9 +70,9 @@ written in.
     ```
 
 5. Upgrade the chart. It starts the new controller.
-6. Check that every policy has `Programmed=True`. An object that was forgotten in step 4 stops every change of the
-   configuration; the controller names it in its log. With a GitOps tool, pause it from step 4 until the converted manifests are
-   merged.
+6. Check that every policy has `Programmed=True`. As long as one object is still in the old format, the controller changes
+   nothing: the data plane and the gateway keep the last configuration, and the log of the controller names the object and the
+   field. With a GitOps tool, pause it from step 4 until the converted manifests are merged.
 
 ### From 0.2 to 0.3
 

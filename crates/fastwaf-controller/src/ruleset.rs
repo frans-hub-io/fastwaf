@@ -15,7 +15,8 @@ use bytes::Bytes;
 use fastwaf_core::Digest;
 use kube::CustomResource;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 use crate::config::PackSettings;
@@ -70,13 +71,29 @@ pub struct FastWafRuleSetSpec {
     pub product: Option<String>,
     /// Rules in the native format. In a CVE rule pack every id starts with the object's name
     /// and a dash, and `advisories` and `reviewBy` are required.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "each_rule"
+    )]
     #[schemars(schema_with = "rules_schema")]
     pub rules: Vec<Value>,
     /// `IPReputation`: IPv4 and IPv6 addresses and networks per category.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(schema_with = "addresses_schema")]
     pub addresses: BTreeMap<String, Vec<String>>,
+}
+
+/// Rules may hold any JSON. One that cannot be read spoils its own rule set and not the list of all
+/// rule sets, so it is kept as a rule the loader refuses.
+fn each_rule<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Value>, D::Error> {
+    let rules = Vec::<Box<RawValue>>::deserialize(d)?;
+    Ok(rules
+        .iter()
+        .map(|r| {
+            serde_json::from_str(r.get()).unwrap_or_else(|e| json!({"unreadable": e.to_string()}))
+        })
+        .collect())
 }
 
 fn addresses_schema(_: &mut SchemaGenerator) -> Schema {
@@ -392,5 +409,34 @@ mod tests {
         assert!(l.diagnostics.is_empty(), "{:?}", l.diagnostics);
         assert_eq!(l.rule_set.rules.len(), 1);
         assert!(FastWafRuleSet::from_native(&json!({"kind": "ConfigMap"}), None).is_err());
+    }
+
+    #[test]
+    fn a_rule_that_cannot_be_read_spoils_only_its_rule_set() {
+        let set = |name: &str, more: &str| {
+            format!(
+                r#"{{"apiVersion":"{}","kind":"{KIND}","metadata":{{"name":"{name}","namespace":"shop"}},"spec":{{"type":"Signatures","rules":[{{"id":"100001","family":"custom","severity":"critical","targets":["query.values"],"match":{{"contains":"x"}}{more}}}]}}}}"#,
+                crate::crd::API_VERSION
+            )
+        };
+        let deep = format!(r#","more":{}{}"#, "[".repeat(200), "]".repeat(200));
+        let items = format!("{},{}", set("good", ""), set("deep", &deep));
+        let list: kube::core::ObjectList<FastWafRuleSet> = serde_json::from_str(&format!(
+            r#"{{"apiVersion":"{}","kind":"{KIND}List","metadata":{{}},"items":[{items}]}}"#,
+            crate::crd::API_VERSION
+        ))
+        .unwrap();
+        let event: kube::core::WatchEvent<FastWafRuleSet> = serde_json::from_str(&format!(
+            r#"{{"type":"ADDED","object":{}}}"#,
+            set("deep", &deep)
+        ))
+        .unwrap();
+        assert!(matches!(event, kube::core::WatchEvent::Added(_)));
+        let load = |r: &FastWafRuleSet| {
+            fastwaf_rules::loader::from_value(&r.native(), &Default::default())
+        };
+        let (good, deep) = (load(&list.items[0]).unwrap(), load(&list.items[1]).unwrap());
+        assert_eq!(good.rule_set.rules.len(), 1, "{:?}", good.diagnostics);
+        assert!(deep.rule_set.rules.is_empty() && !deep.diagnostics.is_empty());
     }
 }

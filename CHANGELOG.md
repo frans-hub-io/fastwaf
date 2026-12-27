@@ -40,6 +40,7 @@ be read but no longer written. See
 
 - The status of a `FastWafInstallation` says that its settings are in force only after they were applied.
 - Objects that the controller cannot read are named in its log; before, only its readiness showed that something was wrong.
+- A rule that cannot be read makes only its own `FastWafRuleSet` invalid.
 - Enterprise console: policies with the settings added in 0.4 (country rules, login protection, webhooks and others) no
   longer look refused, and their routes are shown.
 

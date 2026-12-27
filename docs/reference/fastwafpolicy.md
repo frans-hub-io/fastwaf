@@ -570,7 +570,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.graphql` | object |  |  |  | GraphQL endpoints. |
 | `protocols.graphql.defaultListSize` | integer (int64) |  |  | min 1; max 100000 | Items assumed for a list field without a `first`, `last` or `limit` argument (default 10). |
 | `protocols.graphql.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `protocols.graphql.fieldCosts` | map[string]integer (int64) |  |  | maxProperties 256 | Cost of single fields as `Type.field`, or `field` without a schema (default 1 each). |
+| `protocols.graphql.fieldCosts` | map[string]integer |  |  | maxProperties 256 | Cost of single fields as `Type.field`, or `field` without a schema (default 1 each). |
 | `protocols.graphql.introspection` | boolean |  |  |  | Allow `__schema` and `__type` (default false). |
 | `protocols.graphql.maxAliases` | integer (int64) |  |  | min 0; max 100000 | Most aliased fields with fragments expanded (default 30). |
 | `protocols.graphql.maxBatch` | integer (int64) |  |  | min 1; max 1000 | Most operations in one batch (default 10). |
@@ -870,7 +870,7 @@ Virtual patches.
 | `virtualPatches[].rule.match.endsWith` | string |  |  | maxLength 1024 |  |
 | `virtualPatches[].rule.match.eq` | string |  |  | maxLength 1024 |  |
 | `virtualPatches[].rule.match.ipMatch` | []string |  |  | maxItems 256 |  |
-| `virtualPatches[].rule.match.lengthGt` | integer |  |  | min 0 |  |
+| `virtualPatches[].rule.match.lengthGt` | integer |  |  | min 0; max 2147483647 |  |
 | `virtualPatches[].rule.match.pm` | []string |  |  | maxItems 1024 |  |
 | `virtualPatches[].rule.match.prefilter` | []string |  |  | maxItems 64 |  |
 | `virtualPatches[].rule.match.rx` | string |  |  | maxLength 4096 |  |

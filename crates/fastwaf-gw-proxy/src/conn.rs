@@ -232,6 +232,11 @@ impl ConnInfo {
         ListenerId(self.listener_id.load(Ordering::Acquire))
     }
 
+    /// Whether a trusted proxy has named the client.
+    pub fn is_proxied(&self) -> bool {
+        self.proxied.get().is_some()
+    }
+
     /// The address the CIDR lists of the serving listener judge: the client that a trusted
     /// proxy named, otherwise the peer.
     pub fn client_ip(&self) -> IpAddr {
