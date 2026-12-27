@@ -19,6 +19,7 @@ be read but no longer written. See
 
 ### Changed
 
+- FastWAF's own gateway is no longer a preview. Its objects follow the same rules for changes as the others.
 - All values of a fixed set are spelled in one way: `EnforceKnown`, `FailClosed`, `Block`, `Log`, `ClientIP`, `JWTClaim`.
 - `mode: Shadow` replaces `shadow: true`.
 - Durations are written as `10m` or `500ms` in every object; fields with `Seconds` or `Ms` in the name are renamed.

@@ -12,7 +12,7 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 
 | Area | Community | Enterprise |
 |---|---|---|
-| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth and [FastWAF's own gateway](gateway/index.md) (preview) | same |
+| Gateways | Envoy Gateway, kgateway, Istio, Traefik, ExternalAuth and [FastWAF's own gateway](gateway/index.md) | same |
 | `FastWafPolicy`, controller, hot reload, fail open or closed | yes | yes |
 | Signatures: CRS-class rules, paranoia levels 1 to 4, anomaly scoring, SQLi and XSS detector | yes | yes |
 | Virtual patches (manual), static rules, limits (body, headers, JSON, multipart) | yes | yes |
