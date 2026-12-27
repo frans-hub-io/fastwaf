@@ -17,6 +17,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fastwaf_core::AuditRequest;
+use fastwaf_core::Country;
 use fastwaf_dataplane::live::{self, LiveEvent, LiveTap};
 use fastwaf_gw_model::RouteId;
 use fastwaf_gw_model::ir::RouteKindIr;
@@ -31,7 +32,8 @@ pub struct AuditEvent {
     /// Unix time in milliseconds.
     pub ts_ms: u64,
     /// Event kind: `override_connection`, `override_expired`, `l4_refused`, `drain_close`,
-    /// `mqtt_decision`, `client_cert_recheck`, `client_cert_expired`, `l4_evicted`.
+    /// `mqtt_decision`, `client_cert_recheck`, `client_cert_expired`, `l4_evicted`,
+    /// `l4_source_rule`.
     pub kind: &'static str,
     /// Listener name.
     pub listener: String,
@@ -56,6 +58,15 @@ pub struct AuditEvent {
     /// MQTT client id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// The source rule that matched.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
+    /// Country of the source, for a source rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub country: Option<Country>,
+    /// Autonomous system of the source, for a source rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asn: Option<u32>,
     /// False when a denial was only logged (`OBSERVE`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enforced: Option<bool>,

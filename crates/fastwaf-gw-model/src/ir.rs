@@ -29,7 +29,9 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::SocketAddr;
 
-use fastwaf_core::{Diagnostic, Digest, RateLimitIr, RateLimitKey, RouteKind, SnapshotError};
+use fastwaf_core::{
+    Diagnostic, Digest, PlaceConditions, RateLimitIr, RateLimitKey, RouteKind, SnapshotError,
+};
 use fastwaf_snapshot::{Manifest, ObjectKind};
 use ipnet::IpNet;
 use serde::{Deserialize, Serialize};
@@ -451,6 +453,22 @@ pub fn unix_now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// Most source rules of one listener.
+pub const MAX_SOURCE_RULES: usize = 16;
+
+/// A rule of a listener on the country and the network of its clients.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRuleIr {
+    /// Name, for the audit log.
+    pub name: String,
+    /// Which clients.
+    #[serde(flatten)]
+    pub of: PlaceConditions,
+    /// Refuse them; otherwise their connections are only logged.
+    pub block: bool,
+}
+
 /// L4 limits of one listener.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -465,6 +483,9 @@ pub struct ListenerLimitsIr {
     pub allow_cidrs: Vec<IpNet>,
     /// Sources refused right after `accept`, checked before `allowCidrs`.
     pub deny_cidrs: Vec<IpNet>,
+    /// Checked for the sources that the CIDR lists let in; every rule that matches acts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub source_rules: Vec<SourceRuleIr>,
     /// A connection with no byte in either direction for this long is closed (10 min).
     pub idle_timeout_ms: u32,
     /// An out-queue without write progress for this long closes the connection (30 s).
@@ -527,6 +548,12 @@ impl ListenerLimitsIr {
         {
             out.push("connRatePerSource with zero requests or period".to_owned());
         }
+        if self.source_rules.len() > MAX_SOURCE_RULES {
+            out.push(format!("more than {MAX_SOURCE_RULES} sourceRules"));
+        }
+        if let Some(r) = self.source_rules.iter().find(|r| !r.of.usable()) {
+            out.push(format!("sourceRules {}: no usable condition", r.name));
+        }
         if self
             .socket_buffer_bytes
             .is_some_and(|b| !(MIN_SOCKET_BUFFER_BYTES..=MAX_SOCKET_BUFFER_BYTES).contains(&b))
@@ -561,6 +588,7 @@ impl Default for ListenerLimitsIr {
             conn_rate_per_source: None,
             allow_cidrs: Vec::new(),
             deny_cidrs: Vec::new(),
+            source_rules: Vec::new(),
             idle_timeout_ms: 600_000,
             write_stall_ms: 30_000,
             udp: None,

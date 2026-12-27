@@ -50,6 +50,47 @@ pub fn free_port() -> u16 {
 pub type AuditLog = Arc<Mutex<Vec<AuditEvent>>>;
 
 pub fn start_proxy() -> (Proxy, AuditLog) {
+    start_proxy_with(fastwaf_gw_proxy::WafOptions::default())
+}
+
+/// A proxy with an address database: 127.0.0.2 is in UA and AS64496, 203.0.113.0/24 in PL and
+/// AS64500; every other address is unknown.
+pub fn start_proxy_with_places() -> (Proxy, AuditLog) {
+    use fastwaf_testkit::mmdb::{Value, database};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let place = |country: &str, asn| {
+        Value::Map(std::collections::BTreeMap::from([
+            ("country_code".into(), Value::Text(country.into())),
+            ("asn".into(), Value::Number(asn)),
+        ]))
+    };
+    let file = std::env::temp_dir().join(format!(
+        "fastwaf-places-{}-{}.mmdb",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
+    let bytes = database(&[
+        ("127.0.0.2/32", place("UA", 64496)),
+        ("203.0.113.0/24", place("PL", 64500)),
+    ]);
+    std::fs::write(&file, bytes).unwrap();
+    let mut waf = fastwaf_gw_proxy::WafOptions::default();
+    waf.config.geo.country_database = Some(file.clone());
+    waf.config.geo.network_database = Some(file);
+    start_proxy_with(waf)
+}
+
+/// A rule on the countries a source must not be in, or on its networks.
+pub fn source_rule(name: &str, not: &[&str], asns: &[u32], block: bool) -> SourceRuleIr {
+    let not: Vec<String> = not.iter().map(|c| (*c).to_owned()).collect();
+    SourceRuleIr {
+        name: name.into(),
+        of: fastwaf_core::PlaceConditions::new(&[], &not, asns.to_vec(), vec![]).unwrap(),
+        block,
+    }
+}
+
+fn start_proxy_with(waf: fastwaf_gw_proxy::WafOptions) -> (Proxy, AuditLog) {
     let log: AuditLog = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&log);
     let proxy = Proxy::new(ProxyOptions {
@@ -59,7 +100,7 @@ pub fn start_proxy() -> (Proxy, AuditLog) {
             sink.lock().unwrap().push(e.clone())
         })),
         seed: Some(7),
-        ..ProxyOptions::default()
+        waf,
     });
     (proxy, log)
 }

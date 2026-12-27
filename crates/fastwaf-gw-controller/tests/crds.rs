@@ -135,6 +135,7 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
             "maxMemoryPercentPerSource",
             "maxSilentConnectionsPerSource",
             "socketBufferBytes",
+            "sourceRules",
             "writeStallTimeout"
         ]
     );
@@ -161,6 +162,10 @@ fn listener_policy_fields_are_the_ones_the_controller_reads() {
     assert_eq!(
         spec["limits"]["properties"]["maxSilentConnectionsPerSource"]["maximum"],
         fastwaf_gw_model::ir::MAX_LISTENER_CONNECTIONS
+    );
+    assert_eq!(
+        spec["limits"]["properties"]["sourceRules"]["maxItems"],
+        fastwaf_gw_model::ir::MAX_SOURCE_RULES
     );
     assert_eq!(
         spec["udp"]["properties"]["maxUnconfirmedSessions"]["maximum"],

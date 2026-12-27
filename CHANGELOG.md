@@ -12,6 +12,9 @@ The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be 
 ### Added
 
 - `fastwaf migrate v1beta1` rewrites manifests of 0.4 into the new format and reports what needs a decision.
+- FastWAF's own gateway: `limits.sourceRules` of a `FastWafListenerPolicy` refuses or logs connections and UDP sessions by the
+  country and the network of the client, before the TLS handshake and for every protocol. See
+  [FastWafListenerPolicy](docs/gateway/reference/listenerpolicy.md#rules-on-the-country-and-network).
 
 ### Changed
 

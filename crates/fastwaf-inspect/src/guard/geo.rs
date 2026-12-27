@@ -2,8 +2,8 @@
 //! address without an entry has the country `ZZ` and the network 0, so that a rule can name it.
 
 use fastwaf_core::{
-    CompileError, CompiledGuard, Country, Feature, GuardDecision, HeadFacts, PluginContext, Reason,
-    RequestGuard,
+    CompileError, CompiledGuard, Feature, GuardDecision, HeadFacts, PlaceConditions, PluginContext,
+    Reason, RequestGuard,
 };
 use fastwaf_ir::plugins::{GeoIr, ReputationActionIr, ids};
 
@@ -14,10 +14,7 @@ pub struct Geo;
 
 struct Rule {
     id: String,
-    countries: Vec<Country>,
-    not_countries: Vec<Country>,
-    asns: Vec<u32>,
-    not_asns: Vec<u32>,
+    of: PlaceConditions,
     action: ReputationActionIr,
 }
 
@@ -25,20 +22,6 @@ struct Compiled(Vec<Rule>);
 
 fn invalid(m: impl std::fmt::Display) -> CompileError {
     invalid_rule(ids::GEO, m)
-}
-
-fn countries(list: &[String]) -> Result<Vec<Country>, String> {
-    let mut out = list
-        .iter()
-        .map(|c| c.parse())
-        .collect::<Result<Vec<Country>, _>>()?;
-    out.sort_unstable();
-    Ok(out)
-}
-
-fn sorted(mut list: Vec<u32>) -> Vec<u32> {
-    list.sort_unstable();
-    list
 }
 
 impl RequestGuard for Geo {
@@ -54,38 +37,16 @@ impl RequestGuard for Geo {
         let ir: GeoIr = serde_json::from_value(cx.config().clone()).map_err(invalid)?;
         let mut rules = Vec::with_capacity(ir.rules.len());
         for r in ir.rules {
-            let bad = |m: String| invalid(format!("rule {}: {m}", r.name));
-            let rule = Rule {
+            let of = PlaceConditions::new(&r.countries, &r.not_countries, r.asns, r.not_asns)
+                .map_err(|m| invalid(format!("rule {}: {m}", r.name)))?;
+            rules.push(Rule {
                 id: format!("geo.{}", r.name),
-                countries: countries(&r.countries).map_err(bad)?,
-                not_countries: countries(&r.not_countries).map_err(bad)?,
-                asns: sorted(r.asns),
-                not_asns: sorted(r.not_asns),
+                of,
                 action: r.action,
-            };
-            if rule.countries.is_empty()
-                && rule.not_countries.is_empty()
-                && rule.asns.is_empty()
-                && rule.not_asns.is_empty()
-            {
-                return Err(invalid(format!("{} has no condition", rule.id)));
-            }
-            rules.push(rule);
+            });
         }
         order(ids::GEO, &mut rules)?;
         Ok(Box::new(Compiled(rules)))
-    }
-}
-
-impl Rule {
-    fn matches(&self, country: Country, asn: u32) -> bool {
-        fn one_of<T: Ord>(list: &[T], v: &T) -> bool {
-            list.is_empty() || list.binary_search(v).is_ok()
-        }
-        one_of(&self.countries, &country)
-            && one_of(&self.asns, &asn)
-            && self.not_countries.binary_search(&country).is_err()
-            && self.not_asns.binary_search(&asn).is_err()
     }
 }
 
@@ -101,12 +62,8 @@ impl Acting for Rule {
 
 impl CompiledGuard for Compiled {
     fn check(&self, head: &HeadFacts<'_>) -> GuardDecision {
-        let geo = head.tx.client_geo;
-        let (country, asn) = (
-            geo.country.unwrap_or(Country::UNKNOWN),
-            geo.asn.unwrap_or(0),
-        );
-        let matching = self.0.iter().filter(|r| r.matches(country, asn));
+        let place = head.tx.client_geo;
+        let matching = self.0.iter().filter(|r| r.of.matches(place));
         react(matching, "geo", Reason::Geo, "geo.block")
     }
 }

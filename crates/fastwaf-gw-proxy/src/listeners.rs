@@ -20,7 +20,7 @@
 //! - every open connection whose client certificate expires is asked to close then, on the
 //!   system clock (`client_cert_expired` audit event and close reason); a resumed session is
 //!   verified again before it is accepted;
-//! - every open connection whose source the listener's `denyCidrs` (or `allowCidrs`) now
+//! - every open connection whose source the listener's CIDR lists or source rules now
 //!   refuses is closed at once (`l4_refused` audit event with mode `close`, close reason
 //!   `denied`);
 //! - a listener under an `observe` or `passthrough` override gets a timer for its
@@ -78,13 +78,14 @@ use crate::audit::AuditEvent;
 use crate::budget::Reservation;
 use crate::conn::{
     BindKey, CLIENT_CERT_EXPIRED, Claim, ConnGuard, ConnInfo, EVICTED_IDLE, ListenerState, Refusal,
-    SlotGuard, SlotsFull, SourceSlot, cidr_allowed, min_idle, protocol_label, source_key,
+    SlotGuard, SlotsFull, SourceSlot, min_idle, protocol_label, source_key,
 };
 use crate::forward::{FwdSettings, dial, forward};
 use crate::http::Watched;
 use crate::linger::Ended;
 use crate::memguard::Socket;
 use crate::metrics::{l1, l2};
+use crate::sources::Refused;
 use crate::tls::{
     CLIENT_AUTH_HANDSHAKE_RESERVE, HandshakeResult, Prefixed, TLS_CONN_RESERVE,
     client_chain_reserve, client_san_allowed, first_byte, peer_sans, read_client_hello, terminate,
@@ -234,21 +235,17 @@ fn conn_still_valid(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
     }
 }
 
-/// Whether the listener's CIDR lists still admit an open connection's source. Before the SNI
+/// Whether the listener's CIDR lists and source rules still admit an open connection's source. Before the SNI
 /// selects a listener on a shared port, any listener of the port may admit it.
-fn cidr_still_allowed(snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
+fn source_still_allowed(ctx: &Ctx, snap: &GatewaySnapshot, conn: &ConnInfo) -> bool {
     let Some(l) = snap.listener(conn.listener_id()) else {
         return true;
     };
     let ip = conn.client_ip();
-    if cidr_allowed(&l.ir.limits, ip) {
+    if ctx.refusal(&l.ir.limits, ip).is_none() {
         return true;
     }
-    !conn.is_selected()
-        && conn
-            .key
-            .listeners(snap)
-            .any(|o| cidr_allowed(&o.ir.limits, ip))
+    !conn.is_selected() && refused_on(ctx, snap, conn.key, ip).is_none()
 }
 
 /// Whether a connection forwarded raw on a route that inspects MQTT should now be parsed:
@@ -453,7 +450,7 @@ impl ListenerManager {
             if c.kill.is_cancelled() {
                 continue;
             }
-            if !cidr_still_allowed(&snap, c) {
+            if !source_still_allowed(&self.ctx, &snap, c) {
                 self.ctx.audit.emit(AuditEvent {
                     kind: "l4_refused",
                     listener: c.listener_name(),
@@ -473,7 +470,7 @@ impl ListenerManager {
         if denied > 0 {
             tracing::info!(
                 connections = denied,
-                "closed connections whose source the listener's CIDR lists now refuse"
+                "closed connections whose source the listener now refuses"
             );
         }
         if rechecked > 0 {
@@ -834,9 +831,31 @@ pub(crate) fn first_on(snap: &GatewaySnapshot, key: BindKey) -> Option<(&Compile
     Some((first, on.next().is_some()))
 }
 
-/// Whether the CIDR lists of at least one listener on the socket let `ip` in.
-pub(crate) fn source_allowed(snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) -> bool {
-    key.listeners(snap).any(|l| cidr_allowed(&l.ir.limits, ip))
+/// Why no listener on the socket lets `ip` in: what the first of them says. `None` when at least
+/// one does.
+pub(crate) fn refused_on(
+    ctx: &Ctx,
+    snap: &GatewaySnapshot,
+    key: BindKey,
+    ip: IpAddr,
+) -> Option<Refused> {
+    let mut first = None;
+    for l in key.listeners(snap) {
+        let why = ctx.refusal(&l.ir.limits, ip)?;
+        first.get_or_insert(why);
+    }
+    first
+}
+
+/// Logs the source rules that match a new connection. Of several TLS listeners on the socket the
+/// one the client asks for does so once it is known.
+fn log_sources(ctx: &Ctx, snap: &GatewaySnapshot, key: BindKey, ip: IpAddr) {
+    if key.protocol != L4Protocol::Http && key.listeners(snap).nth(1).is_some() {
+        return;
+    }
+    for l in key.listeners(snap) {
+        ctx.log_source(&l.ir.limits, &l.ir.name, ip);
+    }
 }
 
 /// Admission before any read (GW-10, GW-25), up to the connection slot. On a port shared by
@@ -853,9 +872,11 @@ pub(crate) fn take_slot(
     let (l, _) = first_on(snap, key)?;
     let ip = peer.ip().to_canonical();
     let sk = source_key(ip);
-    let taken = if !source_allowed(snap, key, ip) {
-        Err(Refusal::Denied)
-    } else if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
+    if let Some(why) = refused_on(ctx, snap, key, ip) {
+        ctx.refuse_source("tcp", &l.ir.name, ip, why);
+        return None;
+    }
+    let taken = if !state.rate_allows(l.ir.limits.conn_rate_per_source.as_ref(), sk) {
         Err(Refusal::Limited)
     } else {
         state.take_slot(&l.ir.limits, sk)
@@ -874,6 +895,12 @@ pub(crate) fn take_slot(
             None
         }
     }
+}
+
+/// Whether the client's address comes in a PROXY header.
+fn takes_proxy_header(snap: &GatewaySnapshot, key: BindKey) -> bool {
+    let http = key.listeners(snap).find_map(|l| l.ir.http.as_ref());
+    http.is_some_and(|h| h.client_address.proxy_protocol)
 }
 
 /// The rest of the admission, once the connection's memory is reserved (`None`: the budget is
@@ -909,6 +936,9 @@ pub(crate) fn admit(
     if !shared {
         override_audit(ctx, &name, mode, ip);
     }
+    if !takes_proxy_header(snap, s.key) {
+        log_sources(ctx, snap, s.key, ip);
+    }
     ctx.metrics.connection(&name, "accepted");
     Some(Admitted {
         listener: lid,
@@ -928,8 +958,8 @@ async fn admit_making_room(ctx: &Ctx, mut s: Slotted, bytes: u64) -> Option<Admi
     let reservation = reserve_making_room(ctx, s.key, &mut s.claim, bytes).await;
     let snap = ctx.store.load()?;
     let (l, _) = first_on(&snap, s.key)?;
-    if !source_allowed(&snap, s.key, s.ip) {
-        refuse(ctx, &l.ir.name, s.ip, Refusal::Denied);
+    if let Some(why) = refused_on(ctx, &snap, s.key, s.ip) {
+        ctx.refuse_source("tcp", &l.ir.name, s.ip, why);
         return None;
     }
     s.full = s.state.open() > l.ir.limits.max_connections;
@@ -1159,11 +1189,13 @@ async fn http_client(
         .map_err(|_| "proxy_header")?;
     conn.touch();
     let snap = ctx.store.load().ok_or("no_route")?;
-    if !source_allowed(&snap, conn.key, client.ip().to_canonical()) {
-        refuse(ctx, &adm.name, client.ip().to_canonical(), Refusal::Denied);
+    let ip = client.ip().to_canonical();
+    if let Some(why) = refused_on(ctx, &snap, conn.key, ip) {
+        ctx.refuse_source("tcp", &adm.name, ip, why);
         return Err("denied");
     }
-    conn.set_proxied(client.ip().to_canonical());
+    log_sources(ctx, &snap, conn.key, ip);
+    conn.set_proxied(ip);
     Ok(client)
 }
 
@@ -1401,19 +1433,12 @@ async fn accept_tls(
                     handshake(HandshakeResult::Ok);
                     return Err("sni");
                 };
-                if !cidr_allowed(&l.ir.limits, conn.client_ip()) {
-                    ctx.metrics.connection(&l.ir.name, Refusal::Denied.label());
-                    ctx.audit
-                        .refused(&l.ir.name, conn.client_ip(), Refusal::Denied.label());
-                    ctx.audit.connection(
-                        transport(conn.key.protocol),
-                        &l.ir.name,
-                        conn.client_ip(),
-                        None,
-                        Some(Refusal::Denied.label()),
-                    );
+                let ip = conn.client_ip();
+                if let Some(why) = ctx.refusal(&l.ir.limits, ip) {
+                    ctx.refuse_source(transport(conn.key.protocol), &l.ir.name, ip, why);
                     return Err("denied");
                 }
+                ctx.log_source(&l.ir.limits, &l.ir.name, ip);
                 conn.set_listener(l.ir.id, &l.ir.name);
                 override_audit(ctx, &l.ir.name, l.ir.current_mode(), conn.source);
                 TlsListener::of(l)

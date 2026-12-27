@@ -7,7 +7,8 @@
 | Open connections per listener | 10 000 | `gateway.proxy.limits.maxConnections`, then [`FastWafListenerPolicy`](../reference/listenerpolicy.md) `limits.maxConnections` |
 | Open connections per source (IPv6 per /64) | 256 | `gateway.proxy.limits.maxConnectionsPerSource`, `limits.maxConnectionsPerSource` |
 | New connections per source | none | `limits.connectionRatePerSource` |
-| Source allow and deny lists | none | `limits.allowCidrs`, `limits.denyCidrs` |
+| Source allow and deny lists | none | `limits.allowCIDRs`, `limits.denyCIDRs` |
+| Countries and networks of the sources | none | `limits.sourceRules` |
 | Idle TCP connection (no byte in either direction) | 10 min; an MQTT session at least 1.5 × its Keep Alive | `limits.idleTimeout` |
 | No write progress | 30 s | `limits.writeStallTimeout` |
 | UDP sessions per listener, per source | 10 000, 64 | `gateway.proxy.limits.udpMaxSessions`, `udpMaxSessionsPerSource`, then `udp.maxSessions`, `udp.maxSessionsPerSource` |
@@ -83,7 +84,7 @@ one of the listener. When memory is short, it may belong to any TCP or TLS liste
    therefore go last. It counts as `evicted_idle` and writes an `l4_evicted` audit event.
 
 Otherwise the new connection is refused (`listener_full`, or `admission` when memory is short). For a listener that
-untrusted networks can reach, set `allowCidrs`, client certificates or `connectionRatePerSource`.
+untrusted networks can reach, set `allowCIDRs`, `sourceRules`, client certificates or `connectionRatePerSource`.
 
 **Minimum idle time.** 90 seconds, or half of `idleTimeout` when that is shorter. While new connections find no room, it
 halves every 5 seconds down to 10 seconds, so a full listener keeps admitting new clients unless its connections all

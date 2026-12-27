@@ -37,7 +37,7 @@
 //! session ends and the client's next datagram opens a new one.
 //!
 //! Idle sessions (`idleMs`), sessions whose route is gone from the current snapshot and
-//! sessions whose source a new `denyCidrs` (or `allowCidrs`) refuses are removed by a sweep,
+//! sessions whose source new CIDR lists or source rules refuse are removed by a sweep,
 //! which runs every 250 ms and right after a new snapshot is seen. Sessions do not survive a
 //! pod restart.
 
@@ -57,9 +57,7 @@ use tokio_util::sync::CancellationToken;
 use crate::Ctx;
 use crate::audit::AuditEvent;
 use crate::budget::Reservation;
-use crate::conn::{
-    BindKey, EVICTED_IDLE, ListenerState, cidr_allowed, listener_for_key, source_key,
-};
+use crate::conn::{BindKey, EVICTED_IDLE, ListenerState, listener_for_key, source_key};
 use crate::evict::{MinIdle, Now, Room};
 use crate::metrics::{Metrics, l1, l2, l3};
 
@@ -287,6 +285,7 @@ fn sweep(
     lid: ListenerId,
     now: u64,
     ctx: &Ctx,
+    changed: bool,
 ) -> String {
     let idle = u64::from(udp_settings(snap, lid).idle_ms);
     let listener = snap.listener(lid);
@@ -294,7 +293,8 @@ fn sweep(
     let closed = table.sweep(now, |now, s| {
         if s.failed.load(Ordering::Acquire) {
             Some("upstream_error")
-        } else if listener.is_some_and(|l| !cidr_allowed(&l.ir.limits, s.source)) {
+        } else if changed && listener.is_some_and(|l| ctx.refusal(&l.ir.limits, s.source).is_some())
+        {
             Some("denied")
         } else if now.saturating_sub(s.last.load(Ordering::Relaxed)) >= idle {
             Some("idle")
@@ -432,15 +432,19 @@ pub async fn serve(
         let received = tokio::select! {
             () = stop.cancelled() => break,
             _ = tick.tick() => {
+                // Read before the snapshot: a change in between is then swept again.
+                let generation = ctx.store.generation();
                 let Some(snap) = ctx.store.load() else { continue };
                 let Some(lid) = listener_for_key(&snap, key) else { continue };
-                seen = ctx.store.generation();
-                gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx);
+                let changed = generation != seen;
+                seen = generation;
+                gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx, changed);
                 continue;
             }
             r = sock.recv_from(&mut buf) => r,
         };
         let Ok((n, from)) = received else { continue };
+        let generation = ctx.store.generation();
         let Some(snap) = ctx.store.load() else {
             continue;
         };
@@ -450,9 +454,9 @@ pub async fn serve(
         let Some(listener) = snap.listener(lid) else {
             continue;
         };
-        if ctx.store.generation() != seen {
-            seen = ctx.store.generation();
-            gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx);
+        if generation != seen {
+            seen = generation;
+            gauge_name = sweep(&mut table, &snap, lid, ms_since(epoch), &ctx, true);
         }
         let name = listener.ir.name.as_str();
         let udp = udp_settings(&snap, lid);
@@ -488,9 +492,12 @@ pub async fn serve(
             let max = usize::try_from(udp.max_sessions).unwrap_or(usize::MAX);
             let source_cap = usize::try_from(udp.max_sessions_per_source).unwrap_or(usize::MAX);
             let unconfirmed_cap = usize::try_from(udp.unconfirmed_cap()).unwrap_or(usize::MAX);
-            let refused = if !cidr_allowed(limits, ip) {
-                Some("denied")
-            } else if !state.rate_allows(limits.conn_rate_per_source.as_ref(), sk) {
+            if let Some(why) = ctx.refusal(limits, ip) {
+                ctx.refuse_source("udp", name, ip, why);
+                count("denied");
+                continue;
+            }
+            let refused = if !state.rate_allows(limits.conn_rate_per_source.as_ref(), sk) {
                 Some("limited")
             } else if table.room.index.held_by(sk) >= source_cap {
                 Some("source_full")
@@ -578,6 +585,7 @@ pub async fn serve(
                     ..AuditEvent::default()
                 });
             }
+            ctx.log_source(limits, name, ip);
             ctx.metrics.connection(name, "accepted");
             ctx.audit.connection("udp", name, ip, Some(&route.ir), None);
             let ratio = u64::from(udp.reply_ratio);

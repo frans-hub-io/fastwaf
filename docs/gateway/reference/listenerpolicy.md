@@ -84,6 +84,7 @@ allow more.
 | `connectionRatePerSource.burst` | integer | `requests` | at least 1 | |
 | `allowCIDRs` | []string | any | minItems 1; maxItems 64; CIDRs | Only these sources are accepted. Checked right after accept, before the TLS handshake. |
 | `denyCIDRs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCIDRs`. |
+| `sourceRules` | []object | none | maxItems 16; unique names | [Rules on the country and network](#rules-on-the-country-and-network) of the client. |
 | `idleTimeout` | duration | `10m` | `1s` to `24h` | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a [full listener](../operations/limits.md#full-listeners), a connection may make room for a new one after half of this time, at most 90 seconds, and after 10 seconds when the listener stays full. |
 | `writeStallTimeout` | duration | `30s` | `1s` to `10m` | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time. |
 | `maxSilentConnectionsPerSource` | integer | `16` | 1 to 1 000 000 | A source (IPv4 address or IPv6 /64) keeps at most this many silent connections (no byte in either direction yet) per listener and proxy pod. A new connection beyond it closes the source's oldest silent connection once that one has been silent for 2 seconds (`evicted`). Raise it when many clients reach the Gateway from one address, for example behind a NAT or a load balancer that does not keep the client address. |
@@ -91,8 +92,35 @@ allow more.
 | `socketBufferBytes` | integer | `32768` | 4096 to 4 194 304 | `SO_SNDBUF` and `SO_RCVBUF` the proxy asks for on the listener's accepted client sockets and its upstream TCP sockets, and `SO_RCVBUF` on the upstream sockets of UDP sessions. The kernel doubles the value (the default gives 64 KiB per buffer). Kernel buffers are bounded, not reserved from the pod memory budget. |
 
 `allowCIDRs`, `denyCIDRs` and `connectionRatePerSource` also apply to UDP listeners (per new session). A change to
-`allowCIDRs` or `denyCIDRs` also closes open connections whose source the new lists refuse (see
+`allowCIDRs`, `denyCIDRs` or `sourceRules` also closes open connections whose source is refused now (see
 [Policy freshness](../policy-freshness.md)).
+
+### Rules on the country and network
+
+`sourceRules` decide by the country and the network (autonomous system) of the client, before the TLS handshake and for
+every protocol: TCP, TLS, MQTT, UDP, HTTP and HTTPS. They need the [address databases](../../guides/geo.md#databases) of the
+chart; without one the policy says so in its status, and every client is unknown.
+
+```yaml
+limits:
+  sourceRules:
+    - {name: only-our-markets, notCountries: [UA, PL, ZZ], action: Block}
+    - {name: hosting, asns: [64496, 64500], action: Log}
+```
+
+| Field | Constraints | Matches |
+|---|---|---|
+| `name` | required; DNS label | |
+| `countries` or `notCountries` | up to 250 two-letter ISO 3166-1 codes in upper case | clients in one, or in none, of these countries; `ZZ` is an address without a known country |
+| `asns` or `notAsns` | up to 500 numbers | clients in one, or in none, of these autonomous systems; 0 is an unknown one |
+| `action` | required; `Log` or `Block` | |
+
+- A rule matches when all its conditions do, and every rule that matches acts. The CIDR lists come first.
+- `Block` counts as `denied` and writes an `l4_refused` audit event with the `rule`, `country` and `asn`. `Log` lets the
+  client in and writes `l4_source_rule`. Start with `Log`.
+- With `http.clientAddress.proxyProtocol` the address of the PROXY header counts. Otherwise the peer does: behind a load
+  balancer that hides the client address, use the [rules of a policy](../../guides/geo.md) for HTTP.
+- A new version of a database applies to new connections.
 
 ## spec.udp
 

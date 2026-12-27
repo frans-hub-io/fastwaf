@@ -1236,6 +1236,7 @@ dependencies = [
  "fastwaf-mqtt",
  "fastwaf-rules",
  "fastwaf-snapshot",
+ "fastwaf-testkit",
  "http",
  "ipnet",
  "prometheus-client",
