@@ -28,7 +28,7 @@ which stores image and chart signatures in the newer bundle format; cosign 2.x r
 The examples use shell variables:
 
 ```sh
-VERSION=0.1.4
+VERSION=0.2.0
 IDENTITY="https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}"
 ISSUER=https://token.actions.githubusercontent.com
 ```
@@ -197,7 +197,7 @@ other release artifact. Download `SHA256SUMS`, `SHA256SUMS.sigstore.json` and th
 verify the signature of the checksum file first, then the assets against it:
 
 ```sh
-VERSION=0.1.4
+VERSION=0.2.0
 cosign verify-blob \
   --bundle SHA256SUMS.sigstore.json \
   --certificate-identity "https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}" \

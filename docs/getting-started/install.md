@@ -87,7 +87,7 @@ Install FastWAF 0.2.0. The chart is published as an OCI artifact at
 find the signature; details in [Releases and verification](../operations/releases.md)):
 
 ```sh
-VERSION=0.1.4
+VERSION=0.2.0
 cosign verify \
   --certificate-identity "https://github.com/frans-hub-io/fastwaf/.github/workflows/release.yml@refs/tags/v${VERSION}" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
