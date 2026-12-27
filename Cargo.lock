@@ -1231,6 +1231,7 @@ dependencies = [
  "fastwaf-gw-model",
  "fastwaf-heapstats",
  "fastwaf-http-core",
+ "fastwaf-inspect",
  "fastwaf-ir",
  "fastwaf-mqtt",
  "fastwaf-rules",

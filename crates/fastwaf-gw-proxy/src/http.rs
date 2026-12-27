@@ -405,15 +405,15 @@ impl HttpRuntime {
             return Err(errors);
         }
         let mut all = Vec::new();
-        let policies = core
-            .waf
-            .applier()
+        // The registry of the running WAF: it also has what the WAF adds at its start.
+        let applier = core.waf.applier();
+        let policies = applier
             .apply(|current| {
                 fastwaf_snapshot::apply::build_snapshot(
                     waf,
                     objects,
                     current,
-                    &self.options.plugins,
+                    applier.registry(),
                     &fastwaf_engine::CompileLimits::default(),
                 )
                 .map_err(|e| {

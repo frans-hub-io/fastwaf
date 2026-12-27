@@ -276,7 +276,7 @@ impl Endpoint {
     fn begin(
         self: &Arc<Self>,
         head: &HeadFacts<'_>,
-        secrets: &dyn SecretValues,
+        secrets: Option<&dyn SecretValues>,
         now: u64,
     ) -> Result<Delivery, GuardDecision> {
         let unsigned = |code| self.refuse(Reason::Unauthenticated, code);
@@ -287,7 +287,7 @@ impl Endpoint {
         if claim.time.is_some_and(|t| t.abs_diff(now) > tolerance) {
             return Err(unsigned("webhook.timestamp"));
         }
-        let mut macs = self.macs(secrets);
+        let mut macs = secrets.map(|s| self.macs(s)).unwrap_or_default();
         if macs.is_empty() {
             return Err(unsigned("webhook.secret"));
         }
@@ -316,16 +316,16 @@ impl CompiledGuard for Compiled {
     }
 
     fn visit(&self, head: &HeadFacts<'_>) -> (GuardDecision, Option<Box<dyn GuardVisit>>) {
-        // Offline tools have no secrets.
-        let Some(secrets) = &self.secrets else {
+        let secrets = self.secrets.as_deref();
+        if secrets.is_some_and(SecretValues::offline) {
             return (GuardDecision::Pass, None);
-        };
+        }
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let now = now.unwrap_or_default().as_secs();
         let mut decision = GuardDecision::Pass;
         let mut deliveries = Vec::new();
         for e in self.endpoints.iter().filter(|e| e.covers(head)) {
-            match e.begin(head, secrets.as_ref(), now) {
+            match e.begin(head, secrets, now) {
                 Ok(d) => deliveries.push(d),
                 Err(d) => decision = super::join(decision, d),
             }

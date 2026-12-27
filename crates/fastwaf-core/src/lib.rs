@@ -89,5 +89,5 @@ pub use response::{
     ResponseOutput, ResponseProcessor, ResponseSession,
 };
 pub use scan::{FileScanner, ScanOutcome};
-pub use secrets::SecretValues;
+pub use secrets::{OfflineSecrets, SecretValues};
 pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};

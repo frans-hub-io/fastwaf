@@ -14,8 +14,8 @@ use fastwaf_gw_model::ir::*;
 use fastwaf_gw_model::{ListenerId, RouteId};
 use fastwaf_http_core::http3_client::Client;
 use fastwaf_ir::{
-    BindingTableIr, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr, UnmappedAction,
-    UnmappedBindingIr, to_canonical_vec,
+    BindingTableIr, ExtensionIr, ExtensionRef, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr,
+    UnmappedAction, UnmappedBindingIr, to_canonical_vec,
 };
 use fastwaf_snapshot::{Manifest, ObjectKind};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -67,6 +67,7 @@ struct Site {
     /// The policy names a rule set that is not in the snapshot.
     broken: bool,
     bound: Vec<&'static str>,
+    extensions: Vec<ExtensionIr>,
 }
 
 impl Site {
@@ -75,6 +76,7 @@ impl Site {
             world: World::new(),
             broken: false,
             bound: Vec::new(),
+            extensions: Vec::new(),
         }
     }
 
@@ -151,11 +153,20 @@ impl Site {
         .unwrap()
         .rule_set;
         let rules = add(ObjectKind::Ruleset, to_canonical_vec(&rules).unwrap());
-        let policy = PolicyIr::with_defaults(if self.broken {
+        let mut policy = PolicyIr::with_defaults(if self.broken {
             Digest::from_bytes([7; 32])
         } else {
             rules
         });
+        for e in &self.extensions {
+            let bytes = to_canonical_vec(e).unwrap().into();
+            let digest = b.add_waf(ObjectKind::Extension, bytes, Some(&e.plugin));
+            policy.extensions.push(ExtensionRef {
+                plugin: e.plugin.clone(),
+                digest: digest.unwrap(),
+            });
+        }
+        let mut add = |kind, bytes: Vec<u8>| b.add_waf(kind, bytes.into(), None).unwrap();
         let policy = add(ObjectKind::Policy, to_canonical_vec(&policy).unwrap());
         let mut names = self.bound.clone();
         names.sort_unstable();
@@ -872,6 +883,44 @@ async fn passwords_an_external_service_and_sessions_from_a_snapshot() {
     assert!(asked.lock().unwrap()[0].starts_with("get /check "));
     let request = seen.lock().unwrap().pop().unwrap();
     assert!(request.contains("x-user: jane") && !request.contains("root"));
+}
+
+#[tokio::test]
+async fn a_webhook_passes_only_with_a_signature_of_a_mounted_secret() {
+    use aws_lc_rs::hmac;
+    let mounted = std::env::temp_dir().join(format!("fastwaf-gw-hooks-{}", std::process::id()));
+    std::fs::create_dir_all(mounted.join("hooks")).unwrap();
+    std::fs::write(mounted.join("hooks/shop"), "s3cret").unwrap();
+    let mut waf = fastwaf_gw_proxy::WafOptions::default();
+    fastwaf_inspect::register(&mut waf.plugins);
+    waf.config.webhooks.directory = Some(mounted.clone());
+    let proxy = fastwaf_gw_proxy::Proxy::new(fastwaf_gw_proxy::ProxyOptions {
+        bind_ip: LOCAL,
+        waf,
+        ..fastwaf_gw_proxy::ProxyOptions::default()
+    });
+    let port = free_port();
+    let (to, seen) = web("shop").await;
+    let mut site = shop(port, to).await;
+    site.extensions.push(ExtensionIr {
+        plugin: "webhooks".into(),
+        version: 1,
+        config: serde_json::json!({"endpoints": [{
+            "name": "code", "paths": ["/hook"], "secret": "hooks", "keys": ["shop"],
+            "signature": {"type": "header", "header": "x-signature", "prefix": "",
+                "encoding": "hex", "hash": "sha256", "before": ""},
+            "toleranceMs": 300_000, "block": true,
+        }]}),
+    });
+    site.apply(&proxy).await;
+    let (head, _) = fetch(port, "GET /hook HTTP/1.1").await;
+    assert!(head.starts_with("http/1.1 401"), "{head}");
+    assert!(seen.lock().unwrap().is_empty());
+    let tag = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, b"s3cret"), b"");
+    let hex: String = tag.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let (head, _) = fetch(port, &format!("GET /hook HTTP/1.1\r\nX-Signature: {hex}")).await;
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+    let _ = std::fs::remove_dir_all(mounted);
 }
 
 #[tokio::test]

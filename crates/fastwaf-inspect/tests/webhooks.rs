@@ -127,6 +127,19 @@ fn only_what_the_sender_signed_passes() {
 }
 
 #[test]
+fn without_secrets_only_an_offline_tool_lets_requests_pass() {
+    let ir = endpoint("bare", &plain(), &json!({}));
+    let good = format!("sha256={}", hex(&mac(b"new-secret", &[BODY])));
+    for (offline, reason) in [(false, Reason::Unauthenticated), (true, Reason::Allowed)] {
+        let mut r = registry();
+        r.secrets = offline.then(|| Arc::new(fastwaf_core::OfflineSecrets) as _);
+        let p = policy(&r, vec![object(ids::WEBHOOKS, &ir)], |_| {});
+        assert_eq!(send(&p, &[("x-signature", &good)], BODY).1.reason, reason);
+        assert_eq!(send(&p, &[], BODY).1.reason, reason);
+    }
+}
+
+#[test]
 fn a_delivery_passes_once_unless_the_backend_failed() {
     let p = waf("once", &plain(), &json!({}));
     let good = format!("sha256={}", hex(&mac(b"new-secret", &[BODY])));
@@ -262,7 +275,7 @@ fn log_records_and_offline_tools_have_no_secrets() {
     let rule = rule.map(ToString::to_string);
     assert_eq!(rule.as_deref(), Some("webhooks.log"));
     let mut r = registry();
-    r.secrets = None;
+    r.secrets = Some(Arc::new(fastwaf_core::OfflineSecrets));
     let ir = endpoint("offline", &plain(), &json!({}));
     let p = policy(&r, vec![object(ids::WEBHOOKS, &ir)], |_| {});
     assert_eq!(send(&p, &[], BODY).1.reason, Reason::Allowed);

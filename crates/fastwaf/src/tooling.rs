@@ -48,10 +48,12 @@ pub fn use_wiring(wiring: &crate::Wiring) {
 
 /// The data-plane plugins of the offline subcommands.
 pub fn plugins() -> PluginRegistry {
-    OFFLINE
+    let mut plugins = OFFLINE
         .get()
         .map(|o| o.plugins.clone())
-        .unwrap_or_else(crate::community_registry)
+        .unwrap_or_else(crate::community_registry);
+    plugins.secrets = Some(Arc::new(fastwaf_core::OfflineSecrets));
+    plugins
 }
 
 /// [`OfflineInput::new`] with the plugins and features of this edition.

@@ -126,7 +126,7 @@ pub struct PluginRegistry {
     pub message_inspectors: Vec<Arc<dyn MessageInspector>>,
     /// Counters that all pods share.
     pub usage: Option<Arc<dyn crate::usage::SharedUsage>>,
-    /// Mounted Secrets; `None` outside of a data plane.
+    /// Mounted Secrets; [`crate::OfflineSecrets`] in a tool without them.
     pub secrets: Option<Arc<dyn crate::SecretValues>>,
 }
 

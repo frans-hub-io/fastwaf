@@ -36,7 +36,7 @@ pub struct PluginContext<'a> {
     pub scope: &'a str,
     /// Counters that all pods share, when the data plane has them.
     pub usage: Option<&'a std::sync::Arc<dyn crate::usage::SharedUsage>>,
-    /// Mounted Secrets, in a data plane.
+    /// Mounted Secrets. Without them a check that needs one refuses the request.
     pub secrets: Option<&'a std::sync::Arc<dyn crate::SecretValues>>,
 }
 
