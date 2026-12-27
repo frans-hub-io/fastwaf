@@ -26,6 +26,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   any other, and `fastwaf scripts`, which lists what the pages carried and drafts the list. See
   [Scripts on payment pages](docs/guides/page-scripts.md).
 - `fastwaf watch --country` shows only clients of the given countries.
+- Enterprise console: the page *Discovery* with recorded endpoints and page scripts, and a country filter in *Live traffic*.
+  See [Console](docs/operations/console.md#access-scope-and-limits).
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27

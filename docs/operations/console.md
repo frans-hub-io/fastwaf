@@ -367,8 +367,13 @@ Namespace scopes apply only to the hub's own cluster.
 - **Live traffic.** The page *Live traffic* shows every request as it is decided, allowed ones included, like
   [`fastwaf watch`](watch.md), and needs `events:read`. Client addresses are masked without `events:client-ip`. Nothing
   is stored. While somebody watches, each console replica with viewers keeps one stream to every data-plane pod; the page
-  gets at most 200 events per second and says how many were left out. It counts as a live tail for the limits below, and
+  gets at most 200 events per second and says how many were left out. Filters cover the decision, host, path, route, client
+  and country (`ZZ` is an unknown country). It counts as a live tail for the limits below, and
   opening it is in the console's audit log.
+- **Discovery.** The page *Discovery* lists the endpoints that [`apiDiscovery`](../guides/api-discovery.md) recorded and the
+  scripts that [`pageScripts`](../guides/page-scripts.md) saw, from all data-plane pods, and needs `specs:read` in every
+  namespace. It names pods that did not answer. The lists live in the memory of the pods, so a restarted pod starts again;
+  keep them with `fastwaf apis -o json` and `fastwaf scripts -o json`.
 - **Live tail.** The console checks the caller's sign-in, token and permissions again about every minute and ends the
   tail when any of them is gone or the client-address visibility changed; a tail also ends after 15 minutes. The browser
   reconnects and resumes after the last event it received. One user or token may keep three tails open per replica.
