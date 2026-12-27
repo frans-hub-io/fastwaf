@@ -15,7 +15,7 @@ is configured with one Kubernetes object, `FastWafPolicy`.
 - GraphQL, gRPC, WebSocket and MCP inspection, response validation and data-loss prevention.
 - `fastwaf watch` shows allowed and blocked requests live; `fastwaf apis` lists the endpoints seen in traffic; `fastwaf tune` proposes
   exclusions.
-- Works with Envoy Gateway, kgateway, Istio and Traefik, or as a [gateway of its own](docs/gateway/index.md) (preview); the controller writes the gateway configuration for you.
+- Works with Envoy Gateway, kgateway, Istio and Traefik, or as a [gateway of its own](docs/gateway/index.md); the controller writes the gateway configuration for you.
 - Data plane without Kubernetes API access and without egress; fail closed by default.
 - Prometheus metrics, JSON audit log, Grafana dashboard.
 
