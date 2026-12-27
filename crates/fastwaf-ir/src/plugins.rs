@@ -39,6 +39,8 @@ pub mod ids {
     pub const LOGIN_PROTECTION: &str = "login-protection";
     /// [`super::ApiDiscoveryIr`].
     pub const API_DISCOVERY: &str = "api-discovery";
+    /// [`super::FileScanIr`].
+    pub const FILE_SCAN: &str = "file-scan";
     /// [`super::BotProtectionIr`].
     pub const BOT_PROTECTION: &str = "bot-protection";
     /// [`super::AdaptiveIr`].
@@ -515,6 +517,14 @@ pub struct LoginLimitIr {
     pub period_ms: u64,
     /// What happens to further attempts.
     pub action: ReputationActionIr,
+}
+
+/// `file-scan`: uploaded files through the scanner of the installation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FileScanIr {
+    /// Refuse the request when something is found; otherwise only record it.
+    pub block: bool,
 }
 
 /// `api-discovery`: records the endpoints of an API.

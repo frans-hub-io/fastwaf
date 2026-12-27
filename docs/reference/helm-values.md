@@ -96,6 +96,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
 | `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
 | `networkPolicy.valkeyEgress` | `[]` | egress rules (`to`, `ports`) from the data plane to the server of `dataplane.distributedRateLimits`; required with it while `networkPolicy.enabled` |
+| `networkPolicy.scanEgress` | `[]` | egress rules (`to`, `ports`) from the data plane and the gateway proxies to the scanner of `fileScan`; required with it while `networkPolicy.enabled` |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
 | `license.existingSecret` | `""` | Enterprise license Secret (default name `fastwaf-license`) |
 | `license.key` | `license.json` | key in that Secret |
@@ -113,6 +114,9 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `metrics.prometheusRule.licenseExpiringDays` / `licenseExpiringFor` | `30` / `1h` | `FastWafLicenseExpiring` (rendered only with `edition: enterprise`): the license expires within this many days |
 | `metrics.dashboard.configMap` / `labels` / `annotations` | `false` / `grafana_dashboard: "1"` / `{}` | |
 | `challenge.existingSecret` | `""` | Secret with the entry `key`: the keys that sign [browser challenges](../guides/bot-protection.md), one per line, the active one first; without it the chart makes one |
+| `fileScan.address` | `""` | `host:port` of the [scanner of uploaded files](../guides/file-scan.md); empty: none |
+| `fileScan.engine`, `fileScan.service` | `clamav`, `avscan` | `clamav`, or `icap` with the name of the ICAP service |
+| `fileScan.timeoutSeconds`, `fileScan.maxConcurrent` | `10`, `8` | longest time for the files of one request, and requests per pod whose files are scanned at the same time |
 | `geo.countryDatabase`, `geo.networkDatabase` | `""` | files in `geo.volume` with the country and the autonomous system of addresses (MMDB format) for [country and network rules](../guides/geo.md) |
 | `geo.volume` | `{}` | volume source with these files, as in a pod (`image`, `persistentVolumeClaim`, ...); mounted read-only into the data-plane and gateway proxy pods |
 | `geo.reloadSeconds` | `60` | how often the pods check the files for a change |
@@ -418,7 +422,7 @@ Data plane:
 - ingress on 9444 only from the controller pods;
 - ingress on 9090 (metrics, health) from `networkPolicy.metricsFrom`; kubelet probes are not
   subject to NetworkPolicy in common CNIs;
-- no egress; with `networkPolicy.otelEgress` or `networkPolicy.valkeyEgress` set, those rules plus DNS.
+- no egress; with `networkPolicy.otelEgress`, `networkPolicy.valkeyEgress` or `networkPolicy.scanEgress` set, those rules plus DNS.
 
 Controller:
 

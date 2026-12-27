@@ -19,6 +19,8 @@ enum Behaviour {
     PanicHeaders,
     SlowBody(Duration),
     NeedBody,
+    /// Waits this long for a scan after the body.
+    Scan(Duration),
 }
 
 struct FakeTx {
@@ -39,6 +41,16 @@ impl Phases for FakeTx {
         if let Behaviour::SlowBody(d) = self.behaviour {
             std::thread::sleep(d);
         }
+        if let Behaviour::Scan(d) = self.behaviour {
+            return Step::Pending(fastwaf_core::Pending {
+                work: Box::pin(async move {
+                    tokio::time::sleep(d).await;
+                    PendingOutcome::Guard(fastwaf_core::GuardDecision::Pass)
+                }),
+                deadline: far(),
+                extends: true,
+            });
+        }
         Step::Done(Verdict::allow())
     }
     fn on_request_trailers(&mut self, _t: &HeaderList) -> Step {
@@ -53,7 +65,10 @@ impl Phases for FakeTx {
     fn on_response_trailers(&mut self, _t: &HeaderList) -> Step {
         Step::Continue
     }
-    fn resume(&mut self, _o: PendingOutcome) -> Step {
+    fn resume(&mut self, o: PendingOutcome) -> Step {
+        if matches!(o, PendingOutcome::Guard(_)) {
+            return Step::Done(Verdict::allow());
+        }
         Step::Continue
     }
     fn finish(self: Box<Self>, end: StreamEnd) -> TxSummary {
@@ -966,5 +981,23 @@ async fn rate_limit_answers_429_with_retry_after_audit_context_and_metrics() {
         "# TYPE fastwaf_rate_limit_keys gauge",
     ] {
         assert!(text.contains(line), "{line}\n{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scan_may_take_longer_than_the_message_deadline() {
+    let (mut ex, _, _) = fake(
+        Behaviour::Scan(Duration::from_millis(200)),
+        FailureMode::FailClosed,
+    );
+    let h = HeaderList::new();
+    ex.headers(&head(&h, b"/", false), far()).await;
+    for len in [10, 128 * 1024] {
+        let soon = Instant::now() + Duration::from_millis(60);
+        let step = ex.body(vec![b'a'; len], true, true, soon).await;
+        let Step::Done(v) = step else {
+            panic!("expected a verdict");
+        };
+        assert_eq!(v.reason, Reason::Allowed);
     }
 }

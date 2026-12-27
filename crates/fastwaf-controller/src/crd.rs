@@ -339,6 +339,9 @@ pub struct PolicySettings {
     /// Records the endpoints of the API from its traffic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_discovery: Option<ApiDiscoverySpec>,
+    /// Sends uploaded files to the scanner of the installation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_scan: Option<FileScanSpec>,
     /// Rules for automated clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_protection: Option<BotProtectionSpec>,

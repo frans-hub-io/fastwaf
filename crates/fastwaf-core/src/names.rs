@@ -145,6 +145,8 @@ pub mod metrics {
     /// gauge: database (build time of the loaded country or network database, 0 without one).
     pub const GEO_DATABASE_BUILD_TIMESTAMP_SECONDS: &str =
         "fastwaf_geo_database_build_timestamp_seconds";
+    /// counter: result (`clean`, `found`, `failed`).
+    pub const FILE_SCANS_TOTAL: &str = "fastwaf_file_scans_total";
     /// counter: kind, result.
     pub const CONTROLLER_RECONCILE_TOTAL: &str = "fastwaf_controller_reconcile_total";
     /// histogram: kind, result.

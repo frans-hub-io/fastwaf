@@ -440,6 +440,22 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  fileScan:
+                    description: Sends uploaded files to the scanner of the installation.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of `fileScan`.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                    type: object
                   geo:
                     description: Rules on the country and the network (autonomous system) of the client.
                     nullable: true
@@ -3046,6 +3062,22 @@ spec:
                     - failOpen
                     nullable: true
                     type: string
+                  fileScan:
+                    description: Sends uploaded files to the scanner of the installation.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of `fileScan`.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                    type: object
                   geo:
                     description: Rules on the country and the network (autonomous system) of the client.
                     nullable: true

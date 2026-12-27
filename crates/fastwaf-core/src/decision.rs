@@ -94,6 +94,8 @@ pub enum Reason {
     LoginProtection,
     /// A rule for automated clients refuses the request or asks for a challenge (hard).
     BotProtection,
+    /// The scanner found something in an uploaded file (hard).
+    FileScan,
     /// The adaptive protection of the route sheds the request (hard, 429 with `Retry-After`).
     AdaptiveProtection,
     /// A protocol-aware policy refuses what the request asks for: a GraphQL introspection, an
@@ -118,7 +120,7 @@ pub enum Reason {
 
 impl Reason {
     /// Every reason, in contract order.
-    pub const ALL: [Reason; 26] = [
+    pub const ALL: [Reason; 27] = [
         Reason::StaticDeny,
         Reason::VirtualPatch,
         Reason::ProtocolViolation,
@@ -136,6 +138,7 @@ impl Reason {
         Reason::TlsFingerprint,
         Reason::LoginProtection,
         Reason::BotProtection,
+        Reason::FileScan,
         Reason::AdaptiveProtection,
         Reason::ContentPolicy,
         Reason::ResponseViolation,
@@ -167,6 +170,7 @@ impl Reason {
             Reason::TlsFingerprint => "tls_fingerprint",
             Reason::LoginProtection => "login_protection",
             Reason::BotProtection => "bot_protection",
+            Reason::FileScan => "file_scan",
             Reason::AdaptiveProtection => "adaptive_protection",
             Reason::ContentPolicy => "content_policy",
             Reason::ResponseViolation => "response_violation",
@@ -194,6 +198,7 @@ impl Reason {
             | Reason::Geo
             | Reason::TlsFingerprint
             | Reason::BotProtection
+            | Reason::FileScan
             | Reason::ContentPolicy
             | Reason::ResponseViolation => 403,
             Reason::ProtocolViolation

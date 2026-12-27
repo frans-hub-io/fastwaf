@@ -42,7 +42,7 @@ spec:
         - port: 9090
           protocol: TCP
     {{- end }}
-  {{- $dpEgress := concat ($np.otelEgress | default list) ($np.siemEgress | default list) ($np.valkeyEgress | default list) }}
+  {{- $dpEgress := concat ($np.otelEgress | default list) ($np.siemEgress | default list) ($np.valkeyEgress | default list) ($np.scanEgress | default list) }}
   {{- if $dpEgress }}
   egress:
     - to:

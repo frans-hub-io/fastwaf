@@ -103,6 +103,7 @@ impl Transaction {
             client_geo: self.client_geo,
             client_ja4: self.client_ja4,
             challenge_keys: self.challenge_keys.as_deref(),
+            file_scanner: self.file_scanner.as_ref(),
             operation_id: op.as_deref(),
         };
         self.decoders = policy

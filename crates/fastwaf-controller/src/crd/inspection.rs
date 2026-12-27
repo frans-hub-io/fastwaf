@@ -823,6 +823,32 @@ pub struct ApiDiscoverySpec {
     pub enabled: Option<bool>,
 }
 
+/// `fileScan`: uploaded files go to the antivirus scanner that the installation is configured
+/// with (`fileScan` in the Helm values) before the request is forwarded. When it gives no
+/// answer, the failure mode of the policy applies.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct FileScanSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// When something is found: `block` (default) or `log`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<FileScanAction>,
+}
+
+/// Action of `fileScan`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(inline)]
+pub enum FileScanAction {
+    /// Refuse the request.
+    #[default]
+    Block,
+    /// Record a finding.
+    Log,
+}
+
 /// `botProtection`: rules for automated clients. The first rule that matches a request acts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

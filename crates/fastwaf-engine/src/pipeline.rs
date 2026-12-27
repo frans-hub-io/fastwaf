@@ -626,6 +626,11 @@ pub struct Transaction {
     client_geo: fastwaf_core::ClientGeo,
     client_ja4: Option<fastwaf_core::Ja4>,
     challenge_keys: Option<Arc<fastwaf_core::ChallengeKeys>>,
+    file_scanner: Option<Arc<dyn fastwaf_core::FileScanner>>,
+    /// A visit wants the uploaded files; the complete ones; they are being scanned.
+    keep_files: bool,
+    files: Vec<bytes::Bytes>,
+    scanning: bool,
     /// Page of a guard's challenge.
     challenge: Option<String>,
     static_rule: Option<String>,
@@ -737,6 +742,10 @@ impl Transaction {
             client_geo: fastwaf_core::ClientGeo::default(),
             client_ja4: None,
             challenge_keys: None,
+            file_scanner: None,
+            keep_files: false,
+            files: Vec::new(),
+            scanning: false,
             challenge: None,
             budget: ScanBudget::unlimited(),
             cpu_budget: Duration::MAX,
@@ -835,6 +844,11 @@ impl Transaction {
     /// Sets the keys that sign browser challenges. Before the head.
     pub fn set_challenge_keys(&mut self, keys: Arc<fastwaf_core::ChallengeKeys>) {
         self.challenge_keys = Some(keys);
+    }
+
+    /// Sets the scanner of uploaded files. Before the head.
+    pub fn set_file_scanner(&mut self, scanner: Arc<dyn fastwaf_core::FileScanner>) {
+        self.file_scanner = Some(scanner);
     }
 
     /// Sets the TLS fingerprint of the client, for guards. Before the head.
@@ -1679,6 +1693,7 @@ impl Transaction {
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
                 challenge_keys: self.challenge_keys.as_deref(),
+                file_scanner: self.file_scanner.as_ref(),
                 operation_id: op_id.as_deref(),
             };
             let mut out = Findings::new();
@@ -1734,6 +1749,9 @@ impl Transaction {
             self.guard_body(&policy);
         }
         self.step7_body_signatures();
+        if let Some(p) = self.guard_files() {
+            return Step::Pending(p);
+        }
         self.done()
     }
 
@@ -2201,7 +2219,7 @@ impl Transaction {
                 let boundary = media.as_ref().and_then(|m| m.boundary.as_deref());
                 match MultipartParser::new(boundary, limits) {
                     Ok(p) => BodyParser::Multipart {
-                        parser: Box::new(p),
+                        parser: Box::new(p.keep_files(self.keep_files)),
                         schema,
                     },
                     Err(e) => {
@@ -2789,6 +2807,17 @@ impl Transaction {
                     }
                     return;
                 }
+                // XML of an API is data; an SVG image is a file.
+                let data = |m: &MediaType| {
+                    is_xml_media(&m.main, &m.sub) && !m.sub.eq_ignore_ascii_case("svg+xml")
+                };
+                if self.keep_files
+                    && !truncated
+                    && kind == BodyKind::Other
+                    && !self.body_media.as_ref().is_some_and(data)
+                {
+                    self.files.push(bytes::Bytes::copy_from_slice(&buf));
+                }
                 if kind == BodyKind::Form {
                     self.form_body(&policy, &buf, schema);
                 } else if raw_text
@@ -3217,9 +3246,21 @@ impl Transaction {
     fn multipart_body(
         &mut self,
         policy: &Arc<CompiledPolicy>,
-        parts: Vec<Part>,
+        mut parts: Vec<Part>,
         schema: Option<(usize, u32)>,
     ) {
+        if self.keep_files {
+            for p in parts.iter_mut().filter(|p| p.kind == PartKind::File) {
+                let data = if p.field_like {
+                    p.data.clone()
+                } else {
+                    std::mem::take(&mut p.data)
+                };
+                if !data.is_empty() {
+                    self.files.push(data.into());
+                }
+            }
+        }
         for p in &parts {
             for f in &p.filenames {
                 self.multipart_filenames.push((p.name.clone(), f.clone()));
@@ -3729,6 +3770,9 @@ impl Phases for Transaction {
     }
 
     fn resume(&mut self, outcome: PendingOutcome) -> Step {
+        if std::mem::take(&mut self.scanning) {
+            return self.resume_files(outcome);
+        }
         self.resume_limit(outcome)
     }
 

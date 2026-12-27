@@ -793,7 +793,9 @@ pub fn glue_settings(ir: &PolicyIr) -> GlueSettings {
     let needs = crate::inspection::needs(ir);
     GlueSettings {
         fail_open: ir.failure_mode == FailureMode::FailOpen,
-        message_timeout: Duration::from_millis(ir.timeouts.message_timeout_ms),
+        message_timeout: Duration::from_millis(
+            ir.timeouts.message_timeout_ms + ir.timeouts.file_scan_ms,
+        ),
         body_mode: ir.body.mode,
         max_body_bytes: ir.body.max_body_bytes,
         request_body: ir.signatures.enabled

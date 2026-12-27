@@ -150,6 +150,7 @@ pub struct MultipartParser {
     header_buf: Vec<u8>,
     parts: Vec<Part>,
     limits: MultipartLimits,
+    keep_files: bool,
 }
 
 impl std::fmt::Debug for MultipartParser {
@@ -188,7 +189,14 @@ impl MultipartParser {
             header_buf: Vec::new(),
             parts: Vec::new(),
             limits,
+            keep_files: false,
         })
+    }
+
+    /// Also stores the content of file parts.
+    pub fn keep_files(mut self, on: bool) -> Self {
+        self.keep_files = on;
+        self
     }
 
     /// Parts so far (the last one may still be open).
@@ -327,7 +335,7 @@ impl MultipartParser {
     fn append(&mut self, bytes: &[u8]) {
         if let Some(p) = self.parts.last_mut() {
             p.size = p.size.saturating_add(bytes.len() as u64);
-            if p.kind != PartKind::File || p.field_like {
+            if p.kind != PartKind::File || p.field_like || self.keep_files {
                 p.data.extend_from_slice(bytes);
             }
         }

@@ -62,6 +62,9 @@ pub(super) enum LimitFlow {
     Pending(Pending),
 }
 
+/// Outer bound for the scan of the files of a request; the scanner has its own, shorter one.
+const MAX_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(65);
+
 impl Transaction {
     /// Calls `f` with the head as guards, limit keys and decoders see it.
     pub(super) fn with_facts<T>(
@@ -88,6 +91,7 @@ impl Transaction {
                 client_geo: self.client_geo,
                 client_ja4: self.client_ja4,
                 challenge_keys: self.challenge_keys.as_deref(),
+                file_scanner: self.file_scanner.as_ref(),
                 operation_id: self.operation_id(),
             },
             query: &query,
@@ -113,7 +117,9 @@ impl Transaction {
                 visits.extend(visit);
                 let stop = matches!(
                     d,
-                    GuardDecision::Deny { .. } | GuardDecision::Challenge { .. }
+                    GuardDecision::Deny { .. }
+                        | GuardDecision::Challenge { .. }
+                        | GuardDecision::Fail { .. }
                 );
                 if !stop && g.wants_outcome() {
                     admitted.push(i);
@@ -129,6 +135,7 @@ impl Transaction {
             .iter()
             .any(|v| v.wants_shape())
             .then(fastwaf_core::shape::ShapeBuilder::default);
+        self.keep_files = visits.iter().any(|v| v.wants_files());
         self.visits = visits;
         self.take_guard_decisions(policy, decisions)
     }
@@ -175,6 +182,42 @@ impl Transaction {
         self.take_guard_decisions(policy, decisions);
     }
 
+    /// Hands the uploaded files to the visit that wants them.
+    pub(super) fn guard_files(&mut self) -> Option<Pending> {
+        let files = std::mem::take(&mut self.files);
+        if files.is_empty() || self.hard.is_some() || self.failure.is_some() {
+            return None;
+        }
+        let work = self
+            .visits
+            .iter_mut()
+            .find(|v| v.wants_files())?
+            .on_files(files)?;
+        self.scanning = true;
+        Some(Pending {
+            work: Box::pin(async move { PendingOutcome::Guard(work.await) }),
+            deadline: Instant::now() + MAX_FILE_WAIT,
+            extends: true,
+        })
+    }
+
+    /// Goes on after the files were scanned.
+    pub(super) fn resume_files(&mut self, outcome: PendingOutcome) -> Step {
+        self.enter();
+        let decision = match outcome {
+            PendingOutcome::Guard(d) => d,
+            _ => GuardDecision::Fail {
+                code: "fileScan.unavailable",
+            },
+        };
+        if let Some(policy) = self.policy.clone() {
+            self.take_guard_decisions(&policy, vec![decision]);
+        }
+        let step = self.done();
+        self.leave();
+        step
+    }
+
     fn take_guard_decisions(
         &mut self,
         policy: &CompiledPolicy,
@@ -184,6 +227,10 @@ impl Transaction {
             match d {
                 GuardDecision::Pass => {}
                 GuardDecision::Note(hits) => hits.into_iter().for_each(|h| self.guard_hit(h)),
+                GuardDecision::Fail { code } => {
+                    self.set_failure(Reason::InternalError, code);
+                    return true;
+                }
                 GuardDecision::Challenge {
                     hit,
                     reason,
@@ -388,6 +435,7 @@ impl Transaction {
                 })
             }),
             deadline,
+            extends: false,
         })
     }
 

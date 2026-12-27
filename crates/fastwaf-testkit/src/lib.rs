@@ -146,6 +146,48 @@ pub fn begin_from(
     (tx, step)
 }
 
+/// A POST with a body whose files `scanner` looks at.
+pub async fn upload(
+    policy: &Arc<CompiledPolicy>,
+    scanner: Arc<dyn fastwaf_core::FileScanner>,
+    content_type: &str,
+    body: &[u8],
+) -> (Transaction, Verdict) {
+    let mut tx = Transaction::new(
+        Arc::clone(policy),
+        TxMeta {
+            request_id: RequestId::generate(),
+            adapter: AdapterKind::Embedded,
+            gateway: GatewayKind::Fastwaf,
+            started: Instant::now(),
+        },
+    );
+    tx.set_file_scanner(scanner);
+    let h = headers(&[("content-type", content_type)]);
+    let mut step = tx.on_request_headers(&RequestHead {
+        method: b"POST",
+        path_and_query: b"/upload",
+        authority: b"www.example.com",
+        scheme: b"https",
+        headers: &h,
+        client_ip: CLIENT.parse().ok(),
+        gateway_request_id: None,
+        trace_parent: None,
+        end_of_stream: false,
+    });
+    if matches!(step, Step::NeedBody) {
+        step = tx.on_request_body(BodyChunk {
+            data: body,
+            end_of_stream: true,
+            last_delivery: true,
+        });
+    }
+    match settle(&mut tx, step).await {
+        Step::Done(v) => (tx, v),
+        _ => panic!("the request was not decided"),
+    }
+}
+
 /// A whole request; `None` as body means the head ends it.
 pub fn request(
     policy: &Arc<CompiledPolicy>,

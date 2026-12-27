@@ -50,6 +50,7 @@ labels!(SnapshotInfoLabels {
 });
 labels!(ResultLabels { result: &'static str });
 labels!(DatabaseLabels { database: &'static str });
+labels!(ScanLabels { result: &'static str });
 labels!(CauseLabels { cause: &'static str });
 labels!(PoolLabels { pool: &'static str });
 labels!(ExporterLabels { exporter: String });
@@ -676,6 +677,8 @@ pub struct TrustMetrics {
     pub client_ip_shared_peer: Family<GatewayLabels, Counter>,
     /// `fastwaf_geo_database_build_timestamp_seconds`.
     pub geo_build: Family<DatabaseLabels, Gauge>,
+    /// `fastwaf_file_scans_total`.
+    pub file_scans: Family<ScanLabels, Counter>,
 }
 
 impl TrustMetrics {
@@ -687,6 +690,7 @@ impl TrustMetrics {
             client_ip_source: Family::default(),
             client_ip_shared_peer: Family::default(),
             geo_build: Family::default(),
+            file_scans: Family::default(),
         };
         registry.register(
             base(m::GATEWAY_TLS_HANDSHAKES_TOTAL),
@@ -718,6 +722,11 @@ impl TrustMetrics {
             "Build time of the loaded country or network database (Unix seconds), 0 without one",
             t.geo_build.clone(),
         );
+        registry.register(
+            base(m::FILE_SCANS_TOTAL),
+            "Requests whose files the scanner looked at, by result",
+            t.file_scans.clone(),
+        );
         t
     }
 }
@@ -743,6 +752,14 @@ impl Metrics {
         self.trust
             .reloads
             .get_or_create(&ResultLabels { result })
+            .inc();
+    }
+
+    /// Counts a request whose files were scanned.
+    pub fn file_scan(&self, result: &'static str) {
+        self.trust
+            .file_scans
+            .get_or_create(&ScanLabels { result })
             .inc();
     }
 

@@ -11,9 +11,9 @@ use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
     AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr,
-    BotSign, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, GeoIr, GeoRuleIr, GraphQlIr,
-    GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr, LlmIr,
-    LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
+    BotSign, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, FileScanIr, GeoIr, GeoRuleIr,
+    GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr,
+    LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
     RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
     TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
 };
@@ -23,11 +23,11 @@ use serde_json::Value;
 use crate::config::GeoDatabases;
 use crate::crd::{
     AiTrafficSpec, BotActionKind, BotProtectionSpec, BotSignSpec, CheckActionSpec, DdosModeSpec,
-    DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, GeoSpec, GraphQlSpec, GrpcSpec,
-    IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec, LoginProtectionSpec,
-    OversizeActionSpec, PolicySettings, PromptInjectionActionSpec, ReputationActionKind,
-    ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec, TlsFingerprintSpec,
-    WebSocketSpec,
+    DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanAction, FileScanSpec, GeoSpec,
+    GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec, LoginLimitSpec,
+    LoginProtectionSpec, OversizeActionSpec, PolicySettings, PromptInjectionActionSpec,
+    ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec, ResponseValidationSpec,
+    TlsFingerprintSpec, WebSocketSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -49,6 +49,8 @@ pub struct Documents {
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
+    /// How long the scanner of the data plane may take; zero without one.
+    pub file_scan: std::time::Duration,
 }
 
 /// The plugin objects of one policy.
@@ -60,6 +62,8 @@ pub struct Built {
     pub response: Option<ResponseIr>,
     /// Warnings.
     pub warnings: Vec<Diagnostic>,
+    /// `PolicyIr.timeouts.file_scan_ms`.
+    pub file_scan_ms: u64,
 }
 
 /// The policy field a plugin object comes from, as it is written in a policy.
@@ -78,6 +82,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::LOGIN_PROTECTION => "loginProtection",
         ids::BOT_PROTECTION => "botProtection",
         ids::API_DISCOVERY => "apiDiscovery",
+        ids::FILE_SCAN => "fileScan",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -107,7 +112,7 @@ fn needs_of(plugin: &str) -> Needs {
             n.request_body = true;
             n.response_headers = true;
         }
-        ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC => n.request_body = true,
+        ids::GRAPHQL | ids::GRPC | ids::AI_TRAFFIC | ids::FILE_SCAN => n.request_body = true,
         _ => {}
     }
     n
@@ -686,6 +691,20 @@ impl Builder {
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
 
+    fn files(&mut self, f: &FileScanSpec, docs: &Documents) {
+        if docs.file_scan.is_zero() {
+            self.inactive(
+                "fileScan",
+                "the data plane has no scanner, so uploads get the failure mode; set fileScan.address in the Helm values",
+            );
+        }
+        // A second for the way to the gateway and back.
+        self.out.file_scan_ms =
+            u64::try_from(docs.file_scan.as_millis()).unwrap_or(u64::MAX) + 1000;
+        let block = f.action.unwrap_or_default() == FileScanAction::Block;
+        self.push(ids::FILE_SCAN, &FileScanIr { block });
+    }
+
     fn bots(&mut self, b: &BotProtectionSpec, docs: &Documents) {
         let c = b.challenge.clone().unwrap_or_default();
         let validity = "/botProtection/challenge/validity";
@@ -917,6 +936,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if s.api_discovery.as_ref().is_some_and(|p| on(p.enabled)) {
         b.push(ids::API_DISCOVERY, &ApiDiscoveryIr {});
     }
+    if let Some(f) = s.file_scan.as_ref().filter(|f| on(f.enabled)) {
+        b.files(f, docs);
+    }
     if let Some(p) = s.bot_protection.as_ref().filter(|p| on(p.enabled)) {
         b.bots(p, docs);
     }
@@ -996,6 +1018,7 @@ mod tests {
             ]},
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
             "apiDiscovery": {},
+            "fileScan": {"action": "log"},
             "botProtection": {"rules": [
                 {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "allow"},
                 {"name": "tools", "signs": ["tool", "fakeBrowser"], "action": "challenge"}
@@ -1015,6 +1038,7 @@ mod tests {
                 categories: BTreeMap::from([("tor".into(), Default::default())]),
             }),
             keys: BTreeMap::from([("per-user".into(), vec![json!({"kty": "RSA"})])]),
+            file_scan: std::time::Duration::from_secs(10),
             geo: GeoDatabases {
                 country: true,
                 network: false,
@@ -1037,6 +1061,7 @@ mod tests {
                 ids::TLS_FINGERPRINT,
                 ids::LOGIN_PROTECTION,
                 ids::API_DISCOVERY,
+                ids::FILE_SCAN,
                 ids::BOT_PROTECTION,
                 ids::ADAPTIVE
             ]
@@ -1065,6 +1090,8 @@ mod tests {
             json!({"score": 4})
         );
         assert_eq!(config(ids::ADAPTIVE)["enforce"], true);
+        assert_eq!(config(ids::FILE_SCAN), &json!({"block": false}));
+        assert_eq!(b.file_scan_ms, 11_000);
         let bots = config(ids::BOT_PROTECTION);
         assert_eq!(
             (&bots["difficulty"], &bots["validSeconds"]),

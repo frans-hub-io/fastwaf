@@ -443,6 +443,8 @@ impl Exchange {
                 tx.set_client_geo(facts.client_geo);
                 tx.set_client_ja4(facts.client_ja4);
                 tx.set_challenge_keys(Arc::clone(&shared.challenge));
+                let scanner: Arc<dyn fastwaf_core::FileScanner> = shared.scanner.clone();
+                tx.set_file_scanner(scanner);
                 if facts.observe {
                     tx.observe_only();
                 }
@@ -801,7 +803,7 @@ impl Exchange {
 
     /// Resolves `Step::Pending` by awaiting the work (bounded by its own deadline and the
     /// message deadline) and resuming.
-    pub async fn settle(&mut self, mut step: Step, deadline: Instant) -> Step {
+    pub async fn settle(&mut self, mut step: Step, mut deadline: Instant) -> Step {
         let mut rounds = 0;
         while let Step::Pending(p) = step {
             rounds += 1;
@@ -810,10 +812,18 @@ impl Exchange {
                 self.verdict = Some(v.clone());
                 return Step::Done(v);
             }
-            let until = tokio::time::Instant::from_std(p.deadline.min(deadline));
+            let until = if p.extends {
+                p.deadline
+            } else {
+                p.deadline.min(deadline)
+            };
+            let until = tokio::time::Instant::from_std(until);
             let outcome = tokio::time::timeout_at(until, p.work)
                 .await
                 .unwrap_or(PendingOutcome::DeadlineExceeded);
+            if p.extends {
+                deadline = deadline.max(Instant::now() + self.message_timeout);
+            }
             step = self
                 .run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
                     tx.resume(outcome)

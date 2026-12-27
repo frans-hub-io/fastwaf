@@ -80,6 +80,8 @@ pub struct Pending {
     pub work: BoxFut<'static, PendingOutcome>,
     /// When the adapter stops waiting and resumes with [`PendingOutcome::DeadlineExceeded`].
     pub deadline: Instant,
+    /// The gateway was told to wait for this work, so only `deadline` bounds it.
+    pub extends: bool,
 }
 
 /// Result of [`Pending`] work.
@@ -87,6 +89,8 @@ pub struct Pending {
 pub enum PendingOutcome {
     /// A network rate limiter answered.
     Limit(LimitOutcome),
+    /// A guard decided after a wait.
+    Guard(crate::guard::GuardDecision),
     /// An external classifier answered.
     Findings(Findings),
     /// The deadline passed before the work finished.
@@ -231,6 +235,8 @@ pub struct TxView<'a> {
     pub client_geo: crate::ClientGeo,
     /// TLS fingerprint of the client, when the gateway gives it.
     pub client_ja4: Option<crate::Ja4>,
+    /// Scanner of uploaded files.
+    pub file_scanner: Option<&'a std::sync::Arc<dyn crate::FileScanner>>,
     /// Keys that sign browser challenges.
     pub challenge_keys: Option<&'a crate::ChallengeKeys>,
     /// Matched OpenAPI operation id.

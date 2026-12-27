@@ -34,6 +34,7 @@ pub mod phase;
 pub mod plugin;
 pub mod request;
 pub mod response;
+pub mod scan;
 pub mod shape;
 pub mod shared;
 
@@ -82,4 +83,5 @@ pub use response::{
     BodyEdit, CompiledResponseProcessor, MAX_RESPONSE_HOLD, ResponseChanges, ResponseNeeds,
     ResponseOutput, ResponseProcessor, ResponseSession,
 };
+pub use scan::{FileScanner, ScanOutcome};
 pub use shared::{BlockContentType, MediaRange, MediaRangeError, Mode, RateLimitIr, RateLimitKey};

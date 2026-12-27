@@ -23,7 +23,7 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 | Per-class actions for OpenAPI violations (`block`, `log`, `ignore`) | yes | yes |
 | Response validation, data-loss prevention and masking, error and stack-trace leak protection ([Response inspection](guides/response-inspection.md)) | yes | yes |
 | [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) | yes | yes |
-| [IP reputation](guides/ip-reputation.md) with your own address lists, [country and network rules](guides/geo.md), [TLS fingerprint rules](guides/tls-fingerprint.md), [login protection](guides/login-protection.md), [bot protection](guides/bot-protection.md) with a browser challenge, [API discovery](guides/api-discovery.md), [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
+| [IP reputation](guides/ip-reputation.md) with your own address lists, [country and network rules](guides/geo.md), [TLS fingerprint rules](guides/tls-fingerprint.md), [login protection](guides/login-protection.md), [bot protection](guides/bot-protection.md) with a browser challenge, [API discovery](guides/api-discovery.md), [scanning of uploaded files](guides/file-scan.md), [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
 | [Rate limits per user or API key](guides/rate-limit-identity.md) | yes | yes |
 | [Live view in the terminal](operations/watch.md) of allowed and blocked requests, `fastwaf watch` | yes | yes |
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |

@@ -23,6 +23,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   challenge that needs no other service. See [Bot protection](docs/guides/bot-protection.md).
 - `apiDiscovery` in a policy records the endpoints of an API from its traffic, without values. `fastwaf apis` lists them,
   shows undocumented and open ones and drafts an OpenAPI document. See [API discovery](docs/guides/api-discovery.md).
+- `fileScan` in a policy sends uploaded files to ClamAV or an ICAP service before the request goes on. See
+  [Scan uploaded files](docs/guides/file-scan.md).
 
 ### Changed
 

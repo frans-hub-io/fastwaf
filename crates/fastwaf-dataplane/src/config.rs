@@ -36,6 +36,8 @@ pub struct DataPlaneConfig {
     pub client_ip: ClientIpConfig,
     /// Country and network databases.
     pub geo: crate::geo::GeoConfig,
+    /// Scanner of uploaded files.
+    pub file_scan: crate::scan::FileScanConfig,
     /// Keys of browser challenges.
     pub challenge: ChallengeConfig,
     /// Shutdown.
@@ -64,6 +66,7 @@ impl Default for DataPlaneConfig {
             test_mode: TestModeConfig::default(),
             client_ip: ClientIpConfig::default(),
             geo: crate::geo::GeoConfig::default(),
+            file_scan: crate::scan::FileScanConfig::default(),
             challenge: ChallengeConfig::default(),
             shutdown: ShutdownConfig::default(),
             log_format: LogFormat::Json,
@@ -558,6 +561,9 @@ impl DataPlaneConfig {
         self.payload_capture
             .validate()
             .map_err(|m| err("payloadCapture", &m))?;
+        if let Some((field, why)) = self.file_scan.problem() {
+            return Err(err(field, why));
+        }
         if !(1..=86_400).contains(&self.geo.reload_seconds) {
             return Err(err("geo.reloadSeconds", "must be 1 to 86400"));
         }

@@ -613,3 +613,77 @@ fn discovery_records_what_the_backend_accepts() {
     );
     assert!(!serde_json::to_string(&l).unwrap().contains("secret"));
 }
+
+/// Finds `virus`, fails on `broken` and keeps what it was given.
+#[derive(Debug, Default)]
+struct FakeScanner(std::sync::Mutex<Vec<Vec<u8>>>);
+
+impl fastwaf_core::FileScanner for FakeScanner {
+    fn scan(
+        &self,
+        files: Vec<bytes::Bytes>,
+    ) -> fastwaf_core::BoxFut<'static, fastwaf_core::ScanOutcome> {
+        use fastwaf_core::ScanOutcome as O;
+        let has = |t: &[u8]| files.iter().any(|f| f.windows(t.len()).any(|w| w == t));
+        let out = if has(b"virus") {
+            O::Found("Eicar Test/1".into())
+        } else if has(b"broken") {
+            O::Failed
+        } else {
+            O::Clean
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .extend(files.iter().map(|f| f.to_vec()));
+        Box::pin(async move { out })
+    }
+}
+
+#[tokio::test]
+async fn uploaded_files_are_scanned_before_the_request_goes_on() {
+    use fastwaf_testkit::upload;
+    let with = |block: bool| {
+        let ir = serde_json::json!({ "block": block });
+        policy(&registry(), vec![object(ids::FILE_SCAN, &ir)], |_| {})
+    };
+    let form = |file: &str| {
+        format!(
+            "--b\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nvirus in a field\r\n--b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.pdf\"\r\n\r\n{file}\r\n--b--\r\n"
+        )
+    };
+    let multipart = "multipart/form-data; boundary=b";
+    let scanner = std::sync::Arc::new(FakeScanner::default());
+    let p = with(true);
+    let send = |kind: &'static str, body: String| {
+        let (p, s) = (p.clone(), scanner.clone());
+        async move { upload(&p, s, kind, body.as_bytes()).await }
+    };
+    assert_eq!(send(multipart, form("fine")).await.1.action, Action::Allow);
+    assert_eq!(*scanner.0.lock().unwrap(), [b"fine"]);
+    let (tx, v) = send(multipart, form("a virus")).await;
+    assert_eq!((v.action, v.reason), (Action::Block, Reason::FileScan));
+    assert!(rules(&tx).contains(&"file-scan.Eicar-Test-1".to_owned()));
+    for kind in ["application/pdf", "image/svg+xml", "text/plain"] {
+        let v = send(kind, "a virus".into()).await.1;
+        assert_eq!(v.reason, Reason::FileScan, "{kind}");
+    }
+    scanner.0.lock().unwrap().clear();
+    for (kind, body) in [
+        ("application/json", r#"{"a": "virus"}"#),
+        ("application/x-www-form-urlencoded", "a=virus"),
+        ("application/xml", "<a>virus</a>"),
+    ] {
+        assert_eq!(
+            send(kind, body.into()).await.1.action,
+            Action::Allow,
+            "{kind}"
+        );
+    }
+    assert!(scanner.0.lock().unwrap().is_empty(), "data is no file");
+    let v = send("application/pdf", "broken".into()).await.1;
+    assert_eq!((v.action, v.reason), (Action::Block, Reason::InternalError));
+    let (tx, v) = upload(&with(false), scanner, "application/pdf", b"a virus").await;
+    assert_eq!(v.action, Action::Log);
+    assert!(rules(&tx).contains(&"file-scan.Eicar-Test-1".to_owned()));
+}

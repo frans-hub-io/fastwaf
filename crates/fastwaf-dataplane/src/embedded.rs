@@ -442,6 +442,10 @@ impl EmbeddedWaf {
             client_ip: ClientIpResolver::from_config(&cfg.client_ip),
             client_ip_stats: Arc::new(ClientIpStats::default()),
             challenge: Arc::new(cfg.challenge.keys()?),
+            scanner: Arc::new(crate::scan::Scanner::new(
+                &cfg.file_scan,
+                Arc::clone(&metrics),
+            )),
             geo: {
                 let _in_runtime = runtime.enter();
                 crate::geo::GeoDatabases::start(&cfg.geo, Arc::clone(&metrics))

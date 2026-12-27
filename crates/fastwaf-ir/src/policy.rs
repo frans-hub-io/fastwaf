@@ -785,6 +785,13 @@ pub struct TimeoutsIr {
     pub message_timeout_ms: u64,
     /// Per-request CPU budget in ms.
     pub request_cpu_budget_ms: u64,
+    /// Time the gateway also waits for the scan of uploaded files; 0 without one.
+    #[serde(default, skip_serializing_if = "no_wait")]
+    pub file_scan_ms: u64,
+}
+
+fn no_wait(ms: &u64) -> bool {
+    *ms == 0
 }
 
 impl Default for TimeoutsIr {
@@ -792,6 +799,7 @@ impl Default for TimeoutsIr {
         TimeoutsIr {
             message_timeout_ms: 200,
             request_cpu_budget_ms: 50,
+            file_scan_ms: 0,
         }
     }
 }

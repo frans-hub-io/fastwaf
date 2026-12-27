@@ -263,6 +263,10 @@ pub(crate) fn shared(
         limiter: crate::limiter::EvalLimiter::from_config(&cfg.evaluation),
         cfg,
         store,
+        scanner: Arc::new(crate::scan::Scanner::new(
+            &Default::default(),
+            Arc::clone(&metrics),
+        )),
         metrics,
         audit,
         adapters,

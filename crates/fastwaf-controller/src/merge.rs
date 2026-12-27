@@ -48,11 +48,11 @@ use fastwaf_ir::Level;
 use crate::crd::{
     AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec,
     BotChallengeSpec, BotProtectionSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec,
-    ExclusionSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec, LeaksSpec,
-    LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec, MultipartLimitsSpec, NormalizationSpec,
-    OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
-    VirtualPatchOverridesSpec, WebSocketSpec,
+    ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec,
+    LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec, MultipartLimitsSpec,
+    NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, SignaturesSpec, TimeoutsSpec,
+    TlsFingerprintSpec, ViolationScoresSpec, VirtualPatchOverridesSpec, WebSocketSpec,
 };
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
@@ -205,6 +205,14 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
         &mut dst.api_discovery,
         &src.api_discovery,
         |d: &mut ApiDiscoverySpec, s| set(&mut d.enabled, &s.enabled),
+    );
+    deep(
+        &mut dst.file_scan,
+        &src.file_scan,
+        |d: &mut FileScanSpec, s| {
+            set(&mut d.enabled, &s.enabled);
+            set(&mut d.action, &s.action);
+        },
     );
     deep(
         &mut dst.bot_protection,

@@ -181,6 +181,7 @@ networkPolicy:
   siemEgress: []
   feedEgress: []
   valkeyEgress: []
+  scanEgress: []
   controllerExtraEgress: []
 
 license:
@@ -267,6 +268,13 @@ otel:
 
 challenge:
   existingSecret: ""
+
+fileScan:
+  engine: clamav
+  address: ""
+  service: avscan
+  timeoutSeconds: 10
+  maxConcurrent: 8
 
 geo:
   countryDatabase: ""

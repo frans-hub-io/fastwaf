@@ -143,6 +143,9 @@ pub struct DataPlaneSettings {
     pub distributed_rate_limits: DistributedRateLimits,
     /// Address databases of the data plane.
     pub geo: GeoDatabases,
+    /// Longest time of the data plane's file scanner (`fileScan.timeoutSeconds`); 0 without
+    /// a scanner.
+    pub file_scan_seconds: u64,
 }
 
 /// `dataPlane.distributedRateLimits`: which pods have the shared store (`plugins.valkey` of
@@ -218,6 +221,7 @@ impl Default for DataPlaneSettings {
             tls: DataPlaneTlsSettings::default(),
             distributed_rate_limits: DistributedRateLimits::default(),
             geo: GeoDatabases::default(),
+            file_scan_seconds: 0,
         }
     }
 }

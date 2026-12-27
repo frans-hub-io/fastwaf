@@ -73,6 +73,7 @@ impl TraceStep {
             | Reason::TlsFingerprint
             | Reason::LoginProtection
             | Reason::BotProtection
+            | Reason::FileScan
             | Reason::AdaptiveProtection => TraceStep::Limits,
             Reason::ContentTypeMismatch | Reason::OpenapiViolation | Reason::ContentPolicy => {
                 TraceStep::Positive

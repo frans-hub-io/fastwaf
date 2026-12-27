@@ -222,6 +222,9 @@ true
 -}}
 {{- $_ := set $forced.dataPlane "distributedRateLimits" (dict "sharedDataPlane" (and .Values.dataplane.enabled .Values.dataplane.distributedRateLimits.enabled) "gatewayProxies" (and .Values.gateway.enabled .Values.dataplane.distributedRateLimits.enabled)) -}}
 {{- $_ := set $forced.dataPlane "geo" (dict "country" (not (empty .Values.geo.countryDatabase)) "network" (not (empty .Values.geo.networkDatabase))) -}}
+{{- if .Values.fileScan.address -}}
+{{- $_ := set $forced.dataPlane "fileScanSeconds" (int .Values.fileScan.timeoutSeconds) -}}
+{{- end -}}
 {{- $packsOn := and .Values.cvePacks.install (ne (include "fastwaf.switch" .Values.cvePacks.default) "off") -}}
 {{- if .Values.tls.gateway.enabled -}}
 {{- $_ := set $forced.dataPlane "tls" (include "fastwaf.gatewayTlsController" . | fromJson) -}}
@@ -390,7 +393,7 @@ true
 {{- with include "fastwaf.otelEnv" . | trim -}}
 {{- $_ := set $waf "env" (fromYamlArray .) -}}
 {{- end -}}
-{{- $egress := concat ($np.otelEgress | default list) ($np.siemEgress | default list) ($np.valkeyEgress | default list) -}}
+{{- $egress := concat ($np.otelEgress | default list) ($np.siemEgress | default list) ($np.valkeyEgress | default list) ($np.scanEgress | default list) -}}
 {{- if $egress -}}
 {{- $dns := dict "to" (list $np.dnsSelector) "ports" (list (dict "port" 53 "protocol" "UDP") (dict "port" 53 "protocol" "TCP")) -}}
 {{- $_ := set $waf "egress" (prepend $egress $dns) -}}
@@ -429,6 +432,10 @@ true
 {{- $keys = append $keys (dict "publicKey" .publicKey "label" (.label | default "")) -}}
 {{- end -}}
 {{- $_ := set $forced "payloadCapture" (dict "enabled" true "keys" $keys "activeKey" .Values.payloadCapture.activeKey "perPodPerSecond" (int .Values.payloadCapture.perPodPerSecond)) -}}
+{{- end -}}
+{{- if .Values.fileScan.address -}}
+{{- $f := .Values.fileScan -}}
+{{- $_ := set $forced "fileScan" (dict "engine" $f.engine "address" $f.address "service" $f.service "timeoutSeconds" (int $f.timeoutSeconds) "maxConcurrent" (int $f.maxConcurrent)) -}}
 {{- end -}}
 {{- $_ := set $forced "challenge" (dict "keyFile" "/etc/fastwaf/challenge/key") -}}
 {{- if include "fastwaf.geoEnabled" . -}}
@@ -742,6 +749,9 @@ seccompProfile:
 {{- $ctl := .Values.controller.config | default dict -}}
 {{- if and (dig "glueNamespaces" (list) $ctl) (not (dig "watchNamespaces" (list) $ctl)) -}}
 {{- fail "controller.config.glueNamespaces needs controller.config.watchNamespaces" -}}
+{{- end -}}
+{{- if and .Values.fileScan.address .Values.networkPolicy.enabled (not .Values.networkPolicy.scanEgress) -}}
+{{- fail "fileScan.address needs networkPolicy.scanEgress: the egress rules to the scanner" -}}
 {{- end -}}
 {{- $drl := .Values.dataplane.distributedRateLimits -}}
 {{- if $drl.enabled -}}

@@ -175,6 +175,16 @@ Failure mode.
 |---|---|---|---|---|---|
 | `failureMode` | string |  |  | one of: `failClosed`, `failOpen` |  |
 
+### fileScan
+
+Sends uploaded files to the scanner of the installation.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `fileScan` | object |  |  |  |  |
+| `fileScan.action` | string |  |  | one of: `block`, `log` | Action of `fileScan`. |
+| `fileScan.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+
 ### geo
 
 Rules on the country and the network (autonomous system) of the client.

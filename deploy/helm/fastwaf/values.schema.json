@@ -693,6 +693,7 @@
         "siemEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "feedEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "valkeyEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
+        "scanEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "controllerExtraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
       }
     },
@@ -886,6 +887,17 @@
       "additionalProperties": false,
       "properties": {
         "existingSecret": {"type": "string", "description": "Secret whose data key named key holds the keys that sign browser challenges, one per line, the active one first; empty: the chart makes one."}
+      }
+    },
+    "fileScan": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "engine": {"enum": ["clamav", "icap"], "description": "Protocol of the scanner."},
+        "address": {"type": "string", "pattern": "^$|^[A-Za-z0-9.:_\\[\\]-]+:[0-9]{1,5}$", "description": "host:port of the scanner; empty: no scanner."},
+        "service": {"type": "string", "pattern": "^[A-Za-z0-9_./-]+$", "description": "Name of the ICAP service."},
+        "timeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 60, "description": "Longest time for the files of one request."},
+        "maxConcurrent": {"type": "integer", "minimum": 1, "maximum": 1000, "description": "Requests of a pod whose files are scanned at the same time."}
       }
     },
     "geo": {

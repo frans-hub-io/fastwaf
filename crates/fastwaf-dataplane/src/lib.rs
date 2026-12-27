@@ -40,6 +40,7 @@ pub mod peer;
 pub mod rate_metrics;
 pub mod runtime;
 pub mod saturation;
+pub mod scan;
 pub mod sink;
 pub mod source;
 pub mod state;
@@ -253,6 +254,7 @@ impl DataPlane {
             client_ip_stats,
             geo: crate::geo::GeoDatabases::start(&cfg.geo, Arc::clone(&metrics)),
             challenge: Arc::new(cfg.challenge.keys()?),
+            scanner: Arc::new(scan::Scanner::new(&cfg.file_scan, Arc::clone(&metrics))),
             cfg,
             store,
             metrics,

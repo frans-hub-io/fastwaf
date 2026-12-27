@@ -549,6 +549,7 @@ pub struct Resolver {
     /// The pods that have a shared store for rate limits.
     distributed: DistributedRateLimits,
     geo: GeoDatabases,
+    file_scan: Duration,
     /// Effective policies are for the proxies of FastWAF's own gateway.
     gateway_proxies: bool,
 }
@@ -794,8 +795,14 @@ impl Resolver {
             payload_keys: crate::payload::PayloadKeys::default(),
             distributed: DistributedRateLimits::default(),
             geo: GeoDatabases::default(),
+            file_scan: Duration::ZERO,
             gateway_proxies: false,
         }
+    }
+
+    /// How long the scanner of the data plane may take (`dataPlane.fileScanSeconds`).
+    pub fn set_file_scan(&mut self, seconds: u64) {
+        self.file_scan = Duration::from_secs(seconds);
     }
 
     /// Which address databases the data plane has (`dataPlane.geo`).
@@ -2096,6 +2103,7 @@ impl Resolver {
             message: format!("{field}: {origin}: {m}"),
         };
         out.inspection.geo = self.geo;
+        out.inspection.file_scan = self.file_scan;
         let max = self.limits.max_document_bytes;
         let described = [
             (
@@ -2308,6 +2316,7 @@ impl Resolver {
                 self.distributed.shared_data_plane
             },
         })?;
+        lowered.ir.timeouts.file_scan_ms = built.file_scan_ms;
         lowered.ir.extensions = self.add_inspection(&built.extensions)?;
         lowered
             .ir

@@ -63,6 +63,8 @@ pub struct Shared {
     pub client_ip: ClientIpResolver,
     /// Client address observations for the controller.
     pub client_ip_stats: Arc<ClientIpStats>,
+    /// Scanner of uploaded files (`fileScan`).
+    pub scanner: Arc<crate::scan::Scanner>,
     /// Keys that sign browser challenges (`challenge`).
     pub challenge: Arc<fastwaf_core::ChallengeKeys>,
     /// Country and network of client addresses (`geo`).

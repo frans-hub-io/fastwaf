@@ -55,6 +55,11 @@ pub enum GuardDecision {
         /// `Retry-After`; the status is then 429.
         retry_after: Option<Duration>,
     },
+    /// The guard could not decide: the failure mode of the policy applies.
+    Fail {
+        /// Stable code for the audit log.
+        code: &'static str,
+    },
     /// Refuse the request with a page that lets a browser prove itself.
     Challenge {
         /// What matched.
@@ -113,6 +118,22 @@ pub trait GuardVisit: Send + Sync {
     fn wants_body(&self) -> bool;
     /// The text fields of a parsed body with their JSON pointers or form names.
     fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision;
+    /// True when the visit wants the uploaded files.
+    fn wants_files(&self) -> bool {
+        false
+    }
+    /// The complete files of a request that nothing refused yet. The work bounds its own time.
+    fn on_files(
+        &mut self,
+        files: Vec<bytes::Bytes>,
+    ) -> Option<crate::BoxFut<'static, GuardDecision>> {
+        let _ = files;
+        None
+    }
+    /// False when the visit does not need the response.
+    fn wants_response(&self) -> bool {
+        true
+    }
     /// True when the visit wants the shape of a JSON body.
     fn wants_shape(&self) -> bool {
         false

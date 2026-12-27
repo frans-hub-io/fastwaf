@@ -59,6 +59,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_gateway_tls_cert_expiry_timestamp_seconds` | gauge: `notAfter` of the served gateway certificate | |
 | `fastwaf_client_ip_source_total` | counter: how the client address was resolved, see [Client IP](../concepts/client-ip.md) | gateway, source (`peer`, `proxy_protocol`, `gateway`, `xff`, `forwarded`, `header`) |
 | `fastwaf_client_ip_shared_peer_total` | counter: requests that look like a shared peer (private peer, forwarding headers not used) | gateway |
+| `fastwaf_file_scans_total` | counter: requests whose files went to the [scanner](../guides/file-scan.md) | result (`clean`, `found`, `failed`) |
 | `fastwaf_geo_database_build_timestamp_seconds` | gauge: build time of the loaded [address database](../guides/geo.md#databases), 0 without one | database (`country`, `network`) |
 | `fastwaf_peer_rpc_total` | counter | method (a declared method path, else `other`), identity (`controller`, `console`, `none`), result (`ok`, `denied`): every call on the internal listener and its authorization outcome |
 
