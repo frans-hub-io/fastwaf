@@ -138,9 +138,10 @@ spec:
                         description: 'Burst size (default: requests).'
                   allowCidrs:
                     type: array
+                    minItems: 1
                     maxItems: 64
                     x-kubernetes-list-type: set
-                    description: When not empty, only sources in these CIDRs are accepted.
+                    description: "Only sources in these CIDRs are accepted (default: every source)."
                     items:
                       type: string
                       maxLength: 49

@@ -283,17 +283,19 @@ pub struct PolicySettings {
     /// Static allow, deny and tag rules.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 256))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub static_rules: Option<Vec<StaticRuleSpec>>,
     /// Virtual patches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 256))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["id"]))]
     pub virtual_patches: Option<Vec<VirtualPatchSpec>>,
     /// CVE rule packs (`FastWafRuleSet` objects of type `virtualPatches`) loaded into the
     /// virtual-patch stage: a single hit blocks, before routing, and no signature tuning mutes
     /// them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 16))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "virtualPatchRefs must be unique by name"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub virtual_patch_refs: Option<Vec<ObjectRef>>,
     /// Turns off whole packs or single pack rules (the only way to skip a pack rule).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,6 +312,7 @@ pub struct PolicySettings {
     /// Local rate limits, checked before route matching and signatures (429 with `Retry-After`). Each data-plane pod counts on its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 16))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub rate_limits: Option<Vec<RateLimitSpec>>,
     /// Timeouts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -727,7 +730,7 @@ pub struct OpenApiSpec {
     /// Specs (replace the whole list when merged).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 16))]
-    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "source names must be unique"}]))]
+    #[schemars(extend("x-kubernetes-list-type" = "map", "x-kubernetes-list-map-keys" = ["name"]))]
     pub sources: Option<Vec<OpenApiSourceSpec>>,
     /// Score per violation class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -983,6 +986,7 @@ pub struct ViolationScoresSpec {
 #[serde(rename_all = "camelCase")]
 #[schemars(extend("x-kubernetes-validations" = [
     {"rule": "self.action == 'tag' ? has(self.tags) : !has(self.tags)", "message": "action tag requires tags, and tags require action tag"},
+    {"rule": "self.action == 'deny' || (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) || (has(self.match.methods) && size(self.match.methods) > 0) || (has(self.match.paths) && size(self.match.paths) > 0) || (has(self.match.headers) && size(self.match.headers) > 0)))", "message": "actions allow and tag require at least one condition in match"}
 ]))]
 pub struct StaticRuleSpec {
     /// Name (merge key).
@@ -998,7 +1002,7 @@ pub struct StaticRuleSpec {
     #[schemars(length(min = 1, max = 8))]
     #[schemars(inner(regex(pattern = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$")))]
     pub tags: Option<Vec<String>>,
-    /// Conditions (all must hold).
+    /// Conditions; all must hold. Only a `deny` rule may have none: it refuses every request.
     #[serde(default, rename = "match")]
     pub r#match: StaticMatchSpec,
 }

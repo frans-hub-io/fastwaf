@@ -76,7 +76,6 @@ Validation rules (CEL, evaluated by the API server):
 | `accessControl.enumeration` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `accessControl.enumeration` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 | `accessControl.enumeration.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
-| `accessControl.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | accessControl rules must be unique by name |
 | `accessControl.rules[].require[]` | `[has(self.values), has(self.path), has(self.field), has(self.header)].filter(x, x).size() == 1` | exactly one of values, path, field, header is required |
 | `accessControl.rules[].require[]` | `!has(self.optional) \|\| has(self.field) \|\| has(self.header)` | optional is only used with field and header |
 
@@ -169,7 +168,6 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `botProtection.challenge.validity` | `duration(self) >= duration('1m') && duration(self) <= duration('168h')` | validity must be between 1m and 168h |
-| `botProtection.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | botProtection rules must be unique by name |
 | `botProtection.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `botProtection.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 
@@ -292,7 +290,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `geo.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | geo rules must be unique by name |
 | `geo.rules[]` | `has(self.countries) \|\| has(self.notCountries) \|\| has(self.asns) \|\| has(self.notAsns)` | a rule needs countries, notCountries, asns or notAsns |
 | `geo.rules[]` | `!(has(self.countries) && has(self.notCountries)) && !(has(self.asns) && has(self.notAsns))` | use either a list or its not form |
 | `geo.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
@@ -384,7 +381,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `loginProtection.endpoints` | `self.all(a, self.exists_one(b, a.name == b.name))` | login endpoints must be unique by name |
 | `loginProtection.perAccount` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `loginProtection.perAccount` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 | `loginProtection.perAccount.period` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | period must be between 1s and 24h |
@@ -470,7 +466,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `openapi.sources` | `self.all(a, self.exists_one(b, a.name == b.name))` | source names must be unique |
 | `openapi.sources[]` | `[has(self.apiSpecRef), has(self.inline), has(self.file), has(self.url), has(self.git), has(self.oci)].filter(x, x).size() == 1` | exactly one of apiSpecRef, inline, file, url, git, oci is required |
 | `openapi.sources[].file.path` | `!self.startsWith('/') && !self.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
 | `openapi.sources[].git` | `!self.path.startsWith('/') && !self.path.split('/').exists(s, s == '..')` | path must be relative and must not contain '..' |
@@ -506,7 +501,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `pageScripts.scripts` | `self.all(a, self.exists_one(b, a.name == b.name))` | scripts must be unique by name |
 | `pageScripts.scripts[]` | `has(self.url) != has(self.sha256)` | exactly one of url, sha256 is required |
 
 ### payloadCapture
@@ -606,13 +600,11 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `protocols.ai.llm` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
-| `protocols.ai.llm.tokenBudgets` | `self.all(a, self.exists_one(b, a.name == b.name))` | tokenBudgets must be unique by name |
 | `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'claim') == has(self.claim)` | key claim requires claim, and claim requires key claim |
 | `protocols.ai.llm.tokenBudgets[]` | `(self.key == 'header') == has(self.header)` | key header requires header, and header requires key header |
 | `protocols.ai.llm.tokenBudgets[].period` | `duration(self) >= duration('1m') && duration(self) <= duration('744h')` | period must be between 1m and 744h |
 | `protocols.ai.mcp` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1 and 16Mi |
 | `protocols.ai.mcp` | `!has(self.maxArgumentBytes) \|\| (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))` | maxArgumentBytes must be between 1 and 16Mi |
-| `protocols.ai.mcp.toolRules` | `self.all(a, self.exists_one(b, a.name == b.name))` | toolRules must be unique by name |
 | `protocols.ai.promptInjection` | `(has(self.action) && self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
 | `protocols.grpc` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
 | `protocols.websocket` | `!has(self.maxMessageBytes) \|\| (type(self.maxMessageBytes) == int ? (self.maxMessageBytes >= 1 && self.maxMessageBytes <= 16777216) : (isQuantity(self.maxMessageBytes) && quantity(self.maxMessageBytes).isGreaterThan(quantity('0')) && quantity(self.maxMessageBytes).compareTo(quantity('16Mi')) <= 0))` | maxMessageBytes must be between 1 and 16Mi |
@@ -706,7 +698,6 @@ Validation rules (CEL, evaluated by the API server):
 | `responseInspection` | `has(self.bodyMode)` | bodyMode is required: buffered or streamed |
 | `responseInspection` | `!has(self.maxBodyBytes) \|\| (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1024 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).compareTo(quantity('1Ki')) >= 0 && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))` | maxBodyBytes must be between 1Ki and 16Mi |
 | `responseInspection` | `!has(self.contentTypes) \|\| self.contentTypes.all(t, t.matches('^([A-Za-z0-9!#$&^_.+-]+/([A-Za-z0-9!#$&^_.+-]+\|[*]\|[*][+][A-Za-z0-9!#$&^_.+-]+)\|[*]/[*])$'))` | contentTypes entries must be type/subtype, type/*, type/*+suffix or */* |
-| `responseInspection.dlp.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | dlp rules must be unique by name |
 | `responseInspection.dlp.rules[]` | `has(self.detect) != has(self.pattern)` | exactly one of detect, pattern is required |
 | `responseInspection.dlp.rules[]` | `!has(self.keepLast) \|\| (has(self.action) && self.action == 'mask')` | keepLast is only used with action mask |
 
@@ -782,7 +773,7 @@ Static allow, deny and tag rules.
 | `staticRules` | []object |  |  | maxItems 256 |  |
 | `staticRules[].action` | string | yes |  | one of: `deny`, `allow`, `tag` | `deny`, `allow` or `tag`. |
 | `staticRules[].comment` | string | yes |  | minLength 1; maxLength 1024 | Why the rule exists. |
-| `staticRules[].match` | object |  | `{}` |  | Conditions (all must hold). |
+| `staticRules[].match` | object |  | `{}` |  | Conditions; all must hold. Only a `deny` rule may have none: it refuses every request. |
 | `staticRules[].match.headers` | []object |  |  | maxItems 16 | Header matches. |
 | `staticRules[].match.headers[].name` | string | yes |  | minLength 1; maxLength 256 | Header name. |
 | `staticRules[].match.headers[].type` | string |  | `"Exact"` |  | `Exact` or `RegularExpression`. |
@@ -800,6 +791,7 @@ Validation rules (CEL, evaluated by the API server):
 | Applies to | Rule | Message |
 |---|---|---|
 | `staticRules[]` | `self.action == 'tag' ? has(self.tags) : !has(self.tags)` | action tag requires tags, and tags require action tag |
+| `staticRules[]` | `self.action == 'deny' \|\| (has(self.match) && ((has(self.match.sourceCIDRs) && size(self.match.sourceCIDRs) > 0) \|\| (has(self.match.methods) && size(self.match.methods) > 0) \|\| (has(self.match.paths) && size(self.match.paths) > 0) \|\| (has(self.match.headers) && size(self.match.headers) > 0)))` | actions allow and tag require at least one condition in match |
 | `staticRules[].match.headers[].type` | `self in ['Exact', 'RegularExpression']` | type must be Exact or RegularExpression |
 | `staticRules[].match.paths[].type` | `self in ['Exact', 'PathPrefix', 'RegularExpression']` | type must be Exact, PathPrefix or RegularExpression |
 | `staticRules[].match.sourceCIDRs` | `self.all(c, isCIDR(c))` | sourceCIDRs must be CIDRs |
@@ -841,7 +833,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `tlsFingerprint.rules` | `self.all(a, self.exists_one(b, a.name == b.name))` | tlsFingerprint rules must be unique by name |
 | `tlsFingerprint.rules[]` | `has(self.ja4) != has(self.notJa4)` | a rule needs either ja4 or notJa4 |
 | `tlsFingerprint.rules[]` | `(self.action == 'tag') == has(self.tag)` | action tag requires tag, and tag requires action tag |
 | `tlsFingerprint.rules[]` | `(self.action == 'score') == has(self.score)` | action score requires score, and score requires action score |
@@ -878,12 +869,6 @@ them (≤ 16, unique by `name`). Another namespace needs a ReferenceGrant.
 | `virtualPatchRefs` | []object |  |  | maxItems 16 |  |
 | `virtualPatchRefs[].name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
 | `virtualPatchRefs[].namespace` | string |  |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Namespace; default the policy's namespace. |
-
-Validation rules (CEL, evaluated by the API server):
-
-| Applies to | Rule | Message |
-|---|---|---|
-| `virtualPatchRefs` | `self.all(a, self.exists_one(b, a.name == b.name))` | virtualPatchRefs must be unique by name |
 
 ### virtualPatches
 
@@ -948,7 +933,6 @@ Validation rules (CEL, evaluated by the API server):
 
 | Applies to | Rule | Message |
 |---|---|---|
-| `webhooks.endpoints` | `self.all(a, self.exists_one(b, a.name == b.name))` | webhook endpoints must be unique by name |
 | `webhooks.endpoints[]` | `(self.sender == 'custom') == has(self.custom)` | sender custom requires custom, and custom requires sender custom |
 | `webhooks.endpoints[].custom` | `has(self.timestampHeader) == (has(self.signed) && self.signed.contains('{timestamp}'))` | timestampHeader and {timestamp} in signed need each other |
 | `webhooks.endpoints[].tolerance` | `duration(self) >= duration('1s') && duration(self) <= duration('24h')` | tolerance must be between 1s and 24h |

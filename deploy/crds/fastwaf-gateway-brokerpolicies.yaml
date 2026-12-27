@@ -104,8 +104,9 @@ spec:
                     properties:
                       allowIds:
                         type: array
+                        minItems: 1
                         maxItems: 256
-                        description: When not empty, only these client ids may connect.
+                        description: "Only these client ids may connect (default: any)."
                         items:
                           type: string
                           minLength: 1
@@ -122,8 +123,9 @@ spec:
                           pattern: ^[^*]*\*?$
                       allowUsernames:
                         type: array
+                        minItems: 1
                         maxItems: 256
-                        description: When not empty, only these usernames may connect.
+                        description: "Only these usernames may connect (default: any)."
                         items:
                           type: string
                           minLength: 1
@@ -271,8 +273,9 @@ spec:
                         description: The CONNECT username must equal a value of source.
                       allow:
                         type: array
+                        minItems: 1
                         maxItems: 256
-                        description: When not empty, a value of source must match one of these (exact or a prefix ending in '*').
+                        description: "A value of source must match one of these (exact or a prefix ending in '*'; default: any)."
                         items:
                           type: string
                           minLength: 1
