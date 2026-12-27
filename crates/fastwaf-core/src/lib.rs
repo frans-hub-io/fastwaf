@@ -26,6 +26,7 @@ pub mod finding;
 pub mod geo;
 pub mod guard;
 pub mod ids;
+pub mod inventory;
 pub mod ja4;
 pub mod message;
 pub mod names;
@@ -33,6 +34,7 @@ pub mod phase;
 pub mod plugin;
 pub mod request;
 pub mod response;
+pub mod shape;
 pub mod shared;
 
 pub use audit::{

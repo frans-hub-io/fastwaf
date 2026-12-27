@@ -125,16 +125,25 @@ impl Transaction {
             }
         });
         self.admitted_by = admitted;
+        self.shape = visits
+            .iter()
+            .any(|v| v.wants_shape())
+            .then(fastwaf_core::shape::ShapeBuilder::default);
         self.visits = visits;
         self.take_guard_decisions(policy, decisions)
     }
 
     /// Passes the text fields of the body to the visits that want them.
     pub(super) fn guard_body(&mut self, policy: &CompiledPolicy) {
-        if self.hard.is_some()
-            || self.failure.is_some()
-            || !self.visits.iter().any(|v| v.wants_body())
-        {
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
+        if let Some(shape) = self.shape.take().and_then(|b| b.finish()) {
+            for v in self.visits.iter_mut().filter(|v| v.wants_shape()) {
+                v.on_shape(&shape);
+            }
+        }
+        if !self.visits.iter().any(|v| v.wants_body()) {
             return;
         }
         let mut visits = std::mem::take(&mut self.visits);

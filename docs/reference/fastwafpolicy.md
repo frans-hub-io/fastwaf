@@ -38,6 +38,15 @@ Validation rules (CEL, evaluated by the API server):
 
 `defaults` and `overrides` share one schema. All paths below are relative to either of them (`mode` means `spec.defaults.mode` or `spec.overrides.mode`).
 
+### apiDiscovery
+
+Records the endpoints of the API from its traffic.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `apiDiscovery` | object |  |  |  |  |
+| `apiDiscovery.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+
 ### audit
 
 Audit sampling.

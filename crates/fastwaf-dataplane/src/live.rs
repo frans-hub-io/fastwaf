@@ -35,6 +35,9 @@ pub const MAX_WATCHERS: usize = 4;
 pub const PORT: u16 = 9091;
 /// Path of the stream.
 pub const PATH: &str = "/live";
+/// Path of the endpoints seen by `apiDiscovery`, one JSON document
+/// ([`fastwaf_core::inventory::Listing`]).
+pub const APIS_PATH: &str = "/apis";
 /// An idle stream gets an empty line this often, so that a dead connection is noticed.
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Rule ids per event.
@@ -337,7 +340,10 @@ struct LiveState {
 }
 
 fn router(state: LiveState) -> Router {
-    Router::new().route(PATH, get(stream)).with_state(state)
+    Router::new()
+        .route(PATH, get(stream))
+        .route(APIS_PATH, get(apis))
+        .with_state(state)
 }
 
 /// Browsers are refused: a page must not read the stream through a port an operator forwarded.
@@ -349,6 +355,13 @@ fn from_browser(headers: &HeaderMap) -> bool {
             .and_then(|h| h.to_str().ok())
             .map(|h| h.rsplit_once(':').map_or(h, |(name, _)| name))
             .is_some_and(|name| matches!(name, "localhost" | "127.0.0.1" | "[::1]"))
+}
+
+async fn apis(headers: HeaderMap) -> Response {
+    if from_browser(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    axum::Json(fastwaf_core::inventory::listing()).into_response()
 }
 
 async fn stream(
@@ -562,6 +575,8 @@ mod tests {
             "403"
         );
         assert_eq!(status(a, "/live", "Sec-Fetch-Site: none\r\n").await, "403");
+        assert_eq!(status(a, "/apis", "Sec-Fetch-Site: none\r\n").await, "403");
+        assert_eq!(status(a, "/apis", "").await, "200");
         assert_eq!(status(a, "/live?hots=x", "").await, "400");
         assert_eq!(status(a, "/live?action=drop", "").await, "400");
         idle(&tap).await;

@@ -4,11 +4,13 @@
 //! - [`geo`]: the country and network of the client (`geo`);
 //! - [`fingerprint`]: the TLS fingerprint of the client (`tls-fingerprint`);
 //! - [`bots`]: rules for automated clients (`bot-protection`);
+//! - [`discovery`]: the endpoints of an API as its traffic shows them (`api-discovery`);
 //! - [`login`]: limits on failed logins (`login-protection`);
 //! - [`adaptive`]: layer-7 protection against a learned baseline (`adaptive-protection`).
 
 pub mod adaptive;
 pub mod bots;
+pub mod discovery;
 pub mod fingerprint;
 pub mod geo;
 pub mod login;
@@ -28,6 +30,7 @@ pub fn register(registry: &mut PluginRegistry) {
     registry.guards.push(Arc::new(reputation::IpReputation));
     registry.guards.push(Arc::new(geo::Geo));
     registry.guards.push(Arc::new(fingerprint::TlsFingerprint));
+    registry.guards.push(Arc::new(discovery::ApiDiscovery));
     registry.guards.push(Arc::new(bots::BotProtection));
     registry.guards.push(Arc::new(login::LoginProtection));
     registry.guards.push(Arc::new(adaptive::AdaptiveProtection));

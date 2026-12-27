@@ -126,6 +126,7 @@ nav:
       - TLS fingerprint rules: guides/tls-fingerprint.md
       - Login protection: guides/login-protection.md
       - Bot protection: guides/bot-protection.md
+      - API discovery: guides/api-discovery.md
       - Adaptive layer-7 protection: guides/ddos-protection.md
   - Gateways:
       - Overview: gateways/index.md

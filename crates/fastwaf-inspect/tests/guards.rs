@@ -522,3 +522,94 @@ fn the_first_rule_for_a_bot_acts() {
     )];
     assert_eq!(ask("/", &bot), (Action::Allow, vec![]));
 }
+
+#[test]
+fn discovery_records_what_the_backend_accepts() {
+    let p = policy(
+        &registry(),
+        vec![object(ids::API_DISCOVERY, &serde_json::json!({}))],
+        |_| {},
+    );
+    let ask = |path: &str, head: &[(&str, &str)], body: &str, status: u16| {
+        let method = if body.is_empty() { "GET" } else { "POST" };
+        let body = (!body.is_empty()).then_some(body.as_bytes());
+        let (mut tx, v) = request(&p, method, path, head, body);
+        assert_eq!(v.action, Action::Allow);
+        respond(
+            &mut tx,
+            status,
+            &[("content-type", "application/json; charset=utf-8")],
+            &[b"{}"],
+        );
+    };
+    let json = [
+        ("content-type", "application/json"),
+        ("authorization", "Bearer secret-token"),
+    ];
+    ask(
+        "/disco/7/items?page=2&q=secret-word",
+        &[("cookie", "a=b")],
+        "",
+        200,
+    );
+    ask(
+        "/disco/8/items",
+        &json,
+        r#"{"name": "secret-name", "price": 1.5, "tags": ["x"]}"#,
+        201,
+    );
+    ask(
+        "/disco/9/items",
+        &json,
+        r#"{"name": "secret-name", "count": 3}"#,
+        201,
+    );
+    ask("/disco/9/items", &json, r#"{"wrong": 1}"#, 422);
+    let form = [("content-type", "application/x-www-form-urlencoded")];
+    ask("/disco/form", &form, "user=secret-user&age=33", 200);
+    ask("/disco/none", &[], "", 404);
+
+    let l = fastwaf_core::inventory::listing();
+    let seen: Vec<_> = l
+        .endpoints
+        .iter()
+        .filter(|e| e.path.starts_with("/disco"))
+        .collect();
+    let names: Vec<_> = seen
+        .iter()
+        .map(|e| (e.method.as_str(), e.path.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("POST", "/disco/form"),
+            ("GET", "/disco/{id}/items"),
+            ("POST", "/disco/{id}/items")
+        ]
+    );
+    let e = &seen[1].endpoint;
+    assert_eq!((e.query["page"].integers, e.query["q"].strings), (1, 1));
+    assert_eq!(e.credentials["cookie"], 1);
+    assert!(e.answers.contains("application/json"));
+    let e = &seen[2].endpoint;
+    assert_eq!(
+        (e.requests, e.credentials["bearer"], e.undocumented),
+        (3, 3, None)
+    );
+    let body = &e.bodies["application/json"];
+    assert_eq!(
+        (
+            body.objects,
+            body.members["name"].strings,
+            body.members["price"].numbers
+        ),
+        (2, 2, 1)
+    );
+    assert!(!body.members.contains_key("wrong"));
+    let form = &seen[0].endpoint.bodies["application/x-www-form-urlencoded"];
+    assert_eq!(
+        (form.members["user"].strings, form.members["age"].integers),
+        (1, 1)
+    );
+    assert!(!serde_json::to_string(&l).unwrap().contains("secret"));
+}

@@ -688,6 +688,8 @@ pub struct Transaction {
     admitted_by: Vec<usize>,
     /// Guards that follow this request until its response.
     visits: Vec<Box<dyn fastwaf_core::GuardVisit>>,
+    /// Shape of the JSON body, when a visit wants it.
+    shape: Option<fastwaf_core::shape::ShapeBuilder>,
     /// Decoded bytes the decoders produced for what is judged next.
     decoded_bytes: usize,
 }
@@ -767,6 +769,7 @@ impl Transaction {
             decided_at: None,
             admitted_by: Vec::new(),
             visits: Vec::new(),
+            shape: None,
             decoded_bytes: 0,
         }
     }
@@ -2523,7 +2526,9 @@ impl Transaction {
                 let schemas = spec
                     .and_then(|s| policy.api.as_ref().and_then(|a| a.specs.get(s)))
                     .unwrap_or(&empty);
-                if let Err(e) = tok.feed(data, &mut val.sink(schemas)) {
+                if let Err(e) = with_shape(self.shape.as_mut(), &mut val.sink(schemas), |s| {
+                    tok.feed(data, s)
+                }) {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
                     return false;
@@ -2760,7 +2765,11 @@ impl Transaction {
                 if decoded == 0 && !truncated {
                     return self.empty_body();
                 }
-                if !truncated && let Err(e) = tok.finish(&mut val.sink(schemas)) {
+                if !truncated
+                    && let Err(e) = with_shape(self.shape.as_mut(), &mut val.sink(schemas), |s| {
+                        tok.finish(s)
+                    })
+                {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
                     return;
@@ -3351,6 +3360,48 @@ impl Transaction {
             duration: self.meta.started.elapsed(),
             end,
         }
+    }
+}
+
+/// Passes tokens on and builds the shape of the document from them.
+struct ShapeSink<'a> {
+    shape: &'a mut fastwaf_core::shape::ShapeBuilder,
+    next: &'a mut dyn JsonSink,
+}
+
+impl JsonSink for ShapeSink<'_> {
+    fn event(&mut self, ev: Event<'_>) -> Result<(), crate::json::SinkStop> {
+        use fastwaf_core::shape::Shape;
+        let b = &mut *self.shape;
+        match ev {
+            Event::StartObject => b.start(true),
+            Event::StartArray => b.start(false),
+            Event::EndObject | Event::EndArray => b.end(),
+            Event::Key(k) => b.key(k),
+            Event::String(s) => b.value(Shape::string(s)),
+            Event::Number(n) => b.value(Shape::number(n)),
+            Event::Bool(_) => b.value(Shape {
+                booleans: 1,
+                ..Shape::default()
+            }),
+            Event::Null => b.value(Shape {
+                nulls: 1,
+                ..Shape::default()
+            }),
+        }
+        self.next.event(ev)
+    }
+}
+
+/// Runs `f` with `sink`, through a [`ShapeSink`] when the shape is wanted.
+fn with_shape<R>(
+    shape: Option<&mut fastwaf_core::shape::ShapeBuilder>,
+    sink: &mut dyn JsonSink,
+    f: impl FnOnce(&mut dyn JsonSink) -> R,
+) -> R {
+    match shape {
+        Some(shape) => f(&mut ShapeSink { shape, next: sink }),
+        None => f(sink),
     }
 }
 

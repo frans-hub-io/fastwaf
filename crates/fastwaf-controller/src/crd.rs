@@ -336,6 +336,9 @@ pub struct PolicySettings {
     /// Limits on failed logins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_protection: Option<LoginProtectionSpec>,
+    /// Records the endpoints of the API from its traffic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_discovery: Option<ApiDiscoverySpec>,
     /// Rules for automated clients.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_protection: Option<BotProtectionSpec>,

@@ -24,6 +24,7 @@
 //! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
 //! - `fastwaf gateway controller|proxy|rbac`: [`gateway_cmd`], the L4 gateway.
 
+pub mod apis;
 pub mod check_config;
 pub mod cli;
 pub mod compile_cmd;

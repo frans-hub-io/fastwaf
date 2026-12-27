@@ -83,6 +83,9 @@ pub enum Command {
     Explain(crate::explain::ExplainArgs),
     /// Watch requests as they are decided, allowed ones included, with your kubeconfig and RBAC.
     Watch(crate::watch::WatchArgs),
+    /// List the endpoints that `apiDiscovery` recorded, or draft an OpenAPI document from them,
+    /// with your kubeconfig and RBAC.
+    Apis(crate::apis::ApisArgs),
     /// Run the read-only MCP server for AI agents (stdio or Streamable HTTP); cluster tools use
     /// your kubeconfig and RBAC and never write.
     Mcp(crate::mcp::McpArgs),
@@ -572,6 +575,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::CheckConfig(args) => crate::check_config::run_check_config(&args),
         Command::Explain(args) => crate::explain::run_explain(&args),
         Command::Watch(args) => crate::watch::run_watch(&args),
+        Command::Apis(args) => crate::apis::run_apis(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),
         Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd, wiring),
         Command::Snapshot {

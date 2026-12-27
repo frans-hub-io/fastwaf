@@ -21,6 +21,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   [Login protection](docs/guides/login-protection.md).
 - `botProtection` in a policy: ordered rules for tools, crawlers and programs that pretend to be browsers, with a browser
   challenge that needs no other service. See [Bot protection](docs/guides/bot-protection.md).
+- `apiDiscovery` in a policy records the endpoints of an API from its traffic, without values. `fastwaf apis` lists them,
+  shows undocumented and open ones and drafts an OpenAPI document. See [API discovery](docs/guides/api-discovery.md).
 
 ### Changed
 

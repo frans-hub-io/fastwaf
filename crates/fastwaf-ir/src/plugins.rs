@@ -37,6 +37,8 @@ pub mod ids {
     pub const TLS_FINGERPRINT: &str = "tls-fingerprint";
     /// [`super::LoginProtectionIr`].
     pub const LOGIN_PROTECTION: &str = "login-protection";
+    /// [`super::ApiDiscoveryIr`].
+    pub const API_DISCOVERY: &str = "api-discovery";
     /// [`super::BotProtectionIr`].
     pub const BOT_PROTECTION: &str = "bot-protection";
     /// [`super::AdaptiveIr`].
@@ -514,6 +516,11 @@ pub struct LoginLimitIr {
     /// What happens to further attempts.
     pub action: ReputationActionIr,
 }
+
+/// `api-discovery`: records the endpoints of an API.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ApiDiscoveryIr {}
 
 /// `bot-protection`: rules for automated clients.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

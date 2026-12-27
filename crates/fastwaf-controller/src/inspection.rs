@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::plugins::{
-    AdaptiveIr, AiTrafficIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr, BotSign,
-    CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, GeoIr, GeoRuleIr, GraphQlIr, GrpcIr,
-    IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr, LlmIr,
+    AdaptiveIr, AiTrafficIr, ApiDiscoveryIr, ApiKeyIr, BotActionIr, BotProtectionIr, BotRuleIr,
+    BotSign, CheckAction, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, GeoIr, GeoRuleIr, GraphQlIr,
+    GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr, LeakActionIr, LeaksIr, LlmIr,
     LoginEndpointIr, LoginLimitIr, LoginProtectionIr, McpIr, PromptInjectionIr,
     RateLimitIdentityIr, ReputationActionIr, ResponseModelIr, ResponseValidationIr,
     TlsFingerprintIr, TlsFingerprintRuleIr, WebSocketIr, ids,
@@ -77,6 +77,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::TLS_FINGERPRINT => "tlsFingerprint",
         ids::LOGIN_PROTECTION => "loginProtection",
         ids::BOT_PROTECTION => "botProtection",
+        ids::API_DISCOVERY => "apiDiscovery",
         ids::ADAPTIVE => "ddosProtection",
         _ => return None,
     })
@@ -102,7 +103,7 @@ fn needs_of(plugin: &str) -> Needs {
             n.response_body = true;
         }
         ids::ADAPTIVE => n.response_headers = true,
-        ids::LOGIN_PROTECTION => {
+        ids::LOGIN_PROTECTION | ids::API_DISCOVERY => {
             n.request_body = true;
             n.response_headers = true;
         }
@@ -913,6 +914,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(l) = s.login_protection.as_ref().filter(|l| on(l.enabled)) {
         b.login(l);
     }
+    if s.api_discovery.as_ref().is_some_and(|p| on(p.enabled)) {
+        b.push(ids::API_DISCOVERY, &ApiDiscoveryIr {});
+    }
     if let Some(p) = s.bot_protection.as_ref().filter(|p| on(p.enabled)) {
         b.bots(p, docs);
     }
@@ -991,6 +995,7 @@ mod tests {
                 {"name": "hosting", "asns": [64496, 4294967295_i64], "action": "score", "score": 3}
             ]},
             "tlsFingerprint": {"rules": [{"name": "tools", "ja4": ["t13d1516h2_*", "none"], "action": "tag", "tag": "tool"}]},
+            "apiDiscovery": {},
             "botProtection": {"rules": [
                 {"name": "search", "userAgents": ["Examplebot"], "asns": [64496], "action": "allow"},
                 {"name": "tools", "signs": ["tool", "fakeBrowser"], "action": "challenge"}
@@ -1031,6 +1036,7 @@ mod tests {
                 ids::GEO,
                 ids::TLS_FINGERPRINT,
                 ids::LOGIN_PROTECTION,
+                ids::API_DISCOVERY,
                 ids::BOT_PROTECTION,
                 ids::ADAPTIVE
             ]

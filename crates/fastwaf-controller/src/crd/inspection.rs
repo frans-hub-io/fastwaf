@@ -813,6 +813,16 @@ pub struct LoginLimitSpec {
     pub score: Option<i64>,
 }
 
+/// `apiDiscovery`: every pod keeps the endpoints it sees in memory, with the names and types of
+/// parameters and body members but without values; `fastwaf apis` reads them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiDiscoverySpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
 /// `botProtection`: rules for automated clients. The first rule that matches a request acts.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -44,6 +44,15 @@ spec:
                 description: Settings that more specific policies may override.
                 nullable: true
                 properties:
+                  apiDiscovery:
+                    description: Records the endpoints of the API from its traffic.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                    type: object
                   audit:
                     description: Audit sampling.
                     nullable: true
@@ -2641,6 +2650,15 @@ spec:
                 description: Settings that win over every more specific policy.
                 nullable: true
                 properties:
+                  apiDiscovery:
+                    description: Records the endpoints of the API from its traffic.
+                    nullable: true
+                    properties:
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                    type: object
                   audit:
                     description: Audit sampling.
                     nullable: true

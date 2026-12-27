@@ -472,8 +472,9 @@ impl Transaction {
                 g.on_outcome(route.as_deref().unwrap_or(""), head.status, latency);
             }
         }
+        let documented = policy.api.is_some().then(|| self.operation_id().is_some());
         for v in &mut self.visits {
-            v.on_response(head);
+            v.on_response(head, documented);
         }
         self.visits.clear();
         state.progress = Progress::Done;

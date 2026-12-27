@@ -113,8 +113,17 @@ pub trait GuardVisit: Send + Sync {
     fn wants_body(&self) -> bool;
     /// The text fields of a parsed body with their JSON pointers or form names.
     fn on_body(&mut self, fields: &[(&[u8], &[u8])]) -> GuardDecision;
-    /// The response head of the backend.
-    fn on_response(&mut self, head: &ResponseHead<'_>);
+    /// True when the visit wants the shape of a JSON body.
+    fn wants_shape(&self) -> bool {
+        false
+    }
+    /// The shape of a complete JSON body.
+    fn on_shape(&mut self, shape: &crate::shape::Shape) {
+        let _ = shape;
+    }
+    /// The response head of the backend. `documented` tells whether the OpenAPI documents of
+    /// the policy describe the request; `None` when it has none.
+    fn on_response(&mut self, head: &ResponseHead<'_>, documented: Option<bool>);
     /// A check refused the request; the backend never saw it.
     fn on_refused(&mut self);
 }

@@ -316,7 +316,7 @@ impl GuardVisit for Attempt {
         decision
     }
 
-    fn on_response(&mut self, head: &ResponseHead<'_>) {
+    fn on_response(&mut self, head: &ResponseHead<'_>, _documented: Option<bool>) {
         let failed = self.endpoint().is_some_and(|e| {
             e.ir.failure_statuses.contains(&head.status)
                 || head.headers.first(b"location").is_some_and(|to| {

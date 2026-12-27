@@ -18,6 +18,7 @@ fastwaf <command>
 | `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
+| `fastwaf apis` | list the endpoints that `apiDiscovery` recorded, or draft an OpenAPI document |
 | `fastwaf watch` | print requests as they are decided, allowed ones included, from every pod |
 | `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
 | `fastwaf crd` | print the CustomResourceDefinitions |
@@ -372,6 +373,18 @@ Prints one line per request from every data-plane and gateway proxy pod until it
 [Watch traffic live](../operations/watch.md). Pods that start later are added. `-o json` prints one object per request
 with the pod's name. Colors are off when the output is not a terminal or `NO_COLOR` is set. Exit code 0 when
 interrupted, 1 when the pods cannot be listed or none runs.
+
+## fastwaf apis
+
+```sh
+fastwaf apis [--route TEXT] [--undocumented] [--open] [-o table|json|openapi] [--add FILE]... [--offline] \
+  [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+```
+
+Lists the endpoints that policies with `apiDiscovery` recorded in all data-plane and gateway proxy pods, see
+[API discovery](../guides/api-discovery.md). `-o openapi` writes a draft of an OpenAPI 3.1 document for one route.
+`--add` also counts an earlier `-o json` output, and with `--offline` only such files are read. Exit code 1 when no pod
+can be read or the document cannot be made.
 
 ## fastwaf mcp
 

@@ -46,11 +46,11 @@ use std::collections::BTreeMap;
 use fastwaf_ir::Level;
 
 use crate::crd::{
-    AiTrafficSpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec, BotChallengeSpec,
-    BotProtectionSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec, ExclusionSpec, GeoSpec,
-    GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec,
-    LoginProtectionSpec, McpSpec, MultipartLimitsSpec, NormalizationSpec, OpenApiSpec,
-    PayloadCaptureSpec, PolicySettings, ProtocolsSpec, ResponseInspectionSpec,
+    AiTrafficSpec, ApiDiscoverySpec, AuditSpec, BlockResponseSpec, BodyLimitsSpec,
+    BotChallengeSpec, BotProtectionSpec, DdosProtectionSpec, DecompressionSpec, DlpSpec,
+    ExclusionSpec, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JsonLimitsSpec, LeaksSpec,
+    LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec, MultipartLimitsSpec, NormalizationSpec,
+    OpenApiSpec, PayloadCaptureSpec, PolicySettings, ProtocolsSpec, ResponseInspectionSpec,
     ResponseValidationSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
     VirtualPatchOverridesSpec, WebSocketSpec,
 };
@@ -200,6 +200,11 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings) {
             set(&mut d.per_account, &s.per_account);
             set(&mut d.per_endpoint, &s.per_endpoint);
         },
+    );
+    deep(
+        &mut dst.api_discovery,
+        &src.api_discovery,
+        |d: &mut ApiDiscoverySpec, s| set(&mut d.enabled, &s.enabled),
     );
     deep(
         &mut dst.bot_protection,

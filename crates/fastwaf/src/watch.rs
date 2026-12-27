@@ -24,7 +24,7 @@ use crate::mcp::cluster::{ClusterOptions, client};
 use crate::tooling::printable;
 
 /// Pods that inspect traffic.
-const PODS: &str = "app.kubernetes.io/component in (dataplane, gateway-proxy)";
+pub(crate) const PODS: &str = "app.kubernetes.io/component in (dataplane, gateway-proxy)";
 /// How often new pods are looked for.
 const RESCAN: Duration = Duration::from_secs(5);
 /// How soon a stream that ended is opened again.
@@ -319,7 +319,7 @@ fn json(pod: &str, line: &str) -> Option<String> {
     serde_json::to_string(&v).ok()
 }
 
-fn running(pod: &Pod) -> Option<String> {
+pub(crate) fn running(pod: &Pod) -> Option<String> {
     let phase = pod.status.as_ref()?.phase.as_deref()?;
     (phase == "Running" && pod.metadata.deletion_timestamp.is_none())
         .then(|| pod.metadata.name.clone())
