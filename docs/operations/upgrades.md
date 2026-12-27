@@ -67,7 +67,8 @@ and replace them while the controller is stopped: the data plane and the gateway
     ```
 
 5. Upgrade the chart. It starts the new controller.
-6. Check that every policy has `Programmed=True`. With a GitOps tool, pause it from step 4 until the converted manifests are
+6. Check that every policy has `Programmed=True`. An object that was forgotten in step 4 stops every change of the
+   configuration; the controller names it in its log. With a GitOps tool, pause it from step 4 until the converted manifests are
    merged.
 
 ### From 0.2 to 0.3

@@ -36,6 +36,11 @@ be read but no longer written. See
 - Renamed: `webhooks.endpoints[].secret` to `mountedSecret`, `protocols.websocket` to `webSocket`, `clientIp` of
   `FastWafInstallation` to `clientAddress`, and `subject` of `FastWafConsoleAccess` has a `kind` and a `name`.
 
+### Fixed
+
+- The status of a `FastWafInstallation` says that its settings are in force only after they were applied.
+- Objects that the controller cannot read are named in its log; before, only its readiness showed that something was wrong.
+
 ### Performance
 
 - The country and the network of recent client addresses are kept in memory instead of being looked up for every request.

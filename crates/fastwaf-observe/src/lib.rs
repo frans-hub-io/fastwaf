@@ -57,9 +57,10 @@ pub const SCOPE: &str = "fastwaf";
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Filter used when `RUST_LOG` is not set: `info`, and the OpenTelemetry SDK's own
-/// diagnostics (export errors) from `warn`.
-pub const DEFAULT_FILTER: &str =
-    "info,opentelemetry=warn,opentelemetry_sdk=warn,opentelemetry_otlp=warn";
+/// diagnostics (export errors) from `warn`. The Kubernetes client writes whole answers it cannot
+/// read as warnings; the controller names the objects itself.
+pub const DEFAULT_FILTER: &str = "info,opentelemetry=warn,opentelemetry_sdk=warn,\
+     opentelemetry_otlp=warn,kube_client::client=error";
 
 /// Targets whose events never go to OTLP logs: the exporter's own stack, so an export problem
 /// cannot feed on itself.

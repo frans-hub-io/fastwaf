@@ -7077,9 +7077,6 @@ spec:
                     source:
                       default: Explicit
                       description: "`Explicit` (named in `virtualPatchRefs`) or `Default` (installed with FastWAF)."
-                      enum:
-                      - Explicit
-                      - Default
                       type: string
                     version:
                       description: Pack version.

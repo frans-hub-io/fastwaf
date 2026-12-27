@@ -550,7 +550,7 @@ async fn http_checks(admin: &Client) {
         (
             "a backend timeout above the request timeout",
             json!({"timeouts": {"request": "1ms", "backendRequest": "2ms"}}),
-            "backendRequestMs must not exceed",
+            "backendRequest must not exceed",
         ),
         (
             "an unknown relaxation",
@@ -1051,6 +1051,7 @@ async fn envtest_suite() {
             crds.join("fastwaf-gateway-listenerpolicies.yaml"),
             crds.join("fastwaf-gateway-listeneroverrides.yaml"),
             crds.join("fastwaf-gateway-proxyconfigs.yaml"),
+            crds.join("fastwaf-gateway-routepolicies.yaml"),
         ],
     )
     .await;
@@ -1282,7 +1283,7 @@ async fn envtest_suite() {
             None,
             Some(json!({"idleTimeout": "999ms"})),
         ),
-        "idleTimeoutMs",
+        "idleTimeout",
     )
     .await;
     rejected(
