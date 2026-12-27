@@ -210,3 +210,76 @@ fn entries_that_say_nothing_clear_are_refused() {
         assert!(try_policy(&registry(), vec![object(ids::PAGE_SCRIPTS, &ir)], |_| {}).is_err());
     }
 }
+
+#[test]
+fn each_base_of_the_page_counts() {
+    let app = "<script src=/assets/app.js></script>";
+    let evil = "https://evil.example/assets/app.js";
+    assert_eq!(
+        unlisted(&format!(
+            "<!--<base href='/'>--><base href='https://evil.example/'>{app}"
+        )),
+        [evil]
+    );
+    assert_eq!(
+        unlisted("<base href='https://evil.example/'><script src='https:/assets/app.js'></script>"),
+        [evil]
+    );
+    assert_eq!(
+        unlisted(&format!("<base href='&#47;&#47;evil.example/'>{app}")),
+        ["unreadable"]
+    );
+    let many: String = (0..9).map(|n| format!("<base href='/{n}/'>")).collect();
+    assert_eq!(unlisted(&format!("{many}{app}")), ["unreadable"]);
+}
+
+#[test]
+fn a_page_is_read_as_a_browser_reads_it() {
+    let p = waf(&json!({}));
+    let reported = |head: &[(&str, &str)], body: &[u8]| {
+        let (mut tx, _) = request(&p, "GET", "/checkout/pay", &[], None);
+        let (a, b) = body.split_at(1);
+        respond(&mut tx, 200, head, &[a, b]);
+        found(&tx)
+            .into_iter()
+            .map(|(_, source)| source)
+            .collect::<Vec<_>>()
+    };
+    let evil = b"<script src=//evil.example/x.js></script>";
+    let source = ["https://evil.example/x.js"];
+    let html = "text/html";
+    let xhtml = "application/xhtml+xml";
+    for (kind, body) in [
+        ("text/html; charset=unicode", &b"<p>"[..]),
+        ("text/html; charset=UTF-16", b"<p>"),
+        (html, b"\xff\xfe<\0p\0>\0"),
+        (
+            html,
+            b"<meta charset=iso-2022-jp><scr\x1b(Bipt src=//evil.example/x.js>",
+        ),
+        (xhtml, b"<html><h:script src='//evil.example/x.js'/></html>"),
+        (
+            xhtml,
+            b"<!DOCTYPE html [<!ENTITY e '&#60;script/>'>]><p>&e;</p>",
+        ),
+        (xhtml, b"<\0h\0t\0m\0l\0>\0"),
+    ] {
+        assert_eq!(
+            reported(&[("content-type", kind)], body),
+            ["unreadable"],
+            "{kind}"
+        );
+    }
+    for ok in [
+        "text/html; charset=windows-1251",
+        "text/html; charset=\"utf-8\"",
+    ] {
+        assert!(
+            reported(&[("content-type", ok)], b"<p>\x1b</p>").is_empty(),
+            "{ok}"
+        );
+    }
+    let two = [("content-type", "text/plain"), ("content-type", html)];
+    assert_eq!(reported(&two, evil), source);
+    assert_eq!(reported(&[("content-type", "*/*")], evil), source);
+}

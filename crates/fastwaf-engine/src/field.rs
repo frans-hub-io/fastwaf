@@ -12,7 +12,7 @@ use crate::normalize::parse_args;
 /// The spellings of a field given as a JSON pointer or a form name.
 pub(crate) struct Names {
     pointer: Vec<String>,
-    forms: [String; 2],
+    forms: [String; 3],
 }
 
 /// Pairs of a form that are looked at; the limits of the policy apply before.
@@ -32,7 +32,7 @@ impl Names {
             nested.push(']');
         }
         Names {
-            forms: [pointer.join("/"), nested],
+            forms: [pointer.join("/"), pointer.join("."), nested],
             pointer,
         }
     }
@@ -44,19 +44,12 @@ impl Names {
             .any(|f| f.as_bytes().eq_ignore_ascii_case(name))
     }
 
-    /// Adds the values in `raw`, read as JSON or else as a form; false when it is neither.
+    /// Adds the values in `raw`, read as JSON documents and as a form, since the backend may take
+    /// it for either; false when it is neither.
     pub(crate) fn values(&self, raw: &[u8], out: &mut Values) -> bool {
         let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
-        if matches!(text.trim_ascii_start().first(), Some(b'{' | b'[')) {
-            let mut de = serde_json::Deserializer::from_slice(text);
-            let seek = Seek {
-                path: &self.pointer,
-                out: &mut *out,
-            };
-            if seek.deserialize(&mut de).is_ok() {
-                return true;
-            }
-        }
+        let json = matches!(text.trim_ascii_start().first(), Some(b'{' | b'['))
+            && self.documents(text, out);
         let mut found = false;
         for a in parse_args(raw, MAX_PAIRS).unwrap_or_default() {
             if self.has(&a.name) {
@@ -64,7 +57,24 @@ impl Names {
                 out.add(&String::from_utf8_lossy(&a.value));
             }
         }
-        found || is_form(raw) && raw.contains(&b'=')
+        json || found && maybe_form(raw) || is_form(raw) && raw.contains(&b'=')
+    }
+
+    /// Adds the values in one JSON document or several; false when one cannot be read.
+    fn documents(&self, text: &[u8], out: &mut Values) -> bool {
+        let mut de = serde_json::Deserializer::from_slice(text);
+        loop {
+            let seek = Seek {
+                path: &self.pointer,
+                out: &mut *out,
+            };
+            if seek.deserialize(&mut de).is_err() {
+                return false;
+            }
+            if de.end().is_ok() {
+                return true;
+            }
+        }
     }
 }
 
@@ -72,7 +82,7 @@ impl Names {
 #[derive(Default)]
 pub(crate) struct Values {
     pub(crate) all: Vec<String>,
-    /// There were more.
+    /// There were more, or one that is no text, number or boolean.
     pub(crate) more: bool,
 }
 
@@ -104,6 +114,12 @@ pub(crate) fn is_form(raw: &[u8]) -> bool {
             .trim_ascii_end()
             .iter()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/?[]%".contains(b))
+}
+
+/// Whether `raw` can be a form of a client that escapes less than it should.
+fn maybe_form(raw: &[u8]) -> bool {
+    let odd = |b: &u8| *b < b' ' || br#""<>{}\"#.contains(b);
+    !raw.trim_ascii_end().iter().any(odd)
 }
 
 /// Collects the scalars at `path`; a list stands for each of its items.
@@ -178,6 +194,7 @@ impl<'de> Visitor<'de> for Seek<'_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
         let Seek { path, out } = self;
+        out.more |= path.is_empty();
         while let Some(key) = map.next_key::<String>()? {
             match path.split_first() {
                 Some((first, rest)) if first.eq_ignore_ascii_case(&key) => {
@@ -221,6 +238,31 @@ mod tests {
             get(&n, br#"{"user": {"email": "a"}, "p": "x=y", "\ud800": 1}"#),
             is("a", false)
         );
+        for (body, want) in [
+            (r#"{"user":{"email":"a"},"p":"&user[email]=b&"}"#, "a|b"),
+            (r#"{"user":{"email":"a"},"p":"&user.email=b&"}"#, "a|b"),
+            (r#"{"user":{"email":"a"}}&user[email]=b"#, "a|b"),
+            (
+                "{\"user\":{\"email\":\"a\"}}\n{\"user\":{\"email\":\"b\"}}",
+                "a|b",
+            ),
+        ] {
+            assert_eq!(get(&n, body.as_bytes()).0, want, "{body}");
+        }
+        assert_eq!(
+            get(
+                &n,
+                br#"{"\ud800":1,"user":{"email":"b"},"y":"&user/email=a&"}"#
+            ),
+            is("a", false)
+        );
+        assert_eq!(
+            get(&n, "user.email=a&n=\u{430} b".as_bytes()),
+            is("a", true)
+        );
+        let mut v = Values::default();
+        n.values(br#"{"user":{"email":{"$ne":"x"}}}"#, &mut v);
+        assert!(v.more);
         assert_eq!(get(&n, b"{broken"), is("", false));
         assert_eq!(get(&n, b"\0\x01=\x02"), is("", false));
         let n = Names::new("/id");

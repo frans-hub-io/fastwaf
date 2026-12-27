@@ -4,11 +4,13 @@
 //! only name an endpoint the rule has, and every proxy with the same key reads it the same way.
 //! When the endpoint is gone or cannot be reached, another one takes over with a new cookie.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use arc_swap::ArcSwap;
 use aws_lc_rs::hmac;
 use http::header::{HeaderMap, HeaderValue};
 
@@ -34,6 +36,14 @@ pub struct SessionAffinity {
     key: Arc<hmac::Key>,
     max_age: Option<Duration>,
     same_site: SameSite,
+    known: Arc<ArcSwap<Vec<Known>>>,
+}
+
+/// The endpoints of a backend by what the cookie says for them.
+#[derive(Clone)]
+struct Known {
+    endpoints: Arc<Vec<SocketAddr>>,
+    by_tag: Arc<HashMap<String, SocketAddr>>,
 }
 
 impl fmt::Debug for SessionAffinity {
@@ -66,6 +76,7 @@ impl SessionAffinity {
             key: Arc::new(hmac::Key::new(hmac::HMAC_SHA256, key)),
             max_age,
             same_site,
+            known: Arc::default(),
         })
     }
 
@@ -81,14 +92,39 @@ impl SessionAffinity {
         backends: &'a [WeightedBackend],
     ) -> Option<(&'a WeightedBackend, SocketAddr)> {
         let (_, value) = cookies(headers).find(|(n, v)| *n == self.cookie && v.len() == 32)?;
+        let known = self.known(backends);
+        let mut known = known.iter();
         backends.iter().filter(|b| b.weight > 0).find_map(|b| {
-            let BackendTarget::Backend(backend) = &b.target else {
+            let BackendTarget::Backend(_) = &b.target else {
                 return None;
             };
-            let endpoints = backend.endpoints();
-            let addr = endpoints.iter().find(|a| self.tag(**a) == value)?;
-            Some((b, *addr))
+            Some((b, *known.next()?.by_tag.get(value)?))
         })
+    }
+
+    /// The endpoints of the backends in use, in their order. The tags are made once per list of
+    /// endpoints.
+    fn known(&self, backends: &[WeightedBackend]) -> Arc<Vec<Known>> {
+        let of = |b: &WeightedBackend| match &b.target {
+            BackendTarget::Backend(backend) if b.weight > 0 => Some(backend.endpoints()),
+            _ => None,
+        };
+        let now: Vec<_> = backends.iter().filter_map(of).collect();
+        let old = self.known.load_full();
+        let same = |(e, k): (&Arc<Vec<SocketAddr>>, &Known)| Arc::ptr_eq(e, &k.endpoints);
+        if now.len() == old.len() && now.iter().zip(old.iter()).all(same) {
+            return old;
+        }
+        let new = now.into_iter().map(|endpoints| {
+            let made = old.iter().find(|k| Arc::ptr_eq(&k.endpoints, &endpoints));
+            made.cloned().unwrap_or_else(|| Known {
+                by_tag: Arc::new(endpoints.iter().map(|a| (self.tag(*a), *a)).collect()),
+                endpoints,
+            })
+        });
+        let new = Arc::new(new.collect::<Vec<_>>());
+        self.known.store(Arc::clone(&new));
+        new
     }
 
     /// The cookie for `addr`.

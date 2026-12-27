@@ -98,7 +98,7 @@ async fn the_service_decides_and_names_the_user() {
     .await;
     let (p, seen) = start(Script::Buffered(1000), external(&auth)).await;
     let request = "POST /cart?a=1 HTTP/1.1\r\nHost: shop.example\r\nConnection: close\r\nCookie: s=1\r\n\
-        X-User: root\r\nX-Original-URL: http://evil/\r\nX-Forwarded-Uri: /public\r\nX-Forwarded-User: root\r\n\
+        X-User: root\r\nX_User: root\r\nX-Original-URL: http://evil/\r\nX-Forwarded-Uri: /public\r\nX-Forwarded-User: root\r\n\
         X-Team: blue\r\nX-Secret: 7\r\nContent-Length: 4\r\n\r\nbody";
     let r = p.exchange(request.as_bytes()).await;
     assert!(r.ends_with("ok"), "{r}");
@@ -106,7 +106,7 @@ async fn the_service_decides_and_names_the_user() {
     assert!(lower.contains("set-cookie: s=2") && lower.contains("cache-control: no-store"));
     let got = seen.requests().remove(0).to_lowercase();
     assert!(
-        got.contains("x-user: alice") && !got.contains("x-user: root"),
+        got.contains("x-user: alice") && !got.contains("root"),
         "{got}"
     );
     assert!(!got.contains("x-other") && got.ends_with("body"), "{got}");
@@ -319,7 +319,7 @@ async fn a_session_stays_with_its_endpoint() {
     let mut moved = 0;
     for s in &sessions {
         let mut last = String::new();
-        for _ in 0..8 {
+        for _ in 0..60 {
             last = p.exchange(&get("/", &format!("Cookie: {s}\r\n"))).await;
             if last.ends_with("ok") {
                 break;

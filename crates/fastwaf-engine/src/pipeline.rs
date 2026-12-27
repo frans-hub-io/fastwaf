@@ -83,9 +83,9 @@ use crate::exclusions::ExclusionContext;
 use crate::json::{Event, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer};
 use crate::multipart::{MultipartError, MultipartLimits, MultipartParser, Part, PartKind};
 use crate::normalize::{
-    Arg, BodyKind, Cookie, MediaType, NormalizedPath, PathIssues, alternate_path,
-    check_header_limits, check_protocol, decode_canonical, normalize_path, parse_args,
-    parse_cookies, split_path_query,
+    Arg, BodyKind, Cookie, MediaType, NormalizedPath, PathIssues, check_header_limits,
+    check_protocol, decode_canonical, normalize_path, other_paths, parse_args, parse_cookies,
+    split_path_query,
 };
 use crate::policy::CompiledPolicy;
 use crate::ratelimit::retry_after_seconds;
@@ -535,7 +535,7 @@ fn blank_vendor_cookies(pairs: &mut HeadPairs<'_>, op: Option<&CompiledOperation
 }
 
 /// The virtual-patch selection for this request's scope facts (step 2): the method and the
-/// method-override header values, the normalized path and its alternate form.
+/// method-override header values, the normalized path and its other readings.
 fn scope_selection(
     policy: &CompiledPolicy,
     head: &RequestHead<'_>,
@@ -546,9 +546,9 @@ fn scope_selection(
         methods.extend(head.headers.get_all(name.as_bytes()));
     }
     let canonical = path.map_or("/", |p| p.canonical.as_str());
-    let alternate = path.and_then(alternate_path);
+    let others = path.map(other_paths).unwrap_or_default();
     let mut paths: Vec<&str> = vec![canonical];
-    paths.extend(alternate.as_deref());
+    paths.extend(others.iter().map(String::as_str));
     policy.patches.scoped_selection(&methods, &paths)
 }
 
@@ -687,6 +687,7 @@ pub struct Transaction {
     body_limit: u64,
     /// Body bytes received.
     body_seen: u64,
+    body_decoded: u64,
     /// Pipeline step in progress, for the decision trace.
     cur_step: detail::TraceStep,
     /// The step the failure mode was set in.
@@ -794,6 +795,7 @@ impl Transaction {
             content_length: None,
             body_limit: 0,
             body_seen: 0,
+            body_decoded: 0,
             cur_step: detail::TraceStep::Route,
             failure_step: None,
             limits: limits::LimitState::default(),
@@ -1411,12 +1413,12 @@ impl Transaction {
             return false;
         }
         let path = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
-        let alternate = self.path.as_ref().and_then(alternate_path);
+        let others = self.path.as_ref().map(other_paths).unwrap_or_default();
         let req = StaticRequest {
             client_ip: head.client_ip,
             method: head.method,
             path,
-            alternate_path: alternate.as_deref(),
+            other_paths: &others,
             resolved: self
                 .path
                 .as_ref()
@@ -1721,7 +1723,8 @@ impl Transaction {
                 request_id: &self.meta.request_id,
                 method: &view.method,
                 path,
-                alternate_path: None,
+                other_paths: &[],
+                body_bytes: 0,
                 path_resolved: self.path_resolved(),
                 authority: &view.authority,
                 headers: &view.headers,
@@ -1992,7 +1995,9 @@ impl Transaction {
         self.cur_step = detail::TraceStep::Limits;
 
         if head.end_of_stream {
-            if !framing.no_body() && !self.skip_inspection && policy.needs.request_body {
+            // Access rules and signatures are checked although an allow rule matched.
+            let wanted = !self.skip_inspection || !self.visits.is_empty();
+            if !framing.no_body() && wanted && policy.needs.request_body {
                 self.uninspected_body = true;
                 self.detail.get_or_insert(BODY_NOT_DELIVERED);
             }
@@ -2020,6 +2025,11 @@ impl Transaction {
         if let Some(cl) = framing.content_length
             && cl > limit
         {
+            if ir.body.oversize_action == OversizeAction::AllowUninspected {
+                let media = head.headers.first(b"content-type");
+                let media = media.and_then(|m| MediaType::parse(m).ok());
+                self.begin_decoders(policy, media.as_ref());
+            }
             return self.oversize("body.contentLength");
         }
         let media = head.headers.first(b"content-type");
@@ -2042,16 +2052,21 @@ impl Transaction {
             .as_ref()
             .map_or(OversizeAction::Block, |p| p.ir.body.oversize_action);
         match action {
-            OversizeAction::Block => self.set_hard(Reason::BodyOversize, 413, code),
-            OversizeAction::AllowUninspected => {
+            OversizeAction::AllowUninspected if !self.must_read_body() => {
                 self.oversize_allowed = true;
                 self.detail.get_or_insert(code);
                 if let Some(policy) = self.policy.clone() {
                     self.guard_field(&policy);
                 }
             }
+            _ => self.set_hard(Reason::BodyOversize, 413, code),
         }
         self.done()
+    }
+
+    /// Whether a decoder decides who may do what by the body, so it cannot pass unread.
+    fn must_read_body(&self) -> bool {
+        self.decoders.iter().any(|d| d.must_read())
     }
 
     fn skip_body(&mut self, limit: u64, code: &'static str) {
@@ -2174,6 +2189,10 @@ impl Transaction {
         let decoder = match parse_content_encoding(headers) {
             Ok(None) => None,
             Ok(Some(coding)) => match dec.mode {
+                DecompressionMode::PassThrough if self.must_read_body() => {
+                    self.set_hard(Reason::ParseError, 400, "body.encodingBlocked");
+                    return Some(self.done());
+                }
                 DecompressionMode::PassThrough => {
                     if self.keep_files {
                         self.set_failure(Reason::InternalError, "fileScan.encoded");
@@ -2195,6 +2214,10 @@ impl Transaction {
                 ))),
             },
             Err(_) => match dec.mode {
+                DecompressionMode::PassThrough if self.must_read_body() => {
+                    self.set_hard(Reason::ParseError, 400, "body.encodingBlocked");
+                    return Some(self.done());
+                }
                 DecompressionMode::PassThrough => {
                     if self.keep_files {
                         self.set_failure(Reason::InternalError, "fileScan.encoded");
@@ -2842,6 +2865,7 @@ impl Transaction {
         }
         let empty = CompiledSchemas::default();
         let decoded = body.decoded;
+        self.body_decoded = decoded;
         let raw_text = body.raw_text;
         let tee = body.tee.take();
         self.raw_body = body.raw.take();

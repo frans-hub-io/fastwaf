@@ -159,6 +159,12 @@ pub trait BodySession: Send {
         false
     }
 
+    /// True when the session decides who may do what: a body that it did not read whole must not
+    /// pass, whatever the policy says about large or compressed bodies.
+    fn must_read(&self) -> bool {
+        false
+    }
+
     /// Decoded bytes the session needs room for: per request, or per part of a message stream.
     /// The engine gives at least its own default.
     fn decoded_bytes(&self) -> usize {

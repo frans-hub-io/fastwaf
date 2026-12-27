@@ -86,6 +86,12 @@ A script can load more scripts in the browser. Set a `Content-Security-Policy` f
 - HTML and XHTML answers are read, compressed ones too, up to 8 MiB, or up to `responseInspection.maxBodyBytes` when the
   policy inspects responses. Nothing in the page is changed.
 - Every `<script` counts, also in a comment. Remove scripts from comments or list them.
+- A script with an address must have nothing between its tags: in an image inside the page a browser runs that text, so
+  FastWAF counts it as a script of its own.
+- A page can hold code outside `<script`: in attributes such as `onclick` and `onerror`, in `javascript:` addresses and in
+  the escaped text of `srcdoc`. FastWAF does not list those. A `Content-Security-Policy` with a `script-src` without
+  `unsafe-inline` stops them in the browser; set it for the same pages.
+- A page in an encoding whose tags are not plain ASCII, such as UTF-16, is reported as `unreadable`.
 - Blocks of data, such as `application/ld+json`, do not count.
 - A script inside the page that differs each time, for example with a customer number in it, cannot be listed by its hash.
   Put the data into a block of type `application/json` and keep the script the same.

@@ -1,7 +1,7 @@
 //! The paths a plugin is configured for.
 //!
 //! Servers differ in how they read a path: many ignore the case, drop `;` parameters or decode
-//! `%2F`. A plugin therefore compares both paths in the most lenient form.
+//! `%2F`. A plugin therefore compares all readings in the most lenient form.
 
 use fastwaf_engine::normalize::path::decode_canonical;
 
@@ -47,6 +47,11 @@ impl Endpoints {
             }
         };
         Endpoints(paths.iter().map(entry).collect())
+    }
+
+    /// Whether one of the readings of the path is an endpoint.
+    pub(crate) fn covers(&self, tx: &fastwaf_core::TxView<'_>) -> bool {
+        self.contains(tx.path) || tx.other_paths.iter().any(|p| self.contains(p.as_bytes()))
     }
 
     pub(crate) fn contains(&self, path: &[u8]) -> bool {

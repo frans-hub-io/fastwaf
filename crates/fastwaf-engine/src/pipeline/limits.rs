@@ -68,6 +68,12 @@ pub(super) enum LimitFlow {
 const MAX_FILE_WAIT: std::time::Duration = std::time::Duration::from_secs(65);
 
 impl Transaction {
+    /// How other servers may read the path.
+    pub(super) fn other_paths(&self) -> Vec<String> {
+        let path = self.path.as_ref();
+        path.map(crate::normalize::other_paths).unwrap_or_default()
+    }
+
     /// Calls `f` with the head as guards, limit keys and decoders see it.
     pub(super) fn with_facts<T>(
         &self,
@@ -79,10 +85,7 @@ impl Transaction {
             .iter()
             .map(|a| (&a.name[..], &a.value[..]))
             .collect();
-        let alternate = self
-            .path
-            .as_ref()
-            .and_then(crate::normalize::alternate_path);
+        let others = self.other_paths();
         f(&HeadFacts {
             tx: TxView {
                 request_id: &self.meta.request_id,
@@ -91,7 +94,8 @@ impl Transaction {
                     .path
                     .as_ref()
                     .map_or(&b"/"[..], |p| p.canonical.as_bytes()),
-                alternate_path: alternate.as_deref().map(str::as_bytes),
+                other_paths: &others,
+                body_bytes: 0,
                 path_resolved: self.path_resolved(),
                 authority: head.authority,
                 headers: head.headers,

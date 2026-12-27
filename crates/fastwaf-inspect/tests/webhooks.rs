@@ -291,3 +291,29 @@ fn a_time_must_be_signed() {
     let e = try_policy(&registry(), vec![object(ids::WEBHOOKS, &ir)], |_| {}).unwrap_err();
     assert!(e[0].contains("not signed"), "{e:?}");
 }
+
+#[test]
+fn signatures_with_two_secrets_are_one_delivery() {
+    let p = waf("rotated", &json!({"type": "stripe"}), &json!({}));
+    let t = now();
+    let sign = |key: &[u8]| hex(&mac(key, &[format!("{t}.").as_bytes(), BODY]));
+    let (new, old) = (sign(b"new-secret"), sign(b"old-secret"));
+    let ask = |value: String| {
+        let (mut tx, v) = send(&p, &[("stripe-signature", &value)], BODY);
+        answer(&mut tx, 200);
+        v.reason
+    };
+    assert_eq!(ask(format!("t={t},v1={new},v1={old}")), Reason::Allowed);
+    for again in [format!("t={t},v1={old}"), format!("t={t},v1={new}")] {
+        assert_eq!(ask(again), Reason::AccessDenied);
+    }
+}
+
+#[test]
+fn a_path_parameter_does_not_hide_an_endpoint() {
+    let p = waf("parameter", &plain(), &json!({}));
+    for path in ["/hook;%2Fx", "/hook;x", "/hook;%5Cx", "/x/..;/hook"] {
+        let v = request(&p, "POST", path, &[], Some(BODY)).1;
+        assert_eq!(v.reason, Reason::Unauthenticated, "{path}");
+    }
+}

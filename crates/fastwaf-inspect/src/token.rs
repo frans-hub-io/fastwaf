@@ -1,6 +1,7 @@
 //! Tokens of callers: a JSON Web Token counts only when its signature verifies against the
 //! policy's keys and it is valid now, for an accepted issuer and audience.
 
+use std::borrow::Cow;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
@@ -134,6 +135,22 @@ pub(crate) fn single<'a>(headers: &'a HeaderList, name: &'a str) -> Option<&'a [
     let mut all = headers.get_all(name.as_bytes());
     let first = all.next()?;
     all.next().is_none().then_some(first)
+}
+
+/// A credential without what does not change its meaning: spaces around it, and for
+/// `Authorization` the letter case of the scheme and the number of spaces after it.
+pub(crate) fn credential<'a>(name: &str, value: &'a [u8]) -> Cow<'a, [u8]> {
+    let value = value.trim_ascii();
+    if !name.ends_with("authorization") {
+        return Cow::Borrowed(value);
+    }
+    let Some(end) = value.iter().position(u8::is_ascii_whitespace) else {
+        return Cow::Borrowed(value);
+    };
+    let mut out = value[..end].to_ascii_lowercase();
+    out.push(b' ');
+    out.extend_from_slice(value[end..].trim_ascii());
+    Cow::Owned(out)
 }
 
 /// The header was sent more than once.

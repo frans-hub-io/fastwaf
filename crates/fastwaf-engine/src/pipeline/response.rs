@@ -384,6 +384,7 @@ impl Transaction {
     fn with_view<T>(&mut self, f: impl FnOnce(&TxView<'_>) -> T) -> Option<T> {
         let view = self.view.take()?;
         let op = self.operation_id().map(str::to_owned);
+        let others = self.other_paths();
         let path = self
             .path
             .as_ref()
@@ -392,7 +393,8 @@ impl Transaction {
             request_id: &self.meta.request_id,
             method: &view.method,
             path,
-            alternate_path: None,
+            other_paths: &others,
+            body_bytes: self.body_decoded,
             path_resolved: self.path_resolved(),
             authority: &view.authority,
             headers: &view.headers,

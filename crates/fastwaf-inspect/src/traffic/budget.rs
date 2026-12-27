@@ -22,6 +22,10 @@ use serde::de::IgnoredAny;
 
 use crate::endpoints::Endpoints;
 use crate::guard::{invalid_rule, join};
+use crate::token::{credential, single};
+
+/// Most tokens one request counts for: a declared length is no proof of a length.
+const MAX_CHARGE: u64 = 1 << 32;
 
 /// The `llm-budget` plugin.
 pub struct Budgets;
@@ -123,9 +127,18 @@ fn compile(plugin: &'static str, cx: &PluginContext<'_>) -> Result<Arc<Compiled>
     }))
 }
 
+fn hit(b: &BudgetIr) -> GuardHit {
+    GuardHit {
+        rule: format!("{}.{}", ids::LLM_BUDGET, b.name),
+        family: ids::LLM_BUDGET,
+        score: 0,
+        tag: None,
+    }
+}
+
 impl Compiled {
     fn covers(&self, tx: &TxView<'_>) -> bool {
-        self.paths.contains(tx.path) || tx.alternate_path.is_some_and(|p| self.paths.contains(p))
+        self.paths.covers(tx)
     }
 
     /// The counter of the caller. Without the claim or header its address counts.
@@ -140,11 +153,10 @@ impl Compiled {
         };
         let named = match &b.key {
             BudgetKeyIr::ClientIp => None,
-            BudgetKeyIr::Header(h) => tx
-                .headers
-                .first(h.as_bytes())
+            BudgetKeyIr::Header(h) => single(tx.headers, h)
+                .map(|v| credential(h, v))
                 .filter(|v| !v.is_empty())
-                .map(|v| tagged(b'h', &[v])),
+                .map(|v| tagged(b'h', &[&v])),
             BudgetKeyIr::Claim(name) => tx
                 .caller
                 .filter(|c| matches!(c, Caller::Verified(_)))
@@ -172,6 +184,17 @@ impl Compiled {
         }
         let mut decision = GuardDecision::Pass;
         for b in &self.budgets {
+            // Nobody can tell which of several keys the backend takes.
+            let repeated = matches!(&b.key, BudgetKeyIr::Header(h)
+                if head.tx.headers.count(h.as_bytes()) > 1);
+            if repeated && b.block {
+                return GuardDecision::Deny {
+                    hit: hit(b),
+                    reason: Reason::ProtocolViolation,
+                    code: "llm.key",
+                    retry_after: None,
+                };
+            }
             let key = self.key(b, &head.tx, now);
             let shared = self
                 .shared
@@ -181,12 +204,7 @@ impl Compiled {
             if TABLE.used(&key).max(shared.unwrap_or(0)) < b.tokens {
                 continue;
             }
-            let hit = GuardHit {
-                rule: format!("{}.{}", ids::LLM_BUDGET, b.name),
-                family: ids::LLM_BUDGET,
-                score: 0,
-                tag: None,
-            };
+            let hit = hit(b);
             if b.block {
                 return GuardDecision::Deny {
                     hit,
@@ -201,6 +219,7 @@ impl Compiled {
     }
 
     fn charge(&self, keys: &[UsageKey], tokens: u64) {
+        let tokens = tokens.min(MAX_CHARGE);
         let now = now_ms();
         for (b, key) in self.budgets.iter().zip(keys) {
             TABLE.add(key, tokens, now);
@@ -314,7 +333,8 @@ impl ResponseSession for Session {
             .headers
             .first(b"content-length")
             .and_then(|v| std::str::from_utf8(v).ok()?.trim().parse().ok())
-            .unwrap_or(0);
+            .unwrap_or(0)
+            .max(tx.body_bytes);
         self.read.events = head
             .headers
             .first(b"content-type")
@@ -356,6 +376,8 @@ struct Reader {
     bytes: u64,
     /// Events with data.
     parts: u64,
+    /// The answer came to its end.
+    ended: bool,
     found: Option<Found>,
 }
 
@@ -380,6 +402,7 @@ impl Reader {
         if !end {
             return;
         }
+        self.ended = true;
         if self.events {
             self.line();
         } else if !self.skip {
@@ -446,6 +469,11 @@ impl Reader {
     /// What the request used; `asked`: bytes of the request.
     fn tokens(&self, asked: u64) -> u64 {
         match self.found {
+            // The last events tell the whole usage; a client can leave before them.
+            Some(f) if self.events && !self.ended => {
+                let output = f.output.max(self.parts);
+                f.total.max(f.input.saturating_add(output))
+            }
             Some(f) => f.total.max(f.input.saturating_add(f.output)),
             None if self.events => (asked / BYTES_PER_TOKEN).saturating_add(self.parts),
             None => asked.saturating_add(self.bytes) / BYTES_PER_TOKEN,

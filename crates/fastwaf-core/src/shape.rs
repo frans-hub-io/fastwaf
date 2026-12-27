@@ -94,6 +94,47 @@ fn uuid(s: &str) -> bool {
         })
 }
 
+/// Places of IP addresses in text.
+pub fn addresses(s: &str) -> Vec<std::ops::Range<usize>> {
+    let mut out: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut runs = |chars: fn(u8) -> bool, is: fn(&str) -> bool| {
+        let mut at = 0;
+        for run in s.split(|c: char| !(c.is_ascii() && chars(c as u8))) {
+            let start = at + (run.len() - run.trim_start_matches('.').len());
+            let text = run.trim_matches('.');
+            at += run.len();
+            at += s[at..].chars().next().map_or(0, char::len_utf8);
+            let range = start..start + text.len();
+            if is(text)
+                && !out
+                    .iter()
+                    .any(|r| r.start < range.end && range.start < r.end)
+            {
+                out.push(range);
+            }
+        }
+    };
+    runs(
+        |c| c.is_ascii_hexdigit() || c == b':' || c == b'.',
+        |t| {
+            t.bytes().filter(|c| *c == b':').count() > 1
+                && t.bytes().any(|c| c.is_ascii_digit())
+                && t.parse::<std::net::Ipv6Addr>().is_ok()
+        },
+    );
+    runs(
+        |c| c.is_ascii_digit() || c == b'.',
+        |t| {
+            let parts: Vec<&str> = t.split('.').collect();
+            parts
+                .windows(4)
+                .any(|w| w.iter().all(|p| p.len() < 4 && p.parse::<u8>().is_ok()))
+        },
+    );
+    out.sort_by_key(|r| r.start);
+    out
+}
+
 /// True for text that names one thing rather than a kind of things: numbers, dates, UUIDs,
 /// hashes, tokens and addresses.
 pub fn is_identifier(s: &str) -> bool {
@@ -106,6 +147,7 @@ pub fn is_identifier(s: &str) -> bool {
         || digits > 1 && s.len() >= 16 && all(s, |c| c.is_ascii_alphanumeric())
         || digits > 3 && s.len() >= 32
         || uuid(s)
+        || digits > 0 && !addresses(s).is_empty()
 }
 
 fn format_of(s: &str) -> TextFormat {
@@ -426,6 +468,9 @@ mod tests {
             "01JFZK3V9Q8R7T6Y5X4W3V2U1T",
             "a@example.com",
             "%D0%B0",
+            "203.0.113.77.json",
+            "host-203.0.113.77",
+            "2001:db8:12::7",
         ] {
             assert!(is_identifier(id), "{id}");
         }
@@ -440,6 +485,9 @@ mod tests {
         ] {
             assert!(!is_identifier(word), "{word}");
         }
+        let text = "/v1/203.0.113.77.js/é/[2001:db8::7]/1.2.3/a::b";
+        let found: Vec<&str> = addresses(text).into_iter().map(|r| &text[r]).collect();
+        assert_eq!(found, ["203.0.113.77", "2001:db8::7"]);
         assert_eq!(Shape::text("12").integers, 1);
         assert_eq!(Shape::text("-1.5").numbers, 1);
         assert_eq!(Shape::text("true").booleans, 1);

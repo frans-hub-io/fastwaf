@@ -32,8 +32,13 @@ const MAX_FINDINGS: usize = 256;
 const CUT_PATH: usize = 256;
 /// Places where a client was refused that make it a scanner.
 const SCANNER_PLACES: usize = 10;
-/// Different names at one position of a path that make the position a parameter.
+/// Different names at one position of a path that make the position a parameter. Those of the few
+/// clients with most names do not count.
 const MANY_NAMES: usize = 8;
+/// Names at one position that are looked at.
+const MAX_NAMES: usize = 1000;
+/// Paths of requests that a proposal shows.
+const EXAMPLES: usize = 3;
 
 /// Output of `fastwaf tune`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -106,6 +111,8 @@ struct Hit {
 struct Refused {
     policy: String,
     place: Place,
+    /// The path as it was sent.
+    path: String,
     client: String,
     hits: Vec<Hit>,
     threshold: u64,
@@ -121,6 +128,8 @@ pub struct Proposal {
     pub policy: String,
     /// The operation or the path.
     pub place: Place,
+    /// Some of the paths that were refused.
+    pub examples: BTreeSet<String>,
     /// The field, as in `exclusions[].fields`.
     pub field: String,
     /// The rules that matched there.
@@ -163,13 +172,14 @@ fn place(event: &Value) -> Option<Place> {
     if let Some(op) = text("/request/operationId") {
         return Some(Place::Operation(op.to_owned()));
     }
-    let path = text("/request/path").filter(|p| p.len() < CUT_PATH && !p.ends_with('*'))?;
-    Some(Place::Path(
-        path.split('/')
-            .map(|s| if is_identifier(s) { ID } else { s })
-            .collect::<Vec<_>>()
-            .join("/"),
-    ))
+    // Odd characters are no sign of an identifier: such paths are left out.
+    let path = text("/request/path")
+        .filter(|p| p.len() < CUT_PATH && !p.ends_with('*') && !p.contains(['%', '{', '}']))?;
+    let parts: Vec<&str> = path
+        .split('/')
+        .map(|s| if is_identifier(s) { ID } else { s })
+        .collect();
+    Some(Place::Path(parts.join("/")))
 }
 
 /// Array indexes of a body pointer become `*`.
@@ -250,6 +260,7 @@ impl Collector {
         self.refused.push(Refused {
             policy: policy.to_owned(),
             place,
+            path: text("/request/path").unwrap_or_default().to_owned(),
             client,
             hits,
             threshold: e
@@ -260,9 +271,22 @@ impl Collector {
         });
     }
 
-    /// A position of a path with many different names is a parameter.
-    fn name_segments(&mut self) {
-        let mut names: HashMap<(String, usize, String), BTreeSet<String>> = HashMap::new();
+    /// A position of a path with many different names from several clients is a parameter.
+    fn name_segments(&mut self, scanners: &HashSet<String>, min_clients: usize) {
+        // The clients of each name; two are enough to know that it is not from one alone.
+        type Names<'a> = HashMap<String, Vec<&'a str>>;
+        let several = |names: &Names<'_>| {
+            let mut alone: HashMap<&str, usize> = HashMap::new();
+            for c in names.values() {
+                if let [one] = c.as_slice() {
+                    *alone.entry(one).or_default() += 1;
+                }
+            }
+            let mut alone: Vec<usize> = alone.into_values().collect();
+            alone.sort_unstable_by(|a, b| b.cmp(a));
+            let few: usize = alone.iter().take(min_clients.saturating_sub(1)).sum();
+            names.len() - few >= MANY_NAMES
+        };
         let wild = |path: &str, at: usize| {
             path.split('/')
                 .enumerate()
@@ -272,24 +296,36 @@ impl Collector {
         };
         // From the end: `/shops/{name}/items` is found after `/shops/a/items/{name}`.
         for back in 0..16 {
-            names.clear();
+            let mut names: HashMap<(String, usize, String), Names<'_>> = HashMap::new();
             let at = |path: &str| {
                 path.split('/')
                     .count()
                     .checked_sub(back + 1)
                     .filter(|i| *i > 0)
             };
-            for r in &self.refused {
+            for r in self
+                .refused
+                .iter()
+                .filter(|r| !scanners.contains(&r.client))
+            {
                 if let Place::Path(p) = &r.place
                     && let Some(i) = at(p)
                     && let Some(s) = p.split('/').nth(i).filter(|s| !s.is_empty() && *s != ID)
                 {
-                    let set = names.entry((r.policy.clone(), i, wild(p, i))).or_default();
-                    if set.len() < MANY_NAMES {
-                        set.insert(s.to_owned());
+                    let names = names.entry((r.policy.clone(), i, wild(p, i))).or_default();
+                    if names.len() < MAX_NAMES || names.contains_key(s) {
+                        let clients = names.entry(s.to_owned()).or_default();
+                        if clients.len() < 2 && !clients.contains(&r.client.as_str()) {
+                            clients.push(&r.client);
+                        }
                     }
                 }
             }
+            let many: HashSet<_> = names
+                .into_iter()
+                .filter(|(_, n)| several(n))
+                .map(|(k, _)| k)
+                .collect();
             for r in &mut self.refused {
                 if let Place::Path(p) = &mut r.place
                     && let Some(i) = at(p)
@@ -299,7 +335,7 @@ impl Collector {
                 {
                     let w = wild(p, i);
                     let key = (r.policy.clone(), i, w);
-                    if names.get(&key).is_some_and(|n| n.len() == MANY_NAMES) {
+                    if many.contains(&key) {
                         *p = key.2;
                     }
                 }
@@ -309,7 +345,7 @@ impl Collector {
 
     /// The proposals.
     pub fn report(mut self, policy: Option<&str>, min_clients: usize) -> Report {
-        self.name_segments();
+        // Counted before names become parameters: a client that tries many names is a scanner.
         let mut places: HashMap<&str, HashSet<(&str, &Place)>> = HashMap::new();
         for r in &self.refused {
             places
@@ -317,13 +353,16 @@ impl Collector {
                 .or_default()
                 .insert((&r.policy, &r.place));
         }
-        let scanner = |client: &str| {
-            !client.is_empty()
-                && (self.attackers.contains(client)
-                    || places
-                        .get(client)
-                        .is_some_and(|p| p.len() >= SCANNER_PLACES))
-        };
+        let scanners: HashSet<String> = places
+            .iter()
+            .filter(|(c, p)| {
+                !c.is_empty() && (p.len() >= SCANNER_PLACES || self.attackers.contains(**c))
+            })
+            .map(|(c, _)| (*c).to_owned())
+            .collect();
+        drop(places);
+        self.name_segments(&scanners, min_clients);
+        let scanner = |client: &str| scanners.contains(client);
         let of_policy = || {
             self.refused
                 .iter()
@@ -332,7 +371,15 @@ impl Collector {
 
         type Target<'a> = (&'a str, &'a Place, &'a str);
         let mut by_rule: BTreeMap<(Target<'_>, &str), HashSet<&str>> = BTreeMap::new();
-        for r in of_policy().filter(|r| !scanner(&r.client)) {
+        // A pattern without a word of its own would fit every path of that length.
+        let narrow = |p: &Place| match p {
+            Place::Operation(_) => true,
+            Place::Path(p) => {
+                let wild = |s: &str| s == ID || s == NAME;
+                !p.split('/').any(wild) || p.split('/').any(|s| !s.is_empty() && !wild(s))
+            }
+        };
+        for r in of_policy().filter(|r| !scanner(&r.client) && narrow(&r.place)) {
             for h in &r.hits {
                 if let Some(f) = &h.field {
                     by_rule
@@ -348,13 +395,19 @@ impl Collector {
             too_few_clients: pairs - by_rule.len(),
             ..Report::default()
         };
-        let mut found: BTreeMap<Target<'_>, (BTreeSet<String>, usize, HashSet<&str>)> =
-            BTreeMap::new();
+        #[derive(Default)]
+        struct Seen<'a> {
+            rules: BTreeSet<String>,
+            requests: usize,
+            clients: HashSet<&'a str>,
+            examples: BTreeSet<String>,
+        }
+        let mut found: BTreeMap<Target<'_>, Seen<'_>> = BTreeMap::new();
         for (target, rule) in by_rule.keys() {
             found
                 .entry(*target)
                 .or_default()
-                .0
+                .rules
                 .insert((*rule).to_owned());
         }
         for r in of_policy() {
@@ -370,13 +423,16 @@ impl Collector {
                     .field
                     .as_deref()
                     .and_then(|f| Some((f, found.get_mut(&(r.policy.as_str(), &r.place, f))?)))
-                    .filter(|(_, p)| p.0.contains(&h.rule));
+                    .filter(|(_, p)| p.rules.contains(&h.rule));
                 match target {
                     None => left += h.score,
                     Some((f, p)) => {
                         if counted.insert(f) {
-                            p.1 += 1;
-                            p.2.insert(&r.client);
+                            p.requests += 1;
+                            p.clients.insert(&r.client);
+                            if p.examples.len() < EXAMPLES && !r.path.is_empty() {
+                                p.examples.insert(r.path.clone());
+                            }
                         }
                     }
                 }
@@ -387,16 +443,15 @@ impl Collector {
         }
         report.proposals = found
             .into_iter()
-            .map(
-                |((policy, place, field), (rules, requests, clients))| Proposal {
-                    policy: policy.to_owned(),
-                    place: place.clone(),
-                    field: field.to_owned(),
-                    rules,
-                    requests,
-                    clients: clients.len(),
-                },
-            )
+            .map(|((policy, place, field), seen)| Proposal {
+                policy: policy.to_owned(),
+                place: place.clone(),
+                examples: seen.examples,
+                field: field.to_owned(),
+                rules: seen.rules,
+                requests: seen.requests,
+                clients: seen.clients.len(),
+            })
             .collect();
         report
             .proposals
@@ -407,6 +462,25 @@ impl Collector {
 
 fn plural(n: usize, one: &str) -> String {
     format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+/// What a pattern stands for; `None` when the place is no pattern.
+fn wider(p: &Proposal) -> Option<String> {
+    let Place::Path(path) = &p.place else {
+        return None;
+    };
+    let pattern = path.split('/').any(|s| s == ID || s == NAME);
+    let seen: Vec<String> = p
+        .examples
+        .iter()
+        .map(|e| printable(e).to_string())
+        .collect();
+    pattern.then(|| {
+        format!(
+            "{{...}} matches any segment, not only those seen: {}",
+            seen.join(", ")
+        )
+    })
 }
 
 /// The exclusions of each policy as YAML documents.
@@ -431,6 +505,9 @@ pub fn yaml(report: &Report) -> String {
                 Place::Operation(o) => ("operations", o),
                 Place::Path(o) => ("paths", o),
             };
+            if let Some(w) = wider(p) {
+                out.push_str(&format!("      # {w}\n"));
+            }
             out.push_str(&format!(
                 "      - comment: {}\n        ruleIds: [{}]\n        {key}: [{}]\n        fields: [{}]\n",
                 printable_json(yaml_str(&comment)),
@@ -456,6 +533,9 @@ fn text(r: &Report) -> String {
             plural(p.requests, "request"),
             plural(p.clients, "client"),
         ));
+        if let Some(w) = wider(p) {
+            out.push_str(&format!("  {w}\n"));
+        }
     }
     if !r.proposals.is_empty() {
         out.push('\n');
@@ -654,6 +734,43 @@ mod tests {
         let y = yaml(&r);
         assert!(y.contains(r#"ruleIds: ["942100", "942190"]"#), "{y}");
         assert!(y.contains(r#"paths: ["/api/orders/{id}/notes"]"#), "{y}");
+        assert!(y.contains("any segment, not only those seen: /api/orders/100/notes"));
+    }
+
+    #[test]
+    fn a_proposal_does_not_reach_paths_of_another_kind() {
+        let from_three = |path: &str| {
+            let mut c = Collector::default();
+            for n in 0..3 {
+                let f = json!([hit("942100", "/q")]);
+                c.line(&line(n, &format!("198.51.100.{n}"), path, &f));
+            }
+            c.report(None, 3).proposals.len()
+        };
+        for odd in ["/a%20b/c%20d", "/{x}/y", "/1/2", "/12/", "/api/a%20b"] {
+            assert_eq!(from_three(odd), 0, "{odd}");
+        }
+        for ok in ["/", "/a", "/api/12", "/users/a@example.com"] {
+            assert_eq!(from_three(ok), 1, "{ok}");
+        }
+        // One client invents names next to the real one.
+        let mut c = Collector::default();
+        let f = json!([hit("942100", "/q")]);
+        for n in 0..3 {
+            let client = format!("198.51.100.{n}");
+            c.line(&line(n, &client, "/api/orders/notes", &f));
+        }
+        for n in 0..9_u8 {
+            let word = char::from(b'a' + n).to_string().repeat(4);
+            let path = format!("/api/orders/{word}");
+            c.line(&line(100 + usize::from(n), "203.0.113.9", &path, &f));
+        }
+        let r = c.report(None, 3);
+        assert_eq!(r.proposals.len(), 1);
+        assert_eq!(
+            r.proposals[0].place,
+            Place::Path("/api/orders/notes".into())
+        );
     }
 
     #[test]
@@ -697,7 +814,7 @@ mod tests {
     #[test]
     fn many_names_at_one_position_are_a_parameter() {
         let mut c = Collector::default();
-        for n in 0..9_u8 {
+        for n in 0..10_u8 {
             let word = char::from(b'a' + n).to_string().repeat(4);
             c.line(&line(
                 n.into(),

@@ -94,6 +94,43 @@ fn a_stream_that_the_client_leaves_counts() {
 }
 
 #[test]
+fn another_way_to_write_a_key_is_the_same_key() {
+    let p = waf(
+        &registry(),
+        "forms",
+        &json!({"key": {"header": "authorization"}, "tokens": 1}),
+    );
+    let answer = r#"{"usage":{"total_tokens":60}}"#;
+    let mut first = true;
+    for key in ["Bearer sk-1", "bearer sk-1", "BEARER   sk-1 "] {
+        let head = [("authorization", key), ("content-type", "application/json")];
+        let (mut tx, v) = request(&p, "POST", PATH, &head, Some(b"{}"));
+        let want = if first {
+            Reason::Allowed
+        } else {
+            Reason::RateLimited
+        };
+        assert_eq!(v.reason, want, "{key}");
+        if first {
+            let h = headers(&[("content-type", "application/json")]);
+            tx.on_response_headers(&ResponseHead {
+                status: 200,
+                headers: &h,
+            });
+            tx.on_response_body(BodyChunk {
+                data: answer.as_bytes(),
+                end_of_stream: true,
+                last_delivery: true,
+            });
+        }
+        first = false;
+    }
+    let two = [("authorization", "Bearer a"), ("authorization", "Bearer b")];
+    let (_, v) = request(&p, "POST", PATH, &two, Some(b"{}"));
+    assert_eq!(v.status, 403);
+}
+
+#[test]
 fn a_log_budget_lets_through() {
     let p = waf(&registry(), "log", &json!({"block": false, "tokens": 1}));
     let answer = r#"{"usage":{"total_tokens":60}}"#;
@@ -134,4 +171,42 @@ fn shared_counters_see_other_pods() {
         ask(&p, "a", "application/json", &[answer], true).reason,
         Reason::RateLimited
     );
+}
+
+#[test]
+fn an_estimate_uses_what_was_read() {
+    // A stream left after its first event, which knows the input only.
+    let p = waf(&registry(), "early", &json!({}));
+    let start = "data: {\"message\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":1}}}\n\n";
+    let stream = format!("{start}{}", "data: {\"delta\":\"a\"}\n\n".repeat(120));
+    let kind = "text/event-stream";
+    let v = ask(&p, "a", kind, &[&stream], false);
+    assert_eq!(v.reason, Reason::Allowed);
+    assert_eq!(
+        ask(&p, "a", kind, &[&stream], true).reason,
+        Reason::RateLimited
+    );
+    assert_eq!(ask(&p, "b", kind, &[&stream], true).reason, Reason::Allowed);
+    assert_eq!(ask(&p, "b", kind, &[&stream], true).reason, Reason::Allowed);
+
+    // A long request without a declared length and an answer without usage.
+    let p = waf(&registry(), "long", &json!({}));
+    let body = json!({"prompt": "word ".repeat(200)}).to_string();
+    for want in [Reason::Allowed, Reason::RateLimited] {
+        let head = [("x-api-key", "a"), ("content-type", "application/json")];
+        let (mut tx, v) = request(&p, "POST", PATH, &head, Some(body.as_bytes()));
+        assert_eq!(v.reason, want);
+        if want == Reason::Allowed {
+            let h = headers(&[("content-type", "application/json")]);
+            tx.on_response_headers(&ResponseHead {
+                status: 200,
+                headers: &h,
+            });
+            tx.on_response_body(BodyChunk {
+                data: b"{}",
+                end_of_stream: true,
+                last_delivery: true,
+            });
+        }
+    }
 }

@@ -86,6 +86,8 @@ fn a_caller_reaches_only_its_own_objects() {
         "/api;x/users/u2",
         "/api/users/u1;a/..;/u2",
         "/api/users/u1%2F..%2Fu2",
+        "/api/users;%2Fu1/u2",
+        "/api/users;%5Cu1/u2",
     ] {
         let v = get(no);
         assert_eq!(v.action, Action::Block, "{no}");
@@ -476,4 +478,95 @@ fn a_tool_needs_the_rights_of_the_caller() {
         (Some("mcp.toolRule"), 403)
     );
     assert_eq!(call("refund_order", None), (Some("mcp.token"), 401));
+}
+
+#[test]
+fn each_object_a_path_may_name_counts() {
+    let p = guarded(&json!({"rules": [], "enumeration": {
+        "paths": ["/invoices/{id}"], "objects": 3, "periodMs": 60_000, "action": "block"}}));
+    let auth = token(&json!({"sub": "enum-readings"}));
+    let get = |path: &str| ask(&p, "GET", path, &[("authorization", &auth)]).status;
+    let all: Vec<u16> = (1..6)
+        .map(|n| get(&format!("/invoices/9;%2F..%2F{n}")))
+        .collect();
+    assert_eq!(all.last(), Some(&429), "{all:?}");
+}
+
+#[test]
+fn a_body_that_did_not_come_is_no_proof_although_an_allow_rule_matched() {
+    let own = json!([{"claim": "sub", "is": {"field": {"name": "/owner", "optional": true}}}]);
+    let p = policy(
+        &registry(),
+        vec![
+            object(ids::CALLER, &caller()),
+            object(
+                ids::ACCESS_CONTROL,
+                &json!({"rules": [rule("/orders", &[], &own)]}),
+            ),
+        ],
+        |ir| {
+            ir.static_rules = serde_json::from_value(json!([{"name": "office", "action": "allow", "comment": "office", "match": {"sourceCIDRs": ["0.0.0.0/0", "::/0"], "methods": [], "paths": [], "headers": []}}])).expect("rules");
+        },
+    );
+    let auth = token(&json!({"sub": "u1"}));
+    let head = |length| [("authorization", auth.as_str()), ("content-length", length)];
+    let v = ask(&p, "POST", "/orders", &head("20"));
+    assert_eq!(v.action, Action::Block);
+    let v = ask(&p, "POST", "/orders", &head("0"));
+    assert_eq!(v.action, Action::Allow);
+}
+
+#[test]
+fn tools_need_a_body_that_was_read() {
+    let mut ir = json!({"paths": ["/mcp"], "maxBodyBytes": 100_000, "maxBatch": 5,
+        "maxArgumentBytes": 2000, "tools": ["search"]});
+    ir["methods"] = json!(["tools/call"]);
+    let p = policy(
+        &registry(),
+        vec![object(ids::AI_TRAFFIC, &json!({"mcp": ir}))],
+        |ir| {
+            ir.body.max_body_bytes = 1024;
+            ir.body.oversize_action = fastwaf_ir::OversizeAction::AllowUninspected;
+            ir.body.decompression.mode = fastwaf_ir::DecompressionMode::PassThrough;
+        },
+    );
+    let call = |pad: usize| {
+        json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "drop", "arguments": {"a": "x".repeat(pad)}}})
+        .to_string()
+    };
+    let json = ("content-type", "application/json");
+    let long = call(1500);
+    let length = long.len().to_string();
+    for (path, head, body, action) in [
+        ("/mcp", vec![json], &long, Action::Block),
+        (
+            "/mcp",
+            vec![json, ("content-length", &length)],
+            &long,
+            Action::Block,
+        ),
+        (
+            "/mcp",
+            vec![json, ("content-encoding", "gzip")],
+            &call(1),
+            Action::Block,
+        ),
+        (
+            "/mcp",
+            vec![json, ("content-encoding", "x")],
+            &call(1),
+            Action::Block,
+        ),
+        ("/api", vec![json], &long, Action::Log),
+        (
+            "/api",
+            vec![json, ("content-encoding", "gzip")],
+            &call(1),
+            Action::Log,
+        ),
+    ] {
+        let v = request(&p, "POST", path, &head, Some(body.as_bytes())).1;
+        assert_eq!(v.action, action, "{path} {head:?} {v:?}");
+    }
 }

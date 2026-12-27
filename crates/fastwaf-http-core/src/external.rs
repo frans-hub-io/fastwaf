@@ -262,8 +262,8 @@ impl ExternalAuth {
 
     /// Prepares the headers of the request for the backend.
     pub(crate) fn admit(&self, allowed: &Allowed, headers: &mut HeaderMap) {
+        crate::framing::remove_alike(headers, &self.response_headers);
         for name in &self.response_headers {
-            headers.remove(name);
             for value in allowed.headers.get_all(name) {
                 headers.append(name.clone(), value.clone());
             }

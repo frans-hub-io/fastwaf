@@ -8,7 +8,7 @@ pub mod query;
 
 pub use content_type::{BodyKind, DEFAULT_ALLOWED_CONTENT_TYPES, InvalidContentType, MediaType};
 pub use path::{
-    NormalizedPath, PathIssues, alternate_path, decode_canonical, normalize_path, split_path_query,
+    NormalizedPath, PathIssues, decode_canonical, normalize_path, other_paths, split_path_query,
 };
 pub use protocol::{
     Framing, HeaderLimitIssue, ProtocolIssue, check_header_limits, check_protocol, is_tchar,

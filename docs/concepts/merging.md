@@ -36,6 +36,9 @@ force a setting (for example `failureMode: failClosed`) that no route policy can
 In `loginProtection.endpoints` and `botProtection.rules` the first match decides, so items of `overrides` come before all
 others. A protection with an `enabled` field that `overrides` configures is on, unless they say `enabled: false`.
 
+`callerIdentity` is replaced as a whole. Rules on claims in `overrides` (`accessControl`, `toolRules`, `tokenBudgets`) use
+the merged `callerIdentity`, so put it into the same `overrides`; otherwise a route policy chooses whose tokens count.
+
 ## Conflicts
 
 Several policies at the same level and target: the oldest `creationTimestamp` wins (ties by `namespace/name`); the

@@ -189,6 +189,7 @@ fn select(l: Listing, args: &ApisArgs) -> Listing {
         .collect();
     Listing {
         endpoints,
+        hosts: l.hosts,
         dropped: l.dropped,
     }
 }

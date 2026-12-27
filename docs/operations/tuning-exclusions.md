@@ -18,6 +18,7 @@ rule everywhere.
 $ fastwaf tune
 shop/orders-api  /api/orders/{id}/notes  /body/text
   rules 942100, 942190: 41 requests from 12 clients
+  {...} matches any segment, not only those seen: /api/orders/1007/notes, /api/orders/1012/notes
 
 58 requests refused by signature rules, 15 of them from clients that look like scanners.
 41 requests would pass with 1 exclusion. Print them with -o yaml and check each field first.
@@ -32,6 +33,10 @@ requests of a client do not count when a virtual patch refused it or when rules 
 not prove that a request is legitimate: many addresses can belong to one attacker. Ask whether people write such text in
 this field, and whether the application uses the field safely. If all your clients come through one address, fix the
 [client IP](../concepts/client-ip.md) first or use `--min-clients 1`.
+
+In a path `{id}` and `{name}` match any one segment: `/api/{id}` covers `/api/search` as well. Compare the pattern with the
+paths shown under it, and write the paths themselves when they are few. Requests to paths with escaped characters, and
+patterns without a fixed part, get no proposal.
 
 ## Checking a policy before you enable it
 

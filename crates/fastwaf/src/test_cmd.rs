@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::tooling::{
     Decision, HttpRequest, OfflineArgs, default_route, engine_snapshot, evaluate, offline_input,
-    parse_route, print_notes, read_limited, resolve_route, run_offline,
+    parse_route, print_notes, printable_json, read_limited, resolve_route, run_offline,
 };
 
 /// Largest HAR file.
@@ -325,7 +325,7 @@ pub fn run_test(args: &TestArgs) -> ExitCode {
                 "newlyPassed": results.len() - newly_refused,
             });
         }
-        println!("{out}");
+        println!("{}", printable_json(out.to_string()));
     } else {
         for r in &results {
             let d = &r.decision;

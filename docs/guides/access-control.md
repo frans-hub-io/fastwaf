@@ -78,7 +78,10 @@ A condition names a `claim`, or gives a JSON pointer such as `/realm_access/role
 
 A claim with a list needs one item that is equal. Values are compared exactly, letter case included. When a field is there
 several times, each value must be equal. A request without the field or header is refused unless `optional` is `true`, and a
-body that FastWAF cannot read is refused.
+body that FastWAF cannot read is refused, as is one with an object or list of objects as the value. A form can name a nested
+field as `order[tenantId]`, `order.tenantId` or `order/tenantId`.
+
+A Gateway owner who sets rules in `overrides` sets `callerIdentity` there too: see [Merging](../concepts/merging.md).
 
 ## Asking for many objects
 

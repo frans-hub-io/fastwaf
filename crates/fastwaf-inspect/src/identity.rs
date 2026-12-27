@@ -8,6 +8,7 @@
 //!
 //! Only SHA-256 digests of identities leave this module.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use fastwaf_core::diag::codes;
@@ -19,7 +20,7 @@ use fastwaf_ir::plugins::{ApiKeyIr, IdentityKeyIr, RateLimitIdentityIr, TokenIr,
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::token::{Verifier, now, single};
+use crate::token::{Verifier, credential, now, single};
 
 /// Longest API key looked at.
 const MAX_API_KEY: usize = 4096;
@@ -114,18 +115,18 @@ impl CompiledLimitKeyer for Keyer {
             }
             Source::ApiKey(source) => {
                 let value = match source {
-                    ApiKeyIr::Header(name) => single(head.tx.headers, name)?.trim_ascii(),
+                    ApiKeyIr::Header(name) => credential(name, single(head.tx.headers, name)?),
                     ApiKeyIr::Query(name) => {
                         let mut all = head.query.iter().filter(|(n, _)| *n == name.as_bytes());
                         let (_, v) = all.next()?;
                         if all.next().is_some() {
                             return None;
                         }
-                        v
+                        Cow::Borrowed(*v)
                     }
                 };
                 (!value.is_empty() && value.len() <= MAX_API_KEY)
-                    .then(|| LimitKey::identity(IdentityKind::ApiKey, &digest("apikey", value)))
+                    .then(|| LimitKey::identity(IdentityKind::ApiKey, &digest("apikey", &value)))
             }
         }
     }

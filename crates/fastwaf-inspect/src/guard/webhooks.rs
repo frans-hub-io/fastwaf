@@ -294,9 +294,15 @@ impl Endpoint {
         for m in &mut macs {
             m.update(&claim.before);
         }
+        // What was signed names a delivery: it can carry signatures with several secrets.
+        let mut content = Sha256::new();
+        content.update(self.owner.as_bytes());
+        content.update([0]);
+        content.update(&claim.before);
         Ok(Delivery {
             endpoint: Arc::clone(self),
             macs,
+            content,
             signatures: claim.signatures,
             timed: claim.time.is_some(),
             ticket: None,
@@ -339,6 +345,7 @@ impl CompiledGuard for Compiled {
 struct Delivery {
     endpoint: Arc<Endpoint>,
     macs: Vec<hmac::Context>,
+    content: Sha256,
     signatures: Vec<Vec<u8>>,
     timed: bool,
     ticket: Option<Ticket>,
@@ -353,25 +360,22 @@ impl Delivery {
             return e.refuse(Reason::Unauthenticated, "webhook.body");
         }
         let signatures = &self.signatures;
-        let tag = std::mem::take(&mut self.macs)
+        let signed = std::mem::take(&mut self.macs)
             .into_iter()
             .map(hmac::Context::sign)
-            .find(|tag| {
+            .any(|tag| {
                 signatures.iter().any(|s| {
                     constant_time::verify_slices_are_equal(tag.as_ref(), s.as_slice()).is_ok()
                 })
             });
-        let Some(tag) = tag else {
+        if !signed {
             return e.refuse(Reason::Unauthenticated, "webhook.signature");
-        };
-        let mut hash = Sha256::new();
-        hash.update(e.owner.as_bytes());
-        hash.update([0]);
-        hash.update(tag.as_ref());
+        }
+        let content = std::mem::take(&mut self.content).finalize();
         // A time may be ahead by the tolerance and is then good for twice as long.
         let factor = if self.timed { 2 } else { 1 };
         let keep = Duration::from_millis(e.ir.tolerance_ms) * factor;
-        match seen.take(hash.finalize().into(), Instant::now(), keep) {
+        match seen.take(content.into(), Instant::now(), keep) {
             Some(ticket) => {
                 self.ticket = Some(ticket);
                 GuardDecision::Pass
@@ -387,8 +391,11 @@ impl GuardVisit for Visit {
     }
 
     fn on_raw(&mut self, chunk: &[u8]) {
-        for m in self.0.iter_mut().flat_map(|d| &mut d.macs) {
-            m.update(chunk);
+        for d in &mut self.0 {
+            d.content.update(chunk);
+            for m in &mut d.macs {
+                m.update(chunk);
+            }
         }
     }
 

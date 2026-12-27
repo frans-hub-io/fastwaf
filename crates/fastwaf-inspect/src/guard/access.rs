@@ -100,7 +100,7 @@ impl Template {
     /// Every reading of the path of `tx` that the template matches.
     fn readings<'a>(&self, tx: &TxView<'a>) -> Vec<Vec<&'a [u8]>> {
         std::iter::once(tx.path)
-            .chain(tx.alternate_path)
+            .chain(tx.other_paths.iter().map(String::as_bytes))
             .filter_map(|p| self.matches(p))
             .collect()
     }
@@ -506,14 +506,18 @@ impl Table {
 impl Enumeration {
     fn check(&self, head: &HeadFacts<'_>, table: &Table) -> GuardDecision {
         let tx = &head.tx;
-        let object = self
+        let mut objects: Vec<_> = self
             .paths
             .iter()
             .enumerate()
-            .find_map(|(i, t)| Some((i, t.readings(tx).into_iter().next()?)));
-        let Some((template, params)) = object else {
+            .map(|(i, t)| (i, t.readings(tx)))
+            .find(|(_, all)| !all.is_empty())
+            .map(|(i, all)| all.into_iter().map(|p| (i, p)).collect())
+            .unwrap_or_default();
+        objects.dedup();
+        if objects.is_empty() {
             return GuardDecision::Pass;
-        };
+        }
         let subject = tx.caller.and_then(|c| {
             let sub = c.texts("sub").into_iter().next()?;
             Some((c.texts("iss"), sub))
@@ -523,10 +527,14 @@ impl Enumeration {
             Some(s) => table.keys.hash_one((head.route, s)),
             None => table.keys.hash_one((head.route, address())),
         };
-        #[allow(clippy::cast_possible_truncation)]
-        let object = table.keys.hash_one((template, params)) as u32;
         let period = Duration::from_millis(self.ir.period_ms);
-        match table.note(caller, object, self.ir.objects, period, table.now()) {
+        // Each object that a server may take the path for counts.
+        let noted = objects.iter().try_for_each(|o| {
+            #[allow(clippy::cast_possible_truncation)]
+            let object = table.keys.hash_one(o) as u32;
+            table.note(caller, object, self.ir.objects, period, table.now())
+        });
+        match noted {
             Ok(()) => GuardDecision::Pass,
             Err(wait) => match react(
                 std::iter::once(self),

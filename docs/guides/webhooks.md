@@ -19,7 +19,8 @@ webhooks:
 ```
 
 The secret never appears in a policy or a status. A policy that names a Secret the chart does not mount gets a warning,
-and its endpoint accepts nothing.
+and its endpoint accepts nothing. Every policy may name every mounted Secret, so mount only those of senders whose endpoints
+the authors of policies may set up.
 
 ## Name the endpoints
 

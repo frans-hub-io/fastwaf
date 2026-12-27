@@ -25,7 +25,8 @@ spec:
 ```
 
 `paths` are compared without case, `;` parameters and a `/` at the end. An entry that ends with `/*` also covers
-everything below it.
+everything below it. A body at these paths must be read whole: one that is too large, or compressed when `decompression` is
+`passThrough`, is refused, also with `oversizeAction: allowUninspected`.
 
 ## MCP
 
@@ -68,7 +69,8 @@ spec:
 
 Every rule for a tool must be satisfied; tools without a rule are open to all callers that `tools` allows. A call without a
 valid token is answered with 401, one without the claims with 403. The rules do not change the answer to `tools/list`: a
-client still sees the names of tools it may not call. See [Access to own data](access-control.md) for `callerIdentity`.
+client still sees the names of tools it may not call. A static rule with `allow` turns the checks of MCP and LLM traffic off,
+so do not write one for these paths. See [Access to own data](access-control.md) for `callerIdentity`.
 
 ## LLM APIs
 
@@ -93,7 +95,8 @@ spec:
 ```
 
 `key` is `claim` (of the token that `callerIdentity` verifies), `header` or `clientIP`. A request without the claim or header
-counts for its client address. FastWAF does not check whether an API key is valid; it counts only answers with a 2xx status.
+counts for its client address. FastWAF does not check whether an API key is valid; it counts only answers with a 2xx status. A
+request that sends the header more than once is refused with 403.
 
 The usage comes from the answer: `usage` or `usageMetadata` in the common formats, also in event streams. Prompt and answer
 count together, cached prompt tokens included. When an answer does not tell its usage, FastWAF estimates it from the size of the

@@ -98,8 +98,7 @@ impl CompiledDetector for Compiled {
         media: Option<&MediaRange>,
     ) -> Option<Box<dyn BodySession>> {
         let ir = &self.ir;
-        let at =
-            |e: &Endpoints| e.contains(tx.path) || tx.alternate_path.is_some_and(|p| e.contains(p));
+        let at = |e: &Endpoints| e.covers(tx);
         let (protocol, max) = match (&ir.mcp, &ir.llm) {
             (Some(m), _) if at(&self.mcp) => (Protocol::Mcp, m.max_body_bytes),
             (_, Some(l)) if at(&self.llm) => (Protocol::Llm, l.max_body_bytes),
@@ -130,6 +129,10 @@ struct Session {
 }
 
 impl BodySession for Session {
+    fn must_read(&self) -> bool {
+        true
+    }
+
     fn feed(&mut self, data: &[u8], end: bool, out: &mut Decoded) -> Result<(), InspectError> {
         let mcp = self.protocol == Protocol::Mcp;
         if !self.json && !data.is_empty() {

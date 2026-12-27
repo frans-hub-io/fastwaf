@@ -12,7 +12,7 @@
 //! Some servers read a path differently: they strip `;` path parameters from each segment
 //! before resolving dot segments, or treat `\` as a separator. A path with a `;` in a
 //! segment, a backslash or an encoded slash is flagged ([`PathIssues::AMBIGUOUS`]), and
-//! [`alternate_path`] gives the path as such a server would resolve it; static rules use both
+//! [`other_paths`] gives the paths as such servers would resolve them; static rules use all
 //! (see [`crate::statics`]).
 
 /// Problems found while normalizing. Bit set.
@@ -112,6 +112,9 @@ pub struct NormalizedPath {
     pub canonical: String,
     /// Fully decoded bytes (a decoded `%2F` is a `/` here).
     pub decoded: Vec<u8>,
+    /// The path as sent, without what follows a literal `;` in a segment, then decoded. `None`
+    /// without such a `;`.
+    pub stripped: Option<Vec<u8>>,
     /// Problems found.
     pub issues: PathIssues,
 }
@@ -203,6 +206,15 @@ pub fn normalize_path(raw: &[u8]) -> NormalizedPath {
             }
         }
     }
+    let parameter = |u: &Unit| u.byte == b';' && !u.decoded;
+    let stripped = body.iter().any(parameter).then(|| {
+        let mut all = Vec::with_capacity(body.len() + 1);
+        for seg in &input {
+            all.push(b'/');
+            all.extend(seg.iter().take_while(|u| !parameter(u)).map(|u| u.byte));
+        }
+        all
+    });
     let mut out: Vec<&[Unit]> = Vec::with_capacity(input.len());
     let n = input.len();
     for (idx, seg) in input.iter().enumerate() {
@@ -296,23 +308,34 @@ pub fn normalize_path(raw: &[u8]) -> NormalizedPath {
     NormalizedPath {
         canonical,
         decoded,
+        stripped,
         issues,
     }
 }
 
-/// The path as a server resolves it that splits at `\` and at decoded `/` and strips `;` path
-/// parameters from every segment before removing dot segments (in the routing form of
-/// [`NormalizedPath::canonical`], merged slashes, case kept). `None` when the path has no
-/// [`PathIssues::AMBIGUOUS`] issue.
-pub fn alternate_path(path: &NormalizedPath) -> Option<String> {
+/// The other ways servers resolve the path when it has a [`PathIssues::AMBIGUOUS`] issue (in the
+/// routing form of [`NormalizedPath::canonical`], merged slashes, case kept): they split at `\` and
+/// at decoded `/` and strip `;` path parameters, some after decoding and some before.
+pub fn other_paths(path: &NormalizedPath) -> Vec<String> {
     if !path.issues.intersects(PathIssues::AMBIGUOUS) {
-        return None;
+        return Vec::new();
     }
+    let mut out = vec![resolve(&path.decoded, true)];
+    if let Some(s) = &path.stripped {
+        let s = resolve(s, false);
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn resolve(decoded: &[u8], strip: bool) -> String {
     let mut out: Vec<&[u8]> = Vec::new();
-    for seg in path.decoded.split(|b| *b == b'/' || *b == b'\\') {
+    for seg in decoded.split(|b| *b == b'/' || *b == b'\\') {
         let seg = match seg.iter().position(|b| *b == b';') {
-            Some(i) => &seg[..i],
-            None => seg,
+            Some(i) if strip => &seg[..i],
+            _ => seg,
         };
         match seg {
             b"" | b"." => {}
@@ -322,12 +345,12 @@ pub fn alternate_path(path: &NormalizedPath) -> Option<String> {
             s => out.push(s),
         }
     }
-    let mut bytes: Vec<u8> = Vec::with_capacity(path.decoded.len() + 1);
+    let mut bytes: Vec<u8> = Vec::with_capacity(decoded.len() + 1);
     for seg in &out {
         bytes.push(b'/');
         bytes.extend_from_slice(seg);
     }
-    if bytes.is_empty() || path.decoded.ends_with(b"/") {
+    if bytes.is_empty() || decoded.ends_with(b"/") {
         bytes.push(b'/');
     }
     let text = String::from_utf8_lossy(&bytes);
@@ -339,7 +362,7 @@ pub fn alternate_path(path: &NormalizedPath) -> Option<String> {
             canonical.push(b);
         }
     }
-    Some(String::from_utf8_lossy(&canonical).into_owned())
+    String::from_utf8_lossy(&canonical).into_owned()
 }
 
 fn push_pct(out: &mut Vec<u8>, b: u8) {

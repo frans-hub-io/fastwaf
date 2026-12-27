@@ -11,7 +11,7 @@
 //!
 //! Paths are matched on the canonical form. When the path resolves differently on some servers
 //! ([`crate::normalize::PathIssues::AMBIGUOUS`]), a `deny` rule also matches on the alternate
-//! form ([`crate::normalize::path::alternate_path`]). No `allow` or `tag` rule applies to such a
+//! form ([`crate::normalize::path::other_paths`]). No `allow` or `tag` rule applies to such a
 //! path, nor to one whose canonical form FastWAF reached by removing dot segments or merging
 //! slashes ([`crate::normalize::PathIssues::UNRESOLVED`]).
 
@@ -63,9 +63,9 @@ pub struct StaticRequest<'a> {
     pub method: &'a [u8],
     /// Normalized (canonical) path.
     pub path: &'a str,
-    /// The alternate resolution of an ambiguous path
-    /// ([`crate::normalize::path::alternate_path`]); `deny` rules also match it.
-    pub alternate_path: Option<&'a str>,
+    /// The other resolutions of an ambiguous path ([`crate::normalize::path::other_paths`]);
+    /// `deny` rules also match them.
+    pub other_paths: &'a [String],
     /// The path as sent is its canonical form on every server (no
     /// [`crate::normalize::PathIssues::UNRESOLVED`] issue); `false` disables `allow` and `tag`
     /// rules.
@@ -212,7 +212,7 @@ impl StaticMatcher {
         for r in &self.rules {
             match r.action {
                 StaticAction::Deny => {
-                    let alt = req.alternate_path.is_some_and(|p| r.matches(req, p));
+                    let alt = req.other_paths.iter().any(|p| r.matches(req, p));
                     if alt || r.matches(req, req.path) {
                         return StaticOutcome::Deny(&r.name);
                     }

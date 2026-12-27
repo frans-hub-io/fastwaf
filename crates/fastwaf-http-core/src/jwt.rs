@@ -256,8 +256,7 @@ pub(crate) fn check_claim_headers(headers: &[ClaimHeader]) -> Result<(), String>
     reserved.map_or(Ok(()), |n| Err(format!("claim in the header {n}")))
 }
 
-/// Replaces the headers made from claims. A name with `_` for `-` counts as the same one,
-/// because some backends cannot tell them apart.
+/// Replaces the headers made from claims.
 pub(crate) fn write_claims(
     config: &[ClaimHeader],
     claims: Option<&Claims>,
@@ -266,16 +265,7 @@ pub(crate) fn write_claims(
     if config.is_empty() {
         return;
     }
-    let plain = |n: &HeaderName| n.as_str().replace('_', "-");
-    let ours: Vec<String> = config.iter().map(|c| plain(&c.header)).collect();
-    let sent: Vec<HeaderName> = headers
-        .keys()
-        .filter(|n| ours.contains(&plain(n)))
-        .cloned()
-        .collect();
-    for name in sent {
-        headers.remove(name);
-    }
+    crate::framing::remove_alike(headers, config.iter().map(|c| &c.header));
     for c in config {
         if let Some(value) = claims.and_then(|claims| claims.header(&c.claim)) {
             headers.insert(c.header.clone(), value);

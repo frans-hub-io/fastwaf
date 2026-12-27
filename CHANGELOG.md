@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
 ### Added
 
 - `callerIdentity` and `accessControl` in a policy: a caller reaches only the objects, tenants and operations that its
@@ -29,6 +31,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Enterprise console: the page *Discovery* with recorded endpoints and page scripts, and a country filter in *Live traffic*.
   See [Console](docs/operations/console.md#access-scope-and-limits).
 - `{name}` stands for one path segment in `exclusions[].paths`.
+
+### Changed
+
+- Static `deny` rules and other rules on paths compare more forms of a path with `;` parameters.
 
 ## [0.3.0] - 2026-12-27
 
@@ -572,7 +578,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.2.0
 [0.1.4]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.1.4

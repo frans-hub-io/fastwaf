@@ -2,9 +2,8 @@
 
 use fastwaf_core::{HeaderList, RequestHead};
 use fastwaf_engine::normalize::{
-    BodyKind, HeaderLimitIssue, MediaType, PathIssues, ProtocolIssue, alternate_path,
-    check_header_limits, check_protocol, normalize_path, parse_args, parse_cookies,
-    split_path_query,
+    BodyKind, HeaderLimitIssue, MediaType, PathIssues, ProtocolIssue, check_header_limits,
+    check_protocol, normalize_path, other_paths, parse_args, parse_cookies, split_path_query,
 };
 use fastwaf_ir::LimitsIr;
 
@@ -360,21 +359,21 @@ fn path_parameters_and_alternate_resolution() {
     assert!(p.issues.contains(PathIssues::PATH_PARAMETER));
     assert!(PathIssues::DOT_PARAMETER.intersects(PathIssues::ALWAYS));
     assert!(!PathIssues::PATH_PARAMETER.intersects(PathIssues::ALWAYS));
-    assert_eq!(alternate_path(&p).as_deref(), Some("/api/items"));
+    assert_eq!(other_paths(&p)[0], "/api/items");
     let p = normalize_path(b"/health/..%3Bx/api");
     assert!(p.issues.contains(PathIssues::DOT_PARAMETER));
-    assert_eq!(alternate_path(&p).as_deref(), Some("/api"));
+    assert_eq!(other_paths(&p)[0], "/api");
     let p = normalize_path(b"/a;jsessionid=1/b/");
     assert!(p.issues.contains(PathIssues::PATH_PARAMETER));
     assert!(!p.issues.contains(PathIssues::DOT_PARAMETER));
-    assert_eq!(alternate_path(&p).as_deref(), Some("/a/b/"));
+    assert_eq!(other_paths(&p)[0], "/a/b/");
     let p = normalize_path(b"/static/..\\admin%2Fx");
     assert!(p.issues.intersects(PathIssues::AMBIGUOUS));
-    assert_eq!(alternate_path(&p).as_deref(), Some("/admin/x"));
+    assert_eq!(other_paths(&p)[0], "/admin/x");
     let p = normalize_path(b"/a/../b");
-    assert_eq!(alternate_path(&p), None);
+    assert!(other_paths(&p).is_empty());
     let p = normalize_path(b"/x/%25;");
-    assert_eq!(alternate_path(&p).as_deref(), Some("/x/%25"));
+    assert_eq!(other_paths(&p)[0], "/x/%25");
 }
 
 #[test]
@@ -392,4 +391,24 @@ fn lenient_content_type() {
     assert!(MediaType::parse_lenient(b"garbage").is_none());
     assert!(MediaType::parse_lenient(b"/json").is_none());
     assert!(MediaType::parse(b"application/json; charset").is_err());
+}
+
+#[test]
+fn servers_strip_path_parameters_before_or_after_decoding() {
+    for (raw, want) in [
+        (
+            "/api/users;%2Falice/bob/x",
+            &["/api/users/alice/bob/x", "/api/users/bob/x"][..],
+        ),
+        (
+            "/api/users;%5Calice/bob/x",
+            &["/api/users/alice/bob/x", "/api/users/bob/x"],
+        ),
+        ("/hooks/stripe;%2Fx", &["/hooks/stripe/x", "/hooks/stripe"]),
+        ("/a%3Bb;c/d", &["/a/d", "/a;b/d"]),
+        ("/a;b/d", &["/a/d"]),
+    ] {
+        let p = normalize_path(raw.as_bytes());
+        assert_eq!(other_paths(&p), want, "{raw}");
+    }
 }

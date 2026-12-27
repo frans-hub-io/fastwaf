@@ -34,6 +34,8 @@ const MAX_VALUE: usize = 4096;
 const MAX_SOURCE: usize = 512;
 /// What stands for a script whose address or place cannot be read.
 const UNREADABLE: &str = "unreadable";
+/// Different `<base>` addresses of a page that are kept.
+const MAX_BASES: usize = 8;
 
 /// The `page-scripts` plugin.
 pub struct PageScripts;
@@ -175,9 +177,11 @@ impl CompiledResponseProcessor for Processor {
             policy: Arc::clone(&self.0),
             page: None,
             entry: String::new(),
-            base: None,
+            bases: Vec::new(),
             scanner: Scanner::default(),
-            started: false,
+            prefixed: None,
+            first: Some(Vec::new()),
+            escapes: false,
             wide: false,
             seen: BTreeSet::new(),
             reported: BTreeSet::new(),
@@ -190,9 +194,15 @@ struct Session {
     page: Option<Url>,
     /// The entry of `pages` that has the page.
     entry: String,
-    base: Option<Url>,
+    /// A `<base>` may be in a comment, so all of them count.
+    bases: Vec<Url>,
     scanner: Scanner,
-    started: bool,
+    /// For XML.
+    prefixed: Option<Prefixed>,
+    /// The first bytes, until there are enough to know a byte order mark.
+    first: Option<Vec<u8>>,
+    /// The page may choose an encoding with escape sequences itself.
+    escapes: bool,
     /// Not a superset of ASCII.
     wide: bool,
     seen: BTreeSet<String>,
@@ -222,13 +232,11 @@ impl Session {
         let (Some(page), Some(src)) = (self.page(), address(src)) else {
             return refused(UNREADABLE);
         };
-        // A `<base>` may be in a comment, so an address must be fine with it and without it.
-        let absolute = Url::parse(&src).is_ok_and(|u| !u.cannot_be_a_base());
-        let bases = [Some(page), self.base.as_ref().filter(|_| !absolute)];
+        // An address must be fine with each base and without one.
         let mut name = None;
         let mut shown = String::new();
         let mut foreign = false;
-        for base in bases.into_iter().flatten() {
+        for base in std::iter::once(page).chain(&self.bases) {
             let Ok(mut u) = base.join(&src) else {
                 return refused(UNREADABLE);
             };
@@ -275,8 +283,16 @@ impl Session {
                 Found::Base(href) => {
                     let page = self.page();
                     let base = page.zip(address(&href)).and_then(|(p, h)| p.join(&h).ok());
-                    // The first one counts.
-                    self.base = self.base.take().or(base);
+                    match base {
+                        Some(b) if self.bases.contains(&b) => {}
+                        Some(b) if self.bases.len() < MAX_BASES => self.bases.push(b),
+                        _ => all.push(Judged {
+                            source: UNREADABLE.to_owned(),
+                            name: None,
+                            integrity: false,
+                            rule: Some("page-scripts.unlisted"),
+                        }),
+                    }
                 }
                 Found::External { src, integrity } => all.push(self.external(&src, integrity)),
                 Found::Inline(hash) => all.push(self.inline(hash)),
@@ -372,23 +388,36 @@ impl ResponseSession for Session {
             return Ok(false);
         };
         self.entry.clone_from(entry);
-        let media = head.headers.first(b"content-type");
-        let html = media.is_none_or(|v| match MediaType::parse(v).map(|m| m.as_range()) {
-            Ok(Some(m)) => {
-                (m.main_type(), m.subtype()) == ("text", "html") || m.subtype() == "xhtml+xml"
+        // With several lines a browser may take another one than the first.
+        let media: Vec<_> = head
+            .headers
+            .get_all(b"content-type")
+            .map(MediaType::parse)
+            .collect();
+        let xml = |m: &MediaType| m.sub == "xhtml+xml";
+        let html = |m: &Result<MediaType, _>| match m {
+            // A browser guesses the type of the last ones.
+            Ok(m) => {
+                xml(m)
+                    || matches!(
+                        (m.main.as_str(), m.sub.as_str()),
+                        ("text", "html") | ("*", "*") | ("application" | "unknown", "unknown")
+                    )
             }
-            // A browser guesses the type then.
-            _ => true,
-        });
-        if !html {
+            Err(_) => true,
+        };
+        if !media.is_empty() && !media.iter().any(html) {
             return Ok(false);
         }
-        self.wide = media.is_some_and(|v| {
-            let v = v.to_ascii_lowercase();
-            [&b"utf-16"[..], b"utf16", b"utf-32", b"utf-7", b"iso-2022"]
+        if media.iter().flatten().any(xml) {
+            self.prefixed = Some(Prefixed::default());
+        }
+        let charsets = || media.iter().flatten().filter_map(|m| m.charset.as_deref());
+        self.wide = charsets().any(|c| !like_ascii(c));
+        self.escapes = media.is_empty()
+            || media
                 .iter()
-                .any(|c| v.windows(c.len()).any(|w| w == *c))
-        });
+                .any(|m| m.as_ref().map_or(true, |m| m.charset.is_none()));
         let host = String::from_utf8_lossy(tx.authority);
         let path = String::from_utf8_lossy(tx.path);
         self.page = Url::parse(&format!("https://{host}/"))
@@ -405,12 +434,25 @@ impl ResponseSession for Session {
         out: &mut ResponseOutput,
     ) -> Result<(), InspectError> {
         let mut found = Vec::new();
-        if !self.started && !window.is_empty() {
-            self.started = true;
-            self.wide |= window.starts_with(b"\xff\xfe") || window.starts_with(b"\xfe\xff");
-            if self.wide {
+        if let Some(first) = &mut self.first {
+            first.extend(window.iter().take(4 - first.len()));
+            let mark = first.starts_with(b"\xff\xfe") || first.starts_with(b"\xfe\xff");
+            let wide = self.wide || mark || self.prefixed.is_some() && first.contains(&0);
+            if wide && !first.is_empty() {
                 found.push(Found::Unreadable);
             }
+            if wide || first.len() == 4 {
+                self.first = None;
+            }
+        }
+        if self.escapes && window.contains(&0x1b) {
+            self.escapes = false;
+            found.push(Found::Unreadable);
+        }
+        if let Some(p) = &mut self.prefixed
+            && p.feed(window)
+        {
+            found.push(Found::Unreadable);
         }
         self.scanner.feed(window, &mut found);
         if end {
@@ -420,6 +462,86 @@ impl ResponseSession for Session {
             self.judge(found, out);
         }
         Ok(())
+    }
+}
+
+/// Whether a page in this encoding has its tags as ASCII bytes.
+fn like_ascii(charset: &str) -> bool {
+    const NAMES: [&str; 26] = [
+        "utf-8",
+        "utf8",
+        "us-ascii",
+        "ascii",
+        "latin1",
+        "l1",
+        "koi8-r",
+        "koi8-u",
+        "koi8",
+        "gbk",
+        "gb2312",
+        "gb18030",
+        "x-gbk",
+        "big5",
+        "big5-hkscs",
+        "euc-jp",
+        "euc-kr",
+        "shift_jis",
+        "shift-jis",
+        "sjis",
+        "x-sjis",
+        "macintosh",
+        "tis-620",
+        "ibm866",
+        "cp866",
+        "ks_c_5601-1987",
+    ];
+    const FAMILIES: [&str; 6] = [
+        "windows-",
+        "iso-8859-",
+        "iso8859-",
+        "iso_8859-",
+        "cp125",
+        "x-cp125",
+    ];
+    let c = charset.trim();
+    NAMES.contains(&c) || FAMILIES.iter().any(|f| c.starts_with(f))
+}
+
+/// Finds what [`Scanner`] cannot know in XML: tags with a namespace prefix and entities, which
+/// can hold more tags.
+#[derive(Default)]
+struct Prefixed {
+    /// The name of a tag, or its part after the prefix.
+    name: Option<Vec<u8>>,
+    prefix: bool,
+}
+
+impl Prefixed {
+    /// True when `data` completes such a tag.
+    fn feed(&mut self, data: &[u8]) -> bool {
+        let mut found = false;
+        for &b in data {
+            if b == b'<' {
+                *self = Prefixed {
+                    name: Some(Vec::new()),
+                    prefix: false,
+                };
+                continue;
+            }
+            let Some(n) = &mut self.name else {
+                continue;
+            };
+            if ends_name(b) {
+                found |= n == b"!entity" || self.prefix && (n == b"script" || n == b"base");
+                self.name = None;
+            } else if b == b':' {
+                n.clear();
+                self.prefix = true;
+            } else if n.len() < 8 {
+                n.push(b.to_ascii_lowercase());
+            }
+        }
+        found
     }
 }
 
@@ -459,6 +581,8 @@ struct Tag {
 struct Content {
     /// Runs as it is written here, so it counts as a whole.
     inline: bool,
+    /// May be text instead, so tags in it count too.
+    nested: bool,
     hash: Sha256,
     /// A tag that may start here, in lower case, and as it is written.
     tail: Vec<u8>,
@@ -609,7 +733,9 @@ impl Tag {
             }));
         }
         Some(Content {
-            inline: runs && src.is_none(),
+            // In an SVG image `src` says nothing, and the content runs.
+            inline: runs,
+            nested: !runs || src.is_some(),
             hash: Sha256::new(),
             tail: Vec::new(),
             raw: Vec::new(),
@@ -661,7 +787,7 @@ impl Content {
         if ends_name(b) {
             match &self.tail[1..] {
                 b"/script" => return Some(State::Search { name: None }),
-                n @ (b"script" | b"base") if !self.inline => {
+                n @ (b"script" | b"base") if self.nested => {
                     // The caller gives the byte to the tag.
                     return Some(State::Tag(Box::new(Tag::new(n == b"script"))));
                 }
@@ -672,7 +798,7 @@ impl Content {
         self.raw.push(b);
         let name = &self.tail[1..];
         let open = b"/script".starts_with(name)
-            || (!self.inline && (b"script".starts_with(name) || b"base".starts_with(name)));
+            || (self.nested && (b"script".starts_with(name) || b"base".starts_with(name)));
         if !open {
             let raw = std::mem::take(&mut self.raw);
             self.tail.clear();
@@ -802,7 +928,7 @@ mod tests {
             ("<script src=/a.js></script>", vec![ext("/a.js")]),
             (
                 "<SCRIPT\nasync SRC = '/a.js' src=/b.js />x</ScRiPt >",
-                vec![ext("/a.js")],
+                vec![ext("/a.js"), inline("x")],
             ),
             ("<script/src=\"/a.js\"defer></script>", vec![ext("/a.js")]),
             ("<<script src=/a.js>", vec![ext("/a.js")]),
@@ -821,7 +947,12 @@ mod tests {
                 "<script type='text/javascript'>x</script>",
                 vec![inline("x")],
             ),
-            ("<script src>x</script>", vec![ext("")]),
+            ("<script src>x</script>", vec![ext(""), inline("x")]),
+            (
+                "<svg><script src=/a.js>x()</script></svg>",
+                vec![ext("/a.js"), inline("x()")],
+            ),
+            ("<script src=/a.js> \n</script>", vec![ext("/a.js")]),
             ("<svg><script href=/a.js />", vec![ext("/a.js")]),
             (
                 "<base href='//x.example/'>",

@@ -913,7 +913,7 @@ fn apply_policies<'a>(
 }
 
 /// Prepares a rule for session affinity: its backends are reached at their endpoints, and the
-/// key comes from the uid of the route, which only the cluster knows.
+/// key comes from the uid of the route. Who knows it can only choose among these endpoints.
 fn stay(
     world: &GwWorld,
     route: &RouteView,

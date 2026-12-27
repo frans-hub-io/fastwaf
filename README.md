@@ -10,8 +10,11 @@ is configured with one Kubernetes object, `FastWafPolicy`.
 - CRS v4.31.0 signatures, paranoia levels 1 to 4, anomaly scoring, type-aware scanning.
 - Bots with a browser challenge, failed logins, CSRF, uploaded files through your antivirus, and rules on country, network
   and TLS fingerprint.
+- Callers reach only their own data: rules that compare the path, query or body with the verified token.
+- Signed webhooks, scripts on payment pages (PCI DSS 6.4.3 and 11.6.1), token budgets for LLM APIs.
 - GraphQL, gRPC, WebSocket and MCP inspection, response validation and data-loss prevention.
-- `fastwaf watch` shows allowed and blocked requests live; `fastwaf apis` lists the endpoints seen in traffic.
+- `fastwaf watch` shows allowed and blocked requests live; `fastwaf apis` lists the endpoints seen in traffic; `fastwaf tune` proposes
+  exclusions.
 - Works with Envoy Gateway, kgateway, Istio and Traefik, or as a [gateway of its own](docs/gateway/index.md) (preview); the controller writes the gateway configuration for you.
 - Data plane without Kubernetes API access and without egress; fail closed by default.
 - Prometheus metrics, JSON audit log, Grafana dashboard.
@@ -77,7 +80,7 @@ spec:
 YAML
 
 # 4. FastWAF, allowing only the Envoy Gateway proxies to call the data plane
-helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.3.0 --namespace fastwaf-system --create-namespace \
+helm install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 --namespace fastwaf-system --create-namespace \
   --set-json 'networkPolicy.gatewaySelectors=[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"envoy-gateway-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/managed-by":"envoy-gateway"}}}]'
 
 # 5. A policy for the Gateway (monitor mode first)

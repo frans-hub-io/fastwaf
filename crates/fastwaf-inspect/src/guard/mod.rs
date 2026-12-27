@@ -80,7 +80,7 @@ pub(crate) fn restricts(pattern: &str, tx: &fastwaf_core::TxView<'_>) -> bool {
             path[..bare(path)].eq_ignore_ascii_case(&p[..bare(p)])
         }
     };
-    same(tx.path) || tx.alternate_path.is_some_and(same)
+    same(tx.path) || tx.other_paths.iter().any(|p| same(p.as_bytes()))
 }
 
 pub(crate) fn invalid_rule(plugin: &str, m: impl std::fmt::Display) -> CompileError {

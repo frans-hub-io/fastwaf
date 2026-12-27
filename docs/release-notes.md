@@ -1,5 +1,36 @@
 # Release notes
 
+## 0.4.0
+
+Published as `docker.io/franshub/fastwaf:0.4.0` and `ghcr.io/frans-hub-io/fastwaf:0.4.0` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.4.0. Everything below is part of Community, except where it says Enterprise.
+
+- **Access to own data.** A caller reaches only the objects, tenants and operations that its token names, and can ask for a
+  limited number of different objects. See [Access to own data](guides/access-control.md).
+- **Tuning.** `fastwaf tune` proposes exclusions from refused requests, and `fastwaf test --baseline` shows what a new policy
+  would decide differently on recorded ones. See [Tuning](operations/tuning-exclusions.md).
+- **Webhooks.** Endpoints that take only requests signed by their sender, in time and once. See
+  [Signed webhooks](guides/webhooks.md).
+- **Payment pages.** A list of the scripts such pages may carry, with an alert or a refusal for any other. See
+  [Scripts on payment pages](guides/page-scripts.md).
+- **AI traffic.** MCP checks for protocol version 2026-07-28, tools only for callers with certain claims, and token budgets
+  for LLM APIs; in Enterprise one budget over all pods. See [MCP and LLM traffic](guides/ai-traffic.md).
+- **Moving from ingress-nginx.** FastWAF's own gateway has external and basic authentication and session affinity, and
+  `fastwaf migrate ingress-nginx` converts their annotations. See
+  [FastWafRoutePolicy](gateway/reference/routepolicy.md).
+- **Console (Enterprise).** The page *Discovery* with recorded endpoints and page scripts, and a country filter for live
+  traffic. See [Console](operations/console.md#access-scope-and-limits).
+
+The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) lists every change.
+
+### Upgrading from 0.3.0
+
+```sh
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 -n fastwaf-system --reset-then-reuse-values
+```
+
+Policies of 0.3.0 stay valid, and the new protections are off until a policy turns them on.
+
 ## 0.3.0
 
 Published as `docker.io/franshub/fastwaf:0.3.0` and `ghcr.io/frans-hub-io/fastwaf:0.3.0` for `linux/amd64` and `linux/arm64`;

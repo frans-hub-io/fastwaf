@@ -51,8 +51,8 @@ NUL, backslash and encoded slash are blocked (`path_normalization`); otherwise t
 Some servers strip `;` path parameters from each segment before they resolve dot segments, or treat `\` as a
 separator. A `.` or `..` segment followed by `;` parameters (`..;`, also written `..%3B`) is a finding in every
 mode (blocked with strict normalization). For static rules, a path with a `;` in a segment, a backslash or an
-encoded slash is ambiguous: `allow` rules do not apply to it, and `deny` rules match both the normalized path
-and the path as such servers resolve it.
+encoded slash is ambiguous: `allow` rules do not apply to it, and `deny` rules match the normalized path
+and the ways such servers resolve it.
 
 Relaxations that follow from the path apply only when the path as sent is already in its normalized form, so that
 a gateway or backend that normalizes differently cannot route the request to a handler other than the one the

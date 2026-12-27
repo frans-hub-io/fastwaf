@@ -12,8 +12,9 @@ use crate::shape::{Shape, is_identifier};
 const MAX_SEGMENTS: usize = 16;
 /// Names at one place of a path that are told apart; with more they are a parameter.
 const MAX_NAMES: usize = 32;
-/// Hosts kept for a route.
+/// Hosts kept for a route, and the length of a name in DNS.
 const MAX_HOSTS: usize = 16;
+const MAX_HOST: usize = 253;
 /// Query parameters and media types kept for an endpoint.
 const MAX_QUERY: usize = 64;
 const MAX_MEDIA: usize = 8;
@@ -206,6 +207,14 @@ struct Route {
     used: usize,
 }
 
+impl Route {
+    fn host(&mut self, host: String) {
+        if !host.is_empty() && host.len() <= MAX_HOST && self.hosts.len() < MAX_HOSTS {
+            self.hosts.insert(host);
+        }
+    }
+}
+
 /// The endpoints of a process or of several.
 #[derive(Clone, Debug)]
 pub struct Inventory {
@@ -230,6 +239,9 @@ impl Default for Inventory {
 pub struct Listing {
     /// Endpoints.
     pub endpoints: Vec<Listed>,
+    /// Hosts by route.
+    #[serde(default)]
+    pub hosts: BTreeMap<String, BTreeSet<String>>,
     /// Requests that were not recorded because there was no room.
     #[serde(default)]
     pub dropped: u64,
@@ -241,8 +253,6 @@ pub struct Listing {
 pub struct Listed {
     /// Route of the gateway.
     pub route: String,
-    /// Hosts of the route.
-    pub hosts: BTreeSet<String>,
     /// Method.
     pub method: String,
     /// Path with [`ID`] and [`NAME`].
@@ -287,9 +297,7 @@ impl Inventory {
             room -= path.len() + 1;
         }
         let route = self.routes.entry(o.route).or_default();
-        if !o.host.is_empty() && route.hosts.len() < MAX_HOSTS {
-            route.hosts.insert(o.host);
-        }
+        route.host(o.host);
         let mut node = &mut route.root;
         for s in path {
             node = node.child(s, &mut room);
@@ -306,7 +314,6 @@ impl Inventory {
     pub fn extend(&mut self, l: Listing) {
         self.dropped = self.dropped.saturating_add(l.dropped);
         for e in l.endpoints {
-            let route = e.route.clone();
             self.add(Observation {
                 route: e.route,
                 host: String::new(),
@@ -314,8 +321,10 @@ impl Inventory {
                 method: e.method,
                 endpoint: e.endpoint,
             });
+        }
+        for (route, hosts) in l.hosts {
             if let Some(r) = self.routes.get_mut(&route) {
-                r.hosts.extend(e.hosts);
+                hosts.into_iter().for_each(|h| r.host(h));
             }
         }
     }
@@ -329,7 +338,6 @@ impl Inventory {
             found.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
             endpoints.extend(found.into_iter().map(|(path, method, endpoint)| Listed {
                 route: route.clone(),
-                hosts: r.hosts.clone(),
                 method,
                 path,
                 endpoint,
@@ -337,6 +345,11 @@ impl Inventory {
         }
         Listing {
             endpoints,
+            hosts: self
+                .routes
+                .iter()
+                .map(|(route, r)| (route.clone(), r.hosts.clone()))
+                .collect(),
             dropped: self.dropped,
         }
     }
@@ -451,7 +464,7 @@ mod tests {
             x.extend(serde_json::from_str(&text).unwrap());
             assert_eq!(paths(&x), list(&[("/tags/{name}", 41), ("/users/{id}", 1)]));
             let l = x.listing();
-            assert!(l.endpoints[0].hosts.contains("shop.example.com"));
+            assert!(l.hosts["httproute/shop/api"].contains("shop.example.com"));
             assert_eq!(l.endpoints[0].endpoint.query["page"].integers, 41);
         }
     }

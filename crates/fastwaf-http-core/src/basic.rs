@@ -70,6 +70,16 @@ impl Hash {
         Err("has a hash that is not supported; make it with htpasswd -B")
     }
 
+    /// Orders hashes by the time they take.
+    fn cost(&self) -> u32 {
+        match self {
+            Hash::Bcrypt(hash) => hash
+                .parse::<bcrypt::HashParts>()
+                .map_or(0, |p| p.get_cost()),
+            Hash::Md5 { .. } => 0,
+        }
+    }
+
     fn matches(&self, password: &[u8]) -> bool {
         match self {
             Hash::Bcrypt(hash) => bcrypt::verify(password, hash).unwrap_or(false),
@@ -154,7 +164,8 @@ struct User {
 /// The users of a file as `htpasswd` writes it. `Debug` shows none of them.
 pub struct BasicUsers {
     users: HashMap<String, User>,
-    /// Checked for a name that does not exist, so that the time says nothing.
+    /// The slowest hash. Checked for a name that does not exist and after a wrong password of a
+    /// faster hash, so that the time says nothing.
     decoy: Hash,
     key: hmac::Key,
     checks: Arc<Semaphore>,
@@ -199,7 +210,9 @@ impl BasicUsers {
                 return Err(at("has a user name that cannot be used"));
             }
             let hash = Hash::parse(hash).map_err(at)?;
-            decoy.get_or_insert_with(|| hash.clone());
+            if decoy.as_ref().is_none_or(|d: &Hash| d.cost() < hash.cost()) {
+                decoy = Some(hash.clone());
+            }
             let user = User {
                 hash,
                 known: Mutex::new(None),
@@ -246,10 +259,15 @@ impl BasicUsers {
         let permit = permit.ok().and_then(Result::ok).ok_or(Refusal::Busy)?;
         drop(waiting);
         let hash = user.map_or(&self.decoy, |u| &u.hash).clone();
+        let decoy = (hash.cost() < self.decoy.cost()).then(|| self.decoy.clone());
         let right = tokio::task::spawn_blocking(move || {
             // Held until the work is done, even when the request is gone.
             let _permit = permit;
-            hash.matches(&password)
+            let right = hash.matches(&password);
+            if let Some(decoy) = decoy.filter(|_| !right) {
+                std::hint::black_box(decoy.matches(&password));
+            }
+            right
         });
         let right = right.await.map_err(|_| Refusal::Busy)?;
         let user = user.take().filter(|_| right).ok_or(Refusal::Credentials)?;
@@ -330,7 +348,7 @@ impl BasicAuth {
             headers.remove(header::AUTHORIZATION);
         }
         if let Some(name) = &self.user_header {
-            headers.remove(name);
+            crate::framing::remove_alike(headers, [name]);
             if let Ok(value) = HeaderValue::from_str(user) {
                 headers.insert(name.clone(), value);
             }
@@ -425,6 +443,36 @@ mod tests {
         ] {
             assert_eq!(users.check(&bad).await, Err(Refusal::Credentials));
         }
+    }
+
+    #[test]
+    fn the_slowest_hash_stands_for_unknown_names() {
+        let line = |name: &str, cost| {
+            let hash = bcrypt::hash_with_salt("x", cost, [1; 16]).unwrap();
+            format!("{name}:{hash}\n")
+        };
+        let md5 = "bob:$apr1$qHDFfhPC$nITSVHgYbDAK1Y0acGRnY0\n";
+        let file = format!("{md5}{}{}{}", line("a", 4), line("b", 5), line("c", 4));
+        assert_eq!(BasicUsers::parse(&file).unwrap().decoy.cost(), 5);
+        assert_eq!(BasicUsers::parse(md5).unwrap().decoy.cost(), 0);
+    }
+
+    #[test]
+    fn a_client_cannot_name_the_user() {
+        let auth = BasicAuth {
+            users: BasicUsers::parse("bob:$apr1$qHDFfhPC$nITSVHgYbDAK1Y0acGRnY0").unwrap(),
+            realm: "x".into(),
+            user_header: Some(HeaderName::from_static("x-user-name")),
+            forward_credentials: false,
+        };
+        let mut h = headers("bob", "myPassword");
+        for name in ["x-user-name", "x_user_name", "x-user_name", "x-user"] {
+            h.append(HeaderName::from_static(name), "root".parse().unwrap());
+        }
+        auth.admit("bob", &mut h);
+        let mut left: Vec<_> = h.iter().map(|(n, v)| (n.as_str(), v.as_bytes())).collect();
+        left.sort_unstable();
+        assert_eq!(left, [("x-user", &b"root"[..]), ("x-user-name", b"bob")]);
     }
 
     #[tokio::test]

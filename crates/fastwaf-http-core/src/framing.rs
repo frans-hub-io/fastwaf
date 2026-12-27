@@ -567,6 +567,20 @@ pub(crate) fn imitates_header(name: &HeaderName, guarded: &[HeaderName]) -> bool
         || HeaderName::from_bytes(plain.as_bytes()).is_ok_and(|n| forbidden_trailer(&n))
 }
 
+/// Removes the headers named like one of `guarded`. A name with `_` for `-` counts as the same
+/// one, because some backends cannot tell them apart.
+pub(crate) fn remove_alike<'a>(
+    headers: &mut HeaderMap,
+    guarded: impl IntoIterator<Item = &'a HeaderName>,
+) {
+    let plain = |n: &HeaderName| n.as_str().replace('_', "-");
+    let ours: Vec<String> = guarded.into_iter().map(plain).collect();
+    let sent = headers.keys().filter(|n| ours.contains(&plain(n)));
+    for name in sent.cloned().collect::<Vec<_>>() {
+        headers.remove(name);
+    }
+}
+
 fn parse_headers(
     raw: &[u8],
     lines: &[(usize, usize)],
