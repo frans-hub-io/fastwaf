@@ -24,7 +24,7 @@ spec:
 [FastWAF's own gateway](../gateway/index.md) computes the fingerprint where it terminates TLS over TCP. Other
 gateways do not hand the handshake over. A client without a fingerprint counts as `none`:
 
-- every client behind another gateway; the policy gets a warning in its status;
+- every client behind another gateway; the policy then has the condition `Programmed` with the reason `FieldUnsupported`;
 - plain HTTP and HTTP/3;
 - a load balancer in front that terminates TLS: the fingerprint is then the one of the load balancer.
 

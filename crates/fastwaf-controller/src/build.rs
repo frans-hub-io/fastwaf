@@ -2096,7 +2096,6 @@ impl Resolver {
             message: format!("{field}: {origin}: {m}"),
         };
         out.inspection.geo = self.geo;
-        out.inspection.foreign_gateway = !self.gateway_proxies;
         let max = self.limits.max_document_bytes;
         let described = [
             (

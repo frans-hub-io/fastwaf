@@ -47,8 +47,6 @@ pub struct Documents {
     pub keys: BTreeMap<String, Vec<Value>>,
     /// Address databases the data plane has.
     pub geo: GeoDatabases,
-    /// The policy is for a gateway that does not tell the TLS fingerprint of its clients.
-    pub foreign_gateway: bool,
 }
 
 /// The plugin objects of one policy.
@@ -125,7 +123,7 @@ pub fn needs(ir: &PolicyIr) -> Needs {
 
 /// The fields behind `plugins` that `gateway` cannot serve, with the reason. A gateway that asks the
 /// data plane only about requests has no response phase, and only FastWAF's own gateway passes
-/// the messages of WebSocket connections.
+/// the messages of WebSocket connections and the TLS fingerprint of the client.
 pub fn unsupported(
     plugins: &[String],
     gateway: fastwaf_core::GatewayKind,
@@ -145,6 +143,11 @@ pub fn unsupported(
                 Some((
                     field,
                     "it does not pass the messages of WebSocket connections to FastWAF",
+                ))
+            } else if plugin == ids::TLS_FINGERPRINT && gateway != G::Fastwaf {
+                Some((
+                    field,
+                    "it does not tell the TLS fingerprint of its clients, so every client counts as `none`",
                 ))
             } else {
                 None
@@ -651,7 +654,7 @@ impl Builder {
         self.push(ids::GEO, &ir);
     }
 
-    fn tls_fingerprint(&mut self, t: &TlsFingerprintSpec, docs: &Documents) {
+    fn tls_fingerprint(&mut self, t: &TlsFingerprintSpec) {
         let mut ir = TlsFingerprintIr::default();
         for (i, r) in t.rules.iter().flatten().enumerate() {
             let at = format!("/tlsFingerprint/rules/{i}");
@@ -675,16 +678,6 @@ impl Builder {
         if ir.rules.is_empty() {
             self.inactive("tlsFingerprint", "it has no rules");
             return;
-        }
-        if docs.foreign_gateway {
-            self.out.warnings.push(
-                Diagnostic::warning(
-                    codes::POLICY_FEATURE_INACTIVE,
-                    "tlsFingerprint: this gateway does not tell the fingerprint of its clients, so every client counts as `none`; only the gateway of FastWAF knows it",
-                )
-                .with_source("policy")
-                .with_pointer("/tlsFingerprint/rules"),
-            );
         }
         self.push(ids::TLS_FINGERPRINT, &ir);
     }
@@ -833,7 +826,7 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
         b.geo(g, docs);
     }
     if let Some(t) = s.tls_fingerprint.as_ref().filter(|t| on(t.enabled)) {
-        b.tls_fingerprint(t, docs);
+        b.tls_fingerprint(t);
     }
     if let Some(l) = s.login_protection.as_ref().filter(|l| on(l.enabled)) {
         b.login(l);
@@ -932,7 +925,6 @@ mod tests {
                 country: true,
                 network: false,
             },
-            foreign_gateway: true,
         };
         let b = build(&s, &docs).unwrap();
         assert_eq!(
@@ -992,11 +984,10 @@ mod tests {
         );
         let warnings: Vec<_> = b.warnings.iter().map(|w| w.message.as_str()).collect();
         assert!(
-            warnings.len() == 4
+            warnings.len() == 3
                 && warnings[0].contains("category gone")
                 && warnings[1].contains("no network database")
-                && warnings[2].contains("tlsFingerprint")
-                && warnings[3].contains("no accountField"),
+                && warnings[2].contains("no accountField"),
             "{warnings:?}"
         );
     }

@@ -185,10 +185,7 @@ async fn the_examples_of_the_guides_compile() {
         let r = offline::run(input(example)).await.unwrap();
         assert!(r.failures().is_empty(), "{name}: {:?}", r.failures());
         assert_eq!(plugin_ids(&route_policy(&r)), want, "{name}");
-        if name == "tls-fingerprint" {
-            // The offline tools plan for the gateways of others.
-            assert!(warnings(&r).contains("policy.featureInactive"), "{name}");
-        } else if name != "shared-rate-limits" {
+        if name != "shared-rate-limits" {
             assert_eq!(warnings(&r), "null", "{name}");
         }
     }
@@ -198,6 +195,7 @@ const EVERYTHING: &str = r#"openapi: {sources: [{name: a, inline: '{"openapi": "
 signatures: {enabled: false}
 responseInspection: {bodyMode: buffered, maxBodyBytes: 3Mi, dlp: {leaks: {}}}
 protocols: {websocket: {}, graphql: {}}
+tlsFingerprint: {rules: [{name: a, ja4: [none], action: log}]}
 ddosProtection: {mode: enforce}
 "#;
 
@@ -225,7 +223,8 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
         [
             "ddosProtection",
             "protocols.websocket",
-            "responseInspection.dlp"
+            "responseInspection.dlp",
+            "tlsFingerprint"
         ]
     );
     let (status, reason, message) = condition(&r, "Programmed");
@@ -244,7 +243,7 @@ async fn a_gateway_that_misses_a_phase_is_reported_with_the_field() {
     assert_eq!(condition(&r, "Accepted").0, "True");
 
     let r = run(GatewayKind::EnvoyGateway).await.unwrap();
-    assert_eq!(issues(&r), ["protocols.websocket"]);
+    assert_eq!(issues(&r), ["protocols.websocket", "tlsFingerprint"]);
     let objects = serde_json::to_string(&r.plan.glue_objects).unwrap();
     assert!(objects.contains("\"response\""), "{objects}");
     assert!(objects.contains("\"bufferLimit\":\"4Mi\""), "{objects}");
