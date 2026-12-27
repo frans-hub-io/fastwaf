@@ -65,6 +65,8 @@ fn schemas() -> &'static BTreeMap<String, Value> {
 
 struct Migration {
     source: String,
+    /// Some object of the input has `accessControl`, which may apply to the same requests.
+    guarded: bool,
     report: Vec<ReportItem>,
 }
 
@@ -222,6 +224,46 @@ impl Migration {
         self.tokens(at, s);
     }
 
+    /// Paths that switch a check off and now cover more than before.
+    fn wider_paths(&mut self, at: &str, s: &Value) {
+        let mut lists: Vec<(String, &Value)> = Vec::new();
+        for (field, key, relaxes) in [
+            ("exclusions", "paths", None),
+            ("botProtection/rules", "paths", Some("allow")),
+        ] {
+            let rules = s.pointer(&format!("/{field}")).and_then(Value::as_array);
+            for (i, r) in rules.into_iter().flatten().enumerate() {
+                let action = r.get("action").and_then(Value::as_str).map(letters);
+                if relaxes.is_none() || action.as_deref() == relaxes {
+                    let field = field.replace('/', ".");
+                    lists.push((format!("{at}.{field}[{i}].{key}"), &r[key]));
+                }
+            }
+        }
+        if let Some(paths) = s.pointer("/csrf/exemptPaths") {
+            lists.push((format!("{at}.csrf.exemptPaths"), paths));
+        }
+        for (at, paths) in lists {
+            for (i, p) in paths.as_array().into_iter().flatten().enumerate() {
+                let Some(p) = p.as_str() else { continue };
+                let mut news = Vec::new();
+                if let Some(start) = p.strip_suffix("/*").filter(|s| !s.is_empty()) {
+                    news.push(format!("{start} itself is covered now too"));
+                }
+                if p.contains('{') {
+                    news.push("{name} stands for any value of a segment now".to_owned());
+                }
+                if !news.is_empty() {
+                    self.item(
+                        ReportKind::Note,
+                        format!("{at}[{i}]"),
+                        format!("{p}: {}", news.join("; ")),
+                    );
+                }
+            }
+        }
+    }
+
     /// Tokens are described once, in `callerIdentity`, per issuer.
     fn tokens(&mut self, at: &str, s: &mut Value) {
         let mut found: Vec<(String, Value)> = Vec::new();
@@ -251,6 +293,12 @@ impl Migration {
         if already || found.is_empty() {
             return;
         }
+        let trusted: Vec<Value> = found
+            .iter()
+            .filter(|(path, _)| path.ends_with("callerIdentity.jwt"))
+            .filter_map(|(_, jwt)| jwt.get("issuers")?.as_array().cloned())
+            .flatten()
+            .collect();
         let mut header: Option<Value> = None;
         let mut issuers: Vec<Value> = Vec::new();
         for (path, jwt) in found {
@@ -272,6 +320,23 @@ impl Migration {
                 );
             }
             for name in names.unwrap_or_else(|| vec![json!("")]) {
+                if path.contains(".rateLimits[") && !trusted.contains(&name) {
+                    let kind = if self.guarded {
+                        ReportKind::NotTranslated
+                    } else {
+                        ReportKind::Note
+                    };
+                    let name = name.as_str().filter(|n| !n.is_empty());
+                    self.item(
+                        kind,
+                        path.clone(),
+                        format!(
+                            "the tokens of {} only chose a counter; in callerIdentity they also satisfy accessControl, \
+                             here and in policies for the same routes. Check the rules there, or remove the issuer",
+                            name.unwrap_or("this issuer")
+                        ),
+                    );
+                }
                 let mut issuer = json!({"issuer": name, "audiences": audiences.clone().unwrap_or_else(|| json!([]))});
                 if let Some(jwks) = jwt.get("jwks") {
                     issuer["jwks"] = key_set(jwks);
@@ -349,8 +414,16 @@ impl Migration {
             "FastWafPolicy" => {
                 for block in ["defaults", "overrides"] {
                     if let Some(s) = d.pointer_mut(&format!("/spec/{block}")) {
+                        self.wider_paths(&format!("spec.{block}"), s);
                         self.settings(&format!("spec.{block}"), s);
                     }
+                }
+                // Within a policy an override used to replace the default at its position.
+                let names: Vec<Value> = list(d, "/spec/defaults/exclusions")
+                    .map(|e| e["name"].clone())
+                    .collect();
+                for (e, name) in list(d, "/spec/overrides/exclusions").zip(names) {
+                    e["name"] = name;
                 }
             }
             "FastWafConsoleAccess" => {
@@ -436,6 +509,11 @@ fn ours(d: &Value) -> bool {
 /// Rewrites the FastWAF objects among the documents; the others stay as they are.
 pub fn convert(docs: &mut [Value]) -> Vec<ReportItem> {
     let mut report = Vec::new();
+    let guarded = docs.iter().filter(|d| ours(d)).any(|d| {
+        ["defaults", "overrides"]
+            .iter()
+            .any(|b| d.pointer(&format!("/spec/{b}/accessControl")).is_some())
+    });
     for d in docs {
         if !ours(d) {
             continue;
@@ -449,6 +527,7 @@ pub fn convert(docs: &mut [Value]) -> Vec<ReportItem> {
                 text("/kind"),
                 text("/metadata/name")
             ),
+            guarded,
             report: Vec::new(),
         };
         m.document(d);
@@ -538,7 +617,7 @@ spec:
         );
         let d = &docs[0]["spec"]["defaults"];
         assert!(
-            report.iter().all(|r| r.kind == ReportKind::Note) && report.len() == 1,
+            report.iter().all(|r| r.kind == ReportKind::Note) && report.len() == 2,
             "{report:?}"
         );
         assert_eq!(docs[0]["apiVersion"], API_VERSION);
@@ -750,5 +829,59 @@ spec:
                 .iter()
                 .any(|r| r.reason.contains("Write /pay and /pay/*"))
         );
+    }
+
+    #[test]
+    fn what_protects_less_than_before_is_reported() {
+        let input = |access: &str| {
+            format!(
+                r#"
+apiVersion: fastwaf.franshub.io/v1alpha1
+kind: FastWafPolicy
+metadata: {{name: orders, namespace: shop}}
+spec:
+  targetRefs: [{{group: gateway.networking.k8s.io, kind: HTTPRoute, name: orders}}]
+  defaults:
+    callerIdentity: {{jwt: {{issuers: ["https://staff.example.com"], audiences: [shop], jwks: {{inline: "{{}}"}}}}}}
+    {access}
+    csrf: {{exemptPaths: ["/pay/*"]}}
+    exclusions: [{{ruleIds: ["942100"], comment: all}}]
+    rateLimits:
+      - name: partner
+        key: jwtClaim
+        requests: 5
+        period: 1m
+        identity:
+          jwt: {{claim: sub, issuers: ["https://partner.example.net"], audiences: [shop], jwks: {{inline: "{{}}"}}}}
+  overrides:
+    exclusions: [{{ruleIds: ["942100"], paths: [/search], comment: one}}]
+"#
+            )
+        };
+        let access = "accessControl: {rules: [{name: admin, paths: [\"/admin/*\"], require: [{claim: role, values: [admin]}]}]}";
+        for (text, kind) in [
+            (input(access), ReportKind::NotTranslated),
+            (input(""), ReportKind::Note),
+        ] {
+            let (docs, report) = migrated(&text);
+            let of = |item: &str| {
+                report
+                    .iter()
+                    .find(|r| r.item == item)
+                    .unwrap_or_else(|| panic!("{item} in {report:?}"))
+            };
+            let partner = of("spec.defaults.rateLimits[0].identity.jwt");
+            assert_eq!(partner.kind, kind);
+            assert!(partner.reason.contains("https://partner.example.net"));
+            assert_eq!(
+                of("spec.defaults.csrf.exemptPaths[0]").kind,
+                ReportKind::Note
+            );
+            let spec = &docs[0]["spec"];
+            assert_eq!(
+                spec["defaults"]["exclusions"][0]["name"],
+                spec["overrides"]["exclusions"][0]["name"]
+            );
+        }
     }
 }

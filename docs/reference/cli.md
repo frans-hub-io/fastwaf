@@ -353,6 +353,8 @@ the output of `kubectl get -o yaml`; fields that the API server sets are left ou
 - Fields that moved are moved: `shadow: true` becomes `mode: Shadow`, `stage` becomes `action`, `violationScores` and
   `violationActions` become `violations`, and the token settings of rate limits become `callerIdentity.jwt.issuers`.
 - An exclusion without a name gets one; the report says which.
+- A meaning that changes is reported: an issuer that only identified the callers of a rate limit and that
+  [`accessControl`](../guides/access-control.md) accepts from now on, and paths that exempt more than before.
 
 Then every object is checked against the schema of the current CustomResourceDefinitions. What needs your decision is reported on
 stderr with its path, for example a path such as `/checkout*`, a rule that allows without a condition, or a token issuer without

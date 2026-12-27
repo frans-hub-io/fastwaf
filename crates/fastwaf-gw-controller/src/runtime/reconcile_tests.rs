@@ -522,6 +522,7 @@ fn controller(
     cfg.dataplane.tenancy = tenancy.clone();
     let ca = crate::identity::tests::test_ca();
     Ctl {
+        converted: true,
         client: client.clone(),
         cfg,
         watches: watches(client, api),

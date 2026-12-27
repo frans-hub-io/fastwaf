@@ -14,6 +14,7 @@ use fastwaf_controller::GatewayDelivery;
 use fastwaf_controller::leader::{
     self, ElectionTiming, Elector, EpochStore, LeaderStatus, SystemClock,
 };
+use fastwaf_controller::unconverted::{self, Stored};
 use fastwaf_core::Digest;
 use fastwaf_gw_model::ir::RouteKindIr;
 use fastwaf_snapshot::{ClientTls, PodEndpoint, PusherConfig, SnapshotPusher};
@@ -324,8 +325,24 @@ impl Leading {
     }
 }
 
+/// The kinds of FastWAF's own gateway with their current schemas.
+fn stored_kinds() -> Vec<Stored> {
+    [
+        include_str!("../../../deploy/crds/fastwaf-gateway-brokerpolicies.yaml"),
+        include_str!("../../../deploy/crds/fastwaf-gateway-listeneroverrides.yaml"),
+        include_str!("../../../deploy/crds/fastwaf-gateway-listenerpolicies.yaml"),
+        include_str!("../../../deploy/crds/fastwaf-gateway-proxyconfigs.yaml"),
+        include_str!("../../../deploy/crds/fastwaf-gateway-routepolicies.yaml"),
+    ]
+    .iter()
+    .filter_map(|text| Stored::from_crd(&serde_saphyr::from_str(text).ok()?))
+    .collect()
+}
+
 struct Ctl {
     client: Client,
+    /// No object is in the format of 0.4 any more.
+    converted: bool,
     cfg: GatewayControllerConfig,
     watches: Watches,
     identity: String,
@@ -604,12 +621,28 @@ impl Ctl {
     /// Reconciles when the kinds the plans depend on are served and cached. Otherwise nothing is
     /// written or pushed, the proxies keep what they have, and `/readyz` says what is missing.
     async fn pass(&mut self) {
-        let checked = self.watches.kinds.check().await;
+        let mut checked = self.watches.kinds.check().await;
+        if checked.is_ok() && !self.converted {
+            checked = self.old_objects().await;
+            self.converted = checked.is_ok();
+        }
         self.readiness
             .set(checked.as_ref().err().map(String::as_str));
         if checked.is_ok() {
             self.reconcile().await;
         }
+    }
+
+    /// `Err` names the objects that are still in the format of 0.4: read in the current one, they
+    /// would lose settings without a word.
+    async fn old_objects(&self) -> Result<(), String> {
+        let old = unconverted::unconverted(&self.client, &stored_kinds())
+            .await
+            .map_err(|e| format!("cannot look for objects of 0.4: {e}"))?;
+        if old.is_empty() {
+            return Ok(());
+        }
+        Err(unconverted::message(&old))
     }
 
     async fn reconcile(&mut self) {
@@ -1657,6 +1690,7 @@ pub(crate) async fn run(
     );
     let mut ctl = Ctl {
         client,
+        converted: false,
         cfg,
         watches,
         identity,

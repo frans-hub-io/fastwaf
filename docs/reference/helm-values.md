@@ -231,7 +231,7 @@ spec:
 
 `virtualPatchOverrides.disabledPacks: [strapi]` turns a whole pack off for the policy;
 `virtualPatchOverrides.disabledRules: [strapi-0002]` turns off one rule. A Gateway policy keeps a
-pack on for every route with `overrides: {mode: EnforceKnown, virtualPatchOverrides: {enforcedPacks:
+pack on for every route with `overrides: {mode: enforce-known, virtualPatchOverrides: {enforcedPacks:
 [strapi]}}`; route policies then cannot turn it off. A policy can also name a
 pack explicitly with `virtualPatchRefs` (for example a pack kept in the policy's namespace); an explicit
 reference wins over the installed pack with the same name. Policies that reference the installed

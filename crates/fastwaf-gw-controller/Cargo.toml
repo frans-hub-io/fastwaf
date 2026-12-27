@@ -29,6 +29,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
 tokio-stream.workspace = true
 tokio-util.workspace = true
@@ -40,7 +41,6 @@ k8s-openapi = { workspace = true, features = ["v1_35"] }
 fastwaf-ir.workspace = true
 regex.workspace = true
 tracing-subscriber = { workspace = true, features = ["env-filter", "fmt"] }
-serde-saphyr.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "sync", "time", "process", "test-util"] }
 
 [lints]

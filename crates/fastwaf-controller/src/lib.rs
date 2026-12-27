@@ -36,6 +36,7 @@ pub mod rbac;
 pub mod sources;
 pub mod status;
 pub mod summary;
+pub mod unconverted;
 
 pub use config::ControllerConfig;
 pub use controller::{

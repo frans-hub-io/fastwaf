@@ -349,7 +349,7 @@ pub struct GraphQlSpec {
     pub default_list_size: Option<i64>,
     /// Cost of single fields as `Type.field`, or `field` without a schema (default 1 each).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("maxProperties" = 256))]
+    #[schemars(extend("maxProperties" = 256, "additionalProperties" = {"type": "integer", "minimum": 0, "maximum": 1000000}))]
     pub field_costs: Option<BTreeMap<String, i64>>,
     /// Allow `__schema` and `__type` (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
