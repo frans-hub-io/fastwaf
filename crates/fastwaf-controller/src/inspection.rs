@@ -15,8 +15,8 @@ use fastwaf_ir::plugins::{
     ClaimTestIr, CsrfIr, DlpActionIr, DlpDetectIr, DlpIr, DlpRuleIr, EnumerationIr, FileScanIr,
     GeoIr, GeoRuleIr, GraphQlIr, GrpcIr, IdentityKeyIr, IpReputationIr, IpSetIr, JwtClaimIr,
     LeakActionIr, LeaksIr, LlmBudgetIr, LlmIr, LoginEndpointIr, LoginLimitIr, LoginProtectionIr,
-    McpIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr, ResponseModelIr,
-    ResponseValidationIr, SecurityHeadersIr, SignatureEncodingIr, SignatureHashIr,
+    McpIr, PageScriptIr, PageScriptsIr, PromptInjectionIr, RateLimitIdentityIr, ReputationActionIr,
+    ResponseModelIr, ResponseValidationIr, SecurityHeadersIr, SignatureEncodingIr, SignatureHashIr,
     TlsFingerprintIr, TlsFingerprintRuleIr, TokenIr, ToolRuleIr, WebSocketIr, WebhookIr,
     WebhookSignatureIr, WebhooksIr, ids,
 };
@@ -29,10 +29,11 @@ use crate::crd::{
     BudgetKeySpec, CallerIdentitySpec, CheckActionSpec, ClaimConditionSpec, ClaimValuesSpec,
     CsrfSpec, DdosModeSpec, DlpActionSpec, DlpDetectSpec, DlpRuleSpec, DlpSpec, FileScanSpec,
     FrameOptions, GeoSpec, GraphQlSpec, GrpcSpec, IpReputationSpec, JwksSpec, LeakActionSpec,
-    LlmSpec, LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PolicySettings,
-    PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec, ResponseInspectionSpec,
-    ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec, SignatureHashSpec,
-    TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec, WebhooksSpec,
+    LlmSpec, LoginLimitSpec, LoginProtectionSpec, OversizeActionSpec, PageScriptsSpec,
+    PolicySettings, PromptInjectionActionSpec, ReputationActionKind, ResponseBodyModeSpec,
+    ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec, SignatureEncodingSpec,
+    SignatureHashSpec, TlsFingerprintSpec, WebSocketSpec, WebhookSenderSpec, WebhookSpec,
+    WebhooksSpec,
 };
 use crate::lower::{Ctx, bad};
 
@@ -109,6 +110,7 @@ pub fn field_of(plugin: &str) -> Option<&'static str> {
         ids::LOGIN_PROTECTION => "loginProtection",
         ids::BOT_PROTECTION => "botProtection",
         ids::WEBHOOKS => "webhooks",
+        ids::PAGE_SCRIPTS => "pageScripts",
         ids::API_DISCOVERY => "apiDiscovery",
         ids::FILE_SCAN => "fileScan",
         ids::CALLER => "callerIdentity",
@@ -135,7 +137,7 @@ pub struct Needs {
 fn needs_of(plugin: &str) -> Needs {
     let mut n = Needs::default();
     match plugin {
-        ids::RESPONSE_VALIDATION | ids::RESPONSE_DLP | ids::LLM_USAGE => {
+        ids::RESPONSE_VALIDATION | ids::RESPONSE_DLP | ids::LLM_USAGE | ids::PAGE_SCRIPTS => {
             n.response_headers = true;
             n.response_body = true;
         }
@@ -1177,6 +1179,43 @@ impl Builder {
         }
     }
 
+    fn page_scripts(&mut self, p: &PageScriptsSpec) {
+        let mut ir = PageScriptsIr {
+            pages: p.pages.clone().unwrap_or_default(),
+            scripts: Vec::new(),
+            require_integrity: p.require_integrity.unwrap_or(false),
+            block: p.action == Some(BlockOrLog::Block),
+        };
+        if ir.pages.is_empty() {
+            self.inactive("pageScripts", "it has no pages");
+            return;
+        }
+        for (i, s) in p.scripts.iter().flatten().enumerate() {
+            if s.url.is_some() == s.sha256.is_some() {
+                self.cx.errors.push(bad(
+                    &format!("/pageScripts/scripts/{i}"),
+                    "exactly one of url, sha256 is required",
+                ));
+                continue;
+            }
+            ir.scripts.push(PageScriptIr {
+                name: s.name.clone(),
+                url: s.url.clone(),
+                sha256: s.sha256.clone().unwrap_or_default(),
+            });
+        }
+        self.push(ids::PAGE_SCRIPTS, &ir);
+        // A page is never changed, so nothing has to wait for the end of it.
+        self.out.response.get_or_insert_with(|| {
+            let mut r = ResponseIr::new(ResponseBodyMode::Streamed);
+            r.max_body_bytes = 8 << 20;
+            if !ir.block {
+                r.oversize_action = OversizeAction::AllowUninspected;
+            }
+            r
+        });
+    }
+
     fn reputation(&mut self, r: &IpReputationSpec, docs: &Documents) {
         let Some(set) = &docs.addresses else {
             self.inactive("ipReputation", "it names no ruleSetRefs");
@@ -1317,6 +1356,9 @@ pub fn build(s: &PolicySettings, docs: &Documents) -> Result<Built, Vec<Diagnost
     if let Some(w) = s.webhooks.as_ref().filter(|w| on(w.enabled)) {
         b.webhooks(w, docs);
     }
+    if let Some(p) = s.page_scripts.as_ref().filter(|p| on(p.enabled)) {
+        b.page_scripts(p);
+    }
     if s.api_discovery.as_ref().is_some_and(|p| on(p.enabled)) {
         b.push(ids::API_DISCOVERY, &ApiDiscoveryIr {});
     }
@@ -1426,6 +1468,10 @@ mod tests {
                             "signed": "{timestamp}.{body}"},
                  "secret": {"name": "gone", "keys": ["a"]}}
             ]},
+            "pageScripts": {"pages": ["/checkout*"], "requireIntegrity": true, "scripts": [
+                {"name": "card", "url": "https://js.example.com/v3/*", "reason": "card form"},
+                {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
+            ]},
             "fileScan": {"action": "log"},
             "callerIdentity": {"jwt": {"audiences": ["shop"], "jwks": {"inline": "{}"}}},
             "accessControl": {
@@ -1483,6 +1529,7 @@ mod tests {
                 ids::TLS_FINGERPRINT,
                 ids::LOGIN_PROTECTION,
                 ids::WEBHOOKS,
+                ids::PAGE_SCRIPTS,
                 ids::API_DISCOVERY,
                 ids::FILE_SCAN,
                 ids::CALLER,
@@ -1534,6 +1581,13 @@ mod tests {
                  "signature": {"type": "header", "header": "x-sign", "prefix": "", "encoding": "base64",
                                "hash": "sha512", "timestampHeader": "x-time", "before": "{timestamp}."}}
             ])
+        );
+        assert_eq!(
+            config(ids::PAGE_SCRIPTS),
+            &json!({"pages": ["/checkout*"], "requireIntegrity": true, "block": false, "scripts": [
+                {"name": "card", "url": "https://js.example.com/v3/*"},
+                {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
+            ]})
         );
         assert_eq!(config(ids::LLM_BUDGET), config(ids::LLM_USAGE));
         assert_eq!(

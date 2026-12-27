@@ -15,6 +15,7 @@ use fastwaf_core::shape::{Shape, TextFormat};
 use fastwaf_dataplane::live;
 use k8s_openapi::api::core::v1::Pod;
 use kube::api::{Api, ListParams};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
@@ -38,21 +39,9 @@ pub enum Output {
     Openapi,
 }
 
-/// `fastwaf apis` flags.
+/// Where to read recorded lists.
 #[derive(Debug, Clone, Args)]
-pub struct ApisArgs {
-    /// Only routes whose reference contains this, such as `httproute/shop/`.
-    #[arg(long)]
-    pub route: Option<String>,
-    /// Only endpoints with requests that the policy's OpenAPI documents do not describe.
-    #[arg(long)]
-    pub undocumented: bool,
-    /// Only endpoints that answered requests without credentials with a status below 400.
-    #[arg(long)]
-    pub open: bool,
-    /// Output format.
-    #[arg(long, short, value_enum, default_value = "table")]
-    pub output: Output,
+pub struct SourceArgs {
     /// Also counts an earlier `-o json` output (repeatable).
     #[arg(long, value_name = "FILE")]
     pub add: Vec<PathBuf>,
@@ -73,11 +62,31 @@ pub struct ApisArgs {
     pub port: u16,
 }
 
-async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(mut io: S) -> Result<Listing, String> {
-    let head = format!(
-        "GET {} HTTP/1.0\r\nHost: localhost\r\n\r\n",
-        live::APIS_PATH
-    );
+/// `fastwaf apis` flags.
+#[derive(Debug, Clone, Args)]
+pub struct ApisArgs {
+    /// Only routes whose reference contains this, such as `httproute/shop/`.
+    #[arg(long)]
+    pub route: Option<String>,
+    /// Only endpoints with requests that the policy's OpenAPI documents do not describe.
+    #[arg(long)]
+    pub undocumented: bool,
+    /// Only endpoints that answered requests without credentials with a status below 400.
+    #[arg(long)]
+    pub open: bool,
+    /// Output format.
+    #[arg(long, short, value_enum, default_value = "table")]
+    pub output: Output,
+    /// Where to read.
+    #[command(flatten)]
+    pub source: SourceArgs,
+}
+
+async fn fetch<T: DeserializeOwned, S: AsyncRead + AsyncWrite + Unpin>(
+    mut io: S,
+    path: &str,
+) -> Result<T, String> {
+    let head = format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n");
     io.write_all(head.as_bytes())
         .await
         .map_err(|e| format!("not reachable: {e}"))?;
@@ -96,7 +105,7 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(mut io: S) -> Result<Listing, 
         b"200" => {
             serde_json::from_slice(&raw[end + 4..]).map_err(|_| "the answer is cut off".into())
         }
-        b"404" => Err("the pod does not record endpoints (FastWAF older than 0.3.0?)".into()),
+        b"404" => Err("an older FastWAF, which does not record this".into()),
         s => Err(format!(
             "answered {}",
             printable(&String::from_utf8_lossy(s))
@@ -104,7 +113,20 @@ async fn fetch<S: AsyncRead + AsyncWrite + Unpin>(mut io: S) -> Result<Listing, 
     }
 }
 
-async fn from_cluster(args: &ApisArgs, all: &mut Inventory) -> Result<(), String> {
+/// Reads `path` from every pod, and first the files of `--add`.
+pub(crate) async fn read_all<T: DeserializeOwned>(
+    args: &SourceArgs,
+    path: &str,
+    mut add: impl FnMut(T),
+) -> Result<(), String> {
+    for f in &args.add {
+        let at = |e: String| format!("{}: {e}", f.display());
+        let text = std::fs::read(f).map_err(|e| at(e.to_string()))?;
+        add(serde_json::from_slice(&text).map_err(|e| at(e.to_string()))?);
+    }
+    if args.offline {
+        return Ok(());
+    }
     let client = client(&ClusterOptions {
         kubeconfig: args.kubeconfig.clone(),
         context: args.context.clone(),
@@ -134,14 +156,14 @@ async fn from_cluster(args: &ApisArgs, all: &mut Inventory) -> Result<(), String
             let io = forward
                 .take_stream(args.port)
                 .ok_or("the port could not be forwarded")?;
-            fetch(io).await
+            fetch(io, path).await
         };
         match tokio::time::timeout(TIMEOUT, one)
             .await
             .unwrap_or_else(|_| Err("no answer".into()))
         {
             Ok(l) => {
-                all.extend(l);
+                add(l);
                 read += 1;
             }
             Err(e) => eprintln!("{}: {}", printable(pod), printable(&e)),
@@ -389,14 +411,7 @@ fn openapi(l: &Listing) -> Result<Value, String> {
 
 async fn run(args: &ApisArgs) -> Result<String, String> {
     let mut all = Inventory::default();
-    for f in &args.add {
-        let at = |e: String| format!("{}: {e}", f.display());
-        let text = std::fs::read(f).map_err(|e| at(e.to_string()))?;
-        all.extend(serde_json::from_slice(&text).map_err(|e| at(e.to_string()))?);
-    }
-    if !args.offline {
-        from_cluster(args, &mut all).await?;
-    }
+    read_all(&args.source, live::APIS_PATH, |l| all.extend(l)).await?;
     let l = select(all.listing(), args);
     if l.dropped > 0 {
         eprintln!(
@@ -424,6 +439,11 @@ async fn run(args: &ApisArgs) -> Result<String, String> {
 
 /// Runs `fastwaf apis`: exit 0, 1 when nothing can be read or the document cannot be made.
 pub fn run_apis(args: &ApisArgs) -> ExitCode {
+    print(run(args))
+}
+
+/// Runs a command that reads the pods, and prints what it returns.
+pub(crate) fn print(work: impl Future<Output = Result<String, String>>) -> ExitCode {
     fastwaf_snapshot::tls::ensure_crypto_provider();
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -435,7 +455,7 @@ pub fn run_apis(args: &ApisArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run(args)) {
+    match runtime.block_on(work) {
         Ok(text) => {
             let _ = std::io::stdout().lock().write_all(text.as_bytes());
             ExitCode::SUCCESS
@@ -528,7 +548,7 @@ mod tests {
             let (ours, mut theirs) = tokio::io::duplex(1 << 16);
             theirs.write_all(answer.as_bytes()).await.unwrap();
             theirs.shutdown().await.unwrap();
-            let r = fetch(ours).await;
+            let r = fetch::<Listing, _>(ours, live::APIS_PATH).await;
             let mut asked = vec![0; 9];
             theirs.read_exact(&mut asked).await.unwrap();
             assert_eq!(asked, b"GET /apis");
@@ -542,6 +562,6 @@ mod tests {
                 .is_err()
         );
         let old = ask("HTTP/1.0 404 Not Found\r\n\r\n".into()).await;
-        assert!(old.unwrap_err().contains("0.3.0"));
+        assert!(old.unwrap_err().contains("older FastWAF"));
     }
 }

@@ -22,6 +22,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   from the annotations of ingress-nginx. See [FastWafRoutePolicy](docs/gateway/reference/routepolicy.md).
 - `webhooks` in a policy: endpoints that take only requests signed by their sender (GitHub, Shopify, Slack, Stripe, Standard
   Webhooks or any HMAC), in time and once. See [Signed webhooks](docs/guides/webhooks.md).
+- `pageScripts` in a policy: a list of the scripts that pages such as the checkout may carry, with an alert or a refusal for
+  any other, and `fastwaf scripts`, which lists what the pages carried and drafts the list. See
+  [Scripts on payment pages](docs/guides/page-scripts.md).
 - `{name}` stands for one path segment in `exclusions[].paths`.
 
 ## [0.3.0] - 2026-12-27

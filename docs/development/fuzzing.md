@@ -16,7 +16,7 @@ files are in `crates/<crate>/fuzz/corpus/<target>/` and dictionaries next to `Ca
 | `fastwaf-http-core` | `framing_vs_hyper`, `path_normalize` | request boundaries of the HTTP/1.1 framing filter compared with those of hyper, path normalisation |
 | `fastwaf-gw-proxy` | `client_hello` | TLS ClientHello |
 | `fastwaf-mqtt` | `decode_stream`, `session`, `roundtrip` | MQTT packets and sessions |
-| `fastwaf-inspect` | `graphql`, `grpc`, `websocket`, `response_dlp`, `ai_traffic` | GraphQL documents, gRPC and gRPC-Web messages, WebSocket messages, masking in responses, MCP and LLM requests, each through the engine |
+| `fastwaf-inspect` | `graphql`, `grpc`, `websocket`, `response_dlp`, `page_scripts`, `ai_traffic` | GraphQL documents, gRPC and gRPC-Web messages, WebSocket messages, masking in responses, scripts of pages, MCP and LLM requests, each through the engine |
 
 Some targets also assert that the result does not depend on how the input is split into chunks.
 

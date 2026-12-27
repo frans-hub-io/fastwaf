@@ -485,6 +485,30 @@ Validation rules (CEL, evaluated by the API server):
 | `openapi.violationActions` | `self.all(k, self[k] in ['block', 'log', 'ignore'])` | actions are block, log or ignore |
 | `openapi.violationActions` | `self.all(k, k in ['undefinedEndpoint', 'undefinedParameter', 'typeMismatch', 'requiredMissing', 'bodySchema', 'contentType', 'authMissing'])` | keys are violation classes: undefinedEndpoint, undefinedParameter, typeMismatch, requiredMissing, bodySchema, contentType, authMissing |
 
+### pageScripts
+
+The scripts that pages, such as the checkout, may carry.
+
+| Field | Type | Required | Default | Constraints | Description |
+|---|---|---|---|---|---|
+| `pageScripts` | object |  |  |  |  |
+| `pageScripts.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
+| `pageScripts.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
+| `pageScripts.pages` | []string |  |  | minItems 1; maxItems 32 | Paths of the pages; one that ends with `*` is a prefix. |
+| `pageScripts.requireIntegrity` | boolean |  |  |  | Scripts of other hosts need the `integrity` attribute, with which the browser refuses a changed script (default false). |
+| `pageScripts.scripts` | []object |  |  | maxItems 128 | Scripts that may be there. Every other one is a finding. |
+| `pageScripts.scripts[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
+| `pageScripts.scripts[].reason` | string |  |  | maxLength 500 | Why the page needs it, for whoever reviews the list. |
+| `pageScripts.scripts[].sha256` | []string |  |  | minItems 1; maxItems 32 | SHA-256 of an inline script in base64, as in a content security policy; any of them. |
+| `pageScripts.scripts[].url` | string |  |  | minLength 1; maxLength 1024; pattern `^(https://[^/*#@\s]+)?/[^*#\s]*\*?$` | Address of the script, or a path on the host of the page; one that ends with `*` is a prefix. |
+
+Validation rules (CEL, evaluated by the API server):
+
+| Applies to | Rule | Message |
+|---|---|---|
+| `pageScripts.scripts` | `self.all(a, self.exists_one(b, a.name == b.name))` | scripts must be unique by name |
+| `pageScripts.scripts[]` | `has(self.url) != has(self.sha256)` | exactly one of url, sha256 is required |
+
 ### payloadCapture
 
 Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a

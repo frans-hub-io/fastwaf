@@ -66,7 +66,7 @@ fn path_matches(pattern: &str, path: &[u8]) -> bool {
 
 /// [`path_matches`] for a rule that restricts: also for the path as other servers resolve it,
 /// in any letter case and with a slash at the end.
-fn restricts(pattern: &str, tx: &fastwaf_core::TxView<'_>) -> bool {
+pub(crate) fn restricts(pattern: &str, tx: &fastwaf_core::TxView<'_>) -> bool {
     let same = |path: &[u8]| {
         let (p, prefix) = match pattern.strip_suffix('*') {
             Some(p) => (p.as_bytes(), true),

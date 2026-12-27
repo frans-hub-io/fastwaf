@@ -112,6 +112,9 @@ jobs:
             target: response_dlp
             dict: ""
           - crate: fastwaf-inspect
+            target: page_scripts
+            dict: ""
+          - crate: fastwaf-inspect
             target: ai_traffic
             dict: ""
     steps:

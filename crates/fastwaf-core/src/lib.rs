@@ -36,6 +36,7 @@ pub mod plugin;
 pub mod request;
 pub mod response;
 pub mod scan;
+pub mod scripts;
 pub mod secrets;
 pub mod shape;
 pub mod shared;

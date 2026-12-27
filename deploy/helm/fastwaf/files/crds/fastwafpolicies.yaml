@@ -1709,6 +1709,89 @@ spec:
                             type: integer
                         type: object
                     type: object
+                  pageScripts:
+                    description: The scripts that pages, such as the checkout, may carry.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of a check that finds or does not.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      pages:
+                        description: Paths of the pages; one that ends with `*` is a prefix.
+                        items:
+                          maxLength: 1024
+                          minLength: 1
+                          pattern: ^/[^?#*]*\*?$
+                          type: string
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      requireIntegrity:
+                        description: |-
+                          Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
+                          changed script (default false).
+                        nullable: true
+                        type: boolean
+                      scripts:
+                        description: Scripts that may be there. Every other one is a finding.
+                        items:
+                          description: "`pageScripts.scripts[]`."
+                          properties:
+                            name:
+                              description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            reason:
+                              description: Why the page needs it, for whoever reviews the list.
+                              maxLength: 500
+                              nullable: true
+                              type: string
+                            sha256:
+                              description: >-
+                                SHA-256 of an inline script in base64, as in a content security policy; any of
+                                them.
+                              items:
+                                maxLength: 44
+                                minLength: 44
+                                pattern: ^[A-Za-z0-9+/]{43}=$
+                                type: string
+                              maxItems: 32
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            url:
+                              description: |-
+                                Address of the script, or a path on the host of the page; one that ends with `*` is a
+                                prefix.
+                              maxLength: 1024
+                              minLength: 1
+                              nullable: true
+                              pattern: ^(https://[^/*#@\s]+)?/[^*#\s]*\*?$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of url, sha256 is required
+                            rule: has(self.url) != has(self.sha256)
+                        maxItems: 128
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: scripts must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
+                    type: object
                   payloadCapture:
                     description: |-
                       Encrypted payload capture (Enterprise `events.payloadCapture`, off by default): for a
@@ -5092,6 +5175,89 @@ spec:
                             nullable: true
                             type: integer
                         type: object
+                    type: object
+                  pageScripts:
+                    description: The scripts that pages, such as the checkout, may carry.
+                    nullable: true
+                    properties:
+                      action:
+                        description: Action of a check that finds or does not.
+                        enum:
+                        - block
+                        - log
+                        nullable: true
+                        type: string
+                      enabled:
+                        description: Default true; `false` turns off what a less specific policy turned on.
+                        nullable: true
+                        type: boolean
+                      pages:
+                        description: Paths of the pages; one that ends with `*` is a prefix.
+                        items:
+                          maxLength: 1024
+                          minLength: 1
+                          pattern: ^/[^?#*]*\*?$
+                          type: string
+                        maxItems: 32
+                        minItems: 1
+                        nullable: true
+                        type: array
+                      requireIntegrity:
+                        description: |-
+                          Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
+                          changed script (default false).
+                        nullable: true
+                        type: boolean
+                      scripts:
+                        description: Scripts that may be there. Every other one is a finding.
+                        items:
+                          description: "`pageScripts.scripts[]`."
+                          properties:
+                            name:
+                              description: Name, unique in the policy.
+                              maxLength: 63
+                              minLength: 1
+                              pattern: ^[a-z0-9][a-z0-9-]{0,62}$
+                              type: string
+                            reason:
+                              description: Why the page needs it, for whoever reviews the list.
+                              maxLength: 500
+                              nullable: true
+                              type: string
+                            sha256:
+                              description: >-
+                                SHA-256 of an inline script in base64, as in a content security policy; any of
+                                them.
+                              items:
+                                maxLength: 44
+                                minLength: 44
+                                pattern: ^[A-Za-z0-9+/]{43}=$
+                                type: string
+                              maxItems: 32
+                              minItems: 1
+                              nullable: true
+                              type: array
+                            url:
+                              description: |-
+                                Address of the script, or a path on the host of the page; one that ends with `*` is a
+                                prefix.
+                              maxLength: 1024
+                              minLength: 1
+                              nullable: true
+                              pattern: ^(https://[^/*#@\s]+)?/[^*#\s]*\*?$
+                              type: string
+                          required:
+                          - name
+                          type: object
+                          x-kubernetes-validations:
+                          - message: exactly one of url, sha256 is required
+                            rule: has(self.url) != has(self.sha256)
+                        maxItems: 128
+                        nullable: true
+                        type: array
+                        x-kubernetes-validations:
+                        - message: scripts must be unique by name
+                          rule: self.all(a, self.exists_one(b, a.name == b.name))
                     type: object
                   payloadCapture:
                     description: |-

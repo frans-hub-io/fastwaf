@@ -82,6 +82,7 @@ fn stubs() -> PluginRegistry {
         (ids::CALLER, read::<plugins::TokenIr>),
         (ids::ACCESS_CONTROL, read::<plugins::AccessControlIr>),
         (ids::WEBHOOKS, read::<plugins::WebhooksIr>),
+        (ids::PAGE_SCRIPTS, read::<plugins::PageScriptsIr>),
         (ids::CSRF, read::<plugins::CsrfIr>),
         (ids::SECURITY_HEADERS, read::<plugins::SecurityHeadersIr>),
         (ids::FILE_SCAN, read::<plugins::FileScanIr>),
@@ -186,6 +187,7 @@ async fn the_examples_of_the_guides_compile() {
         ),
         ("shared-rate-limits", vec![]),
         ("webhooks", vec![ids::WEBHOOKS]),
+        ("page-scripts", vec![ids::PAGE_SCRIPTS]),
         ("websocket", vec![ids::WEBSOCKET]),
     ];
     for (name, want) in expected {

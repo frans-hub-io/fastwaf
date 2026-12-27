@@ -339,6 +339,9 @@ pub struct PolicySettings {
     /// Endpoints that take only requests signed by their sender.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhooks: Option<WebhooksSpec>,
+    /// The scripts that pages, such as the checkout, may carry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_scripts: Option<PageScriptsSpec>,
     /// Records the endpoints of the API from its traffic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_discovery: Option<ApiDiscoverySpec>,

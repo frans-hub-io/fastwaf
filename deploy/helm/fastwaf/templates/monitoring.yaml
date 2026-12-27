@@ -100,6 +100,13 @@ spec:
             summary: A FastWAF pod has no address database
             description: Pod {{ "{{ $labels.pod }}" }} has no {{ "{{ $labels.database }}" }} database, so geo rules see every client as unknown.
         {{- end }}
+        - alert: FastWafUnlistedPageScript
+          expr: sum by (rule) (increase(fastwaf_rule_hits_total{namespace="{{ $ns }}", family="page-scripts"}[15m])) > 0 or sum by (rule) (fastwaf_rule_hits_total{namespace="{{ $ns }}", family="page-scripts"} unless fastwaf_rule_hits_total{namespace="{{ $ns }}", family="page-scripts"} offset 15m) > 0
+          labels:
+            severity: warning
+          annotations:
+            summary: A watched page carries a script that is not on its list
+            description: In the last 15 minutes pages of pageScripts carried scripts that break {{ "{{ $labels.rule }}" }}. What to do - run fastwaf scripts --unlisted and add the script to the policy or remove it from the page.
         - alert: FastWafInternalPanics
           expr: sum(increase(fastwaf_internal_errors_total{namespace="{{ $ns }}", kind="panic"}[10m])) > 0
           labels:

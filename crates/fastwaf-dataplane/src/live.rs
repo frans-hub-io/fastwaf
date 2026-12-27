@@ -38,6 +38,9 @@ pub const PATH: &str = "/live";
 /// Path of the endpoints seen by `apiDiscovery`, one JSON document
 /// ([`fastwaf_core::inventory::Listing`]).
 pub const APIS_PATH: &str = "/apis";
+/// Path of the scripts seen by `pageScripts`, one JSON document
+/// ([`fastwaf_core::scripts::ScriptListing`]).
+pub const SCRIPTS_PATH: &str = "/scripts";
 /// An idle stream gets an empty line this often, so that a dead connection is noticed.
 const KEEPALIVE: Duration = Duration::from_secs(10);
 /// Rule ids per event.
@@ -343,6 +346,7 @@ fn router(state: LiveState) -> Router {
     Router::new()
         .route(PATH, get(stream))
         .route(APIS_PATH, get(apis))
+        .route(SCRIPTS_PATH, get(scripts))
         .with_state(state)
 }
 
@@ -362,6 +366,13 @@ async fn apis(headers: HeaderMap) -> Response {
         return StatusCode::FORBIDDEN.into_response();
     }
     axum::Json(fastwaf_core::inventory::listing()).into_response()
+}
+
+async fn scripts(headers: HeaderMap) -> Response {
+    if from_browser(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    axum::Json(fastwaf_core::scripts::listing()).into_response()
 }
 
 async fn stream(
@@ -577,6 +588,11 @@ mod tests {
         assert_eq!(status(a, "/live", "Sec-Fetch-Site: none\r\n").await, "403");
         assert_eq!(status(a, "/apis", "Sec-Fetch-Site: none\r\n").await, "403");
         assert_eq!(status(a, "/apis", "").await, "200");
+        assert_eq!(
+            status(a, "/scripts", "Sec-Fetch-Site: none\r\n").await,
+            "403"
+        );
+        assert_eq!(status(a, "/scripts", "").await, "200");
         assert_eq!(status(a, "/live?hots=x", "").await, "400");
         assert_eq!(status(a, "/live?action=drop", "").await, "400");
         idle(&tap).await;

@@ -126,6 +126,7 @@ nav:
       - TLS fingerprint rules: guides/tls-fingerprint.md
       - Login protection: guides/login-protection.md
       - Signed webhooks: guides/webhooks.md
+      - Scripts on payment pages: guides/page-scripts.md
       - Bot protection: guides/bot-protection.md
       - API discovery: guides/api-discovery.md
       - Scan uploaded files: guides/file-scan.md

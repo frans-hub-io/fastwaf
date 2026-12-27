@@ -554,7 +554,12 @@ impl Transaction {
         if let Some(r) = &range
             && !ranges.iter().any(|x| x.matches(r))
         {
-            return Step::Continue;
+            for (stage, p) in state.stages.iter_mut().zip(&policy.response) {
+                stage.wants_body &= p.chooses_media();
+            }
+            if !state.stages.iter().any(|s| s.wants_body) {
+                return Step::Continue;
+            }
         }
         let events = range
             .as_ref()

@@ -55,6 +55,8 @@ pub mod ids {
     pub const FILE_SCAN: &str = "file-scan";
     /// [`super::WebhooksIr`].
     pub const WEBHOOKS: &str = "webhooks";
+    /// [`super::PageScriptsIr`].
+    pub const PAGE_SCRIPTS: &str = "page-scripts";
     /// [`super::BotProtectionIr`].
     pub const BOT_PROTECTION: &str = "bot-protection";
     /// [`super::AdaptiveIr`].
@@ -657,6 +659,35 @@ pub struct SecurityHeadersIr {
 pub struct FileScanIr {
     /// Refuse the request when something is found; otherwise only record it.
     pub block: bool,
+}
+
+/// `page-scripts`: the scripts that pages may carry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageScriptsIr {
+    /// Paths of the pages; one that ends with `*` is a prefix.
+    pub pages: Vec<String>,
+    /// Scripts that may be there.
+    pub scripts: Vec<PageScriptIr>,
+    /// A script of another host needs the `integrity` attribute.
+    pub require_integrity: bool,
+    /// Refuse a page with another script; otherwise only record it.
+    pub block: bool,
+}
+
+/// One script of [`PageScriptsIr`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PageScriptIr {
+    /// Name.
+    pub name: String,
+    /// Its address (`https://host/path`), or a path on the host of the page; one that ends with
+    /// `*` is a prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Base64 of the SHA-256 of an inline script, any of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sha256: Vec<String>,
 }
 
 /// `webhooks`: endpoints that take only signed requests.

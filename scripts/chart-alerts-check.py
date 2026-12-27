@@ -27,13 +27,14 @@ EXTERNAL_METRICS = {"container_memory_working_set_bytes", "kube_pod_container_re
 PROMQL_WORDS = {
     "by", "without", "on", "ignoring", "group_left", "group_right", "and", "or", "unless", "bool",
     "max", "min", "sum", "avg", "count", "rate", "increase", "absent", "time", "pod", "gateway", "filter",
-    "state", "result", "kind", "namespace", "database",
+    "state", "result", "kind", "namespace", "database", "rule", "family", "offset",
 }
-INSTANT = {"FastWafSnapshotApplyFailed", "FastWafInternalPanics"}
-ACTION = {"FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafLicenseExpiring"}
+INSTANT = {"FastWafUnlistedPageScript", "FastWafSnapshotApplyFailed", "FastWafInternalPanics"}
+ACTION = {"FastWafUnlistedPageScript", "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafLicenseExpiring"}
 BASE = [
     "FastWafNoLeader", "FastWafDataPlaneDisconnected", "FastWafSnapshotApplyFailed", "FastWafDataPlanesOutOfSync",
-    "FastWafInternalPanics", "FastWafShedding", "FastWafGatewayFailOpen", "FastWafPoliciesInvalid",
+    "FastWafUnlistedPageScript", "FastWafInternalPanics", "FastWafShedding", "FastWafGatewayFailOpen",
+    "FastWafPoliciesInvalid",
     "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh",
 ]
 DATA_PLANE = {

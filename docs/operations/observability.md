@@ -76,6 +76,7 @@ column says which value sets how long the condition must hold.
 | `FastWafSnapshotApplyFailed` | warning | a data-plane pod failed to apply a snapshot in the last 10 minutes (`fastwaf_snapshot_apply_total{result="error"}`) | none |
 | `FastWafAddressDatabaseMissing` | warning | a pod has no [address database](../guides/geo.md#databases) although the chart mounts one (`fastwaf_geo_database_build_timestamp_seconds`); only with `geo.*` | 10m, fixed |
 | `FastWafDataPlanesOutOfSync` | warning | data planes are `out_of_sync`, `apply_failed` or `disconnected` (`fastwaf_controller_dataplanes`) | 15m, fixed |
+| `FastWafUnlistedPageScript` | warning | a page of [`pageScripts`](../guides/page-scripts.md) carried a script that is not on its list, or one without `integrity` that needs it, in the last 15 minutes (`fastwaf_rule_hits_total{family="page-scripts"}`) | none |
 | `FastWafInternalPanics` | warning | a request panic was caught in the last 10 minutes (`fastwaf_internal_errors_total{kind="panic"}`) | none |
 | `FastWafShedding` | warning | a data-plane pod sheds requests (`fastwaf_shed_total`: `overloaded` or the stream limit) | `sheddingFor`, default 5m |
 | `FastWafGatewayFailOpen` | warning | a gateway extension not written by FastWAF calls the data plane fail-open while a covered policy is `failClosed` or no policy covers the traffic (`fastwaf_controller_fail_open_extensions`; see the `GatewayFailMode` condition) | 15m, fixed |

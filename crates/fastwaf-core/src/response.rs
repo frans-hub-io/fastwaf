@@ -53,6 +53,11 @@ pub struct ResponseNeeds {
 pub trait CompiledResponseProcessor: Send + Sync {
     /// What it needs.
     fn needs(&self) -> ResponseNeeds;
+    /// True when the sessions choose the media types they read, whatever the content types of
+    /// the policy say.
+    fn chooses_media(&self) -> bool {
+        false
+    }
     /// Opens a session for one response.
     fn begin(&self) -> Box<dyn ResponseSession>;
 }

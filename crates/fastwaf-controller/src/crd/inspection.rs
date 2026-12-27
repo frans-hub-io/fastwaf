@@ -920,6 +920,64 @@ pub struct LoginLimitSpec {
     pub score: Option<i64>,
 }
 
+/// `pageScripts`: the scripts that pages may carry.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PageScriptsSpec {
+    /// Default true; `false` turns off what a less specific policy turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Paths of the pages; one that ends with `*` is a prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*\*?$")))]
+    pub pages: Option<Vec<String>>,
+    /// Scripts that may be there. Every other one is a finding.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 128))]
+    #[schemars(extend("x-kubernetes-validations" = [{"rule": "self.all(a, self.exists_one(b, a.name == b.name))", "message": "scripts must be unique by name"}]))]
+    pub scripts: Option<Vec<PageScriptSpec>>,
+    /// Scripts of other hosts need the `integrity` attribute, with which the browser refuses a
+    /// changed script (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_integrity: Option<bool>,
+    /// What happens to a page with another script: `log` (default) or `block`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<BlockOrLog>,
+}
+
+/// `pageScripts.scripts[]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {"rule": "has(self.url) != has(self.sha256)", "message": "exactly one of url, sha256 is required"}
+]))]
+pub struct PageScriptSpec {
+    /// Name, unique in the policy.
+    #[schemars(
+        length(min = 1, max = 63),
+        regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
+    )]
+    pub name: String,
+    /// Address of the script, or a path on the host of the page; one that ends with `*` is a
+    /// prefix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(https://[^/*#@\s]+)?/[^*#\s]*\*?$")
+    )]
+    pub url: Option<String>,
+    /// SHA-256 of an inline script in base64, as in a content security policy; any of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = 32))]
+    #[schemars(inner(length(min = 44, max = 44), regex(pattern = r"^[A-Za-z0-9+/]{43}=$")))]
+    pub sha256: Option<Vec<String>>,
+    /// Why the page needs it, for whoever reviews the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 500))]
+    pub reason: Option<String>,
+}
+
 /// `webhooks`: endpoints that take only requests signed by their sender, in time and once.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -89,6 +89,8 @@ pub enum Command {
     /// List the endpoints that `apiDiscovery` recorded, or draft an OpenAPI document from them,
     /// with your kubeconfig and RBAC.
     Apis(crate::apis::ApisArgs),
+    /// List the scripts of the pages that `pageScripts` watches, or draft the list of a policy.
+    Scripts(crate::scripts::ScriptsArgs),
     /// Run the read-only MCP server for AI agents (stdio or Streamable HTTP); cluster tools use
     /// your kubeconfig and RBAC and never write.
     Mcp(crate::mcp::McpArgs),
@@ -580,6 +582,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
         Command::Tune(args) => crate::tune::run_tune(&args),
         Command::Watch(args) => crate::watch::run_watch(&args),
         Command::Apis(args) => crate::apis::run_apis(&args),
+        Command::Scripts(args) => crate::scripts::run_scripts(&args),
         Command::Mcp(args) => crate::mcp::run_mcp(&args),
         Command::Gateway(cmd) => crate::gateway_cmd::run_gateway(cmd, wiring),
         Command::Snapshot {

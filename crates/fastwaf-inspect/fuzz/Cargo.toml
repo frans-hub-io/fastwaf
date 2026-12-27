@@ -51,6 +51,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "page_scripts"
+path = "fuzz_targets/page_scripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ai_traffic"
 path = "fuzz_targets/ai_traffic.rs"
 test = false

@@ -39,6 +39,7 @@ pub mod mcp;
 pub mod migrate;
 pub mod migrate_objects;
 pub mod migrate_routes;
+pub mod scripts;
 pub mod test_cmd;
 pub mod tooling;
 pub mod tune;

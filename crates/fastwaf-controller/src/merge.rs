@@ -15,7 +15,7 @@
 //! | scalars (including `virtualPatchDefaults`) | replace |
 //! | objects (`blockResponse`, `bodyLimits`, `limits`, `normalization`, `signatures`, `openapi.violationScores`, `timeouts`, `audit`, `responseInspection`, `protocols`, `ipReputation`, `geo`, `ddosProtection`, `virtualPatchOverrides`, `payloadCapture`) | deep merge field by field |
 //! | `openapi.sources` | the whole list is replaced |
-//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
+//! | `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `pageScripts.scripts` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
 //! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
 //! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
@@ -52,9 +52,9 @@ use crate::crd::{
     BodyLimitsSpec, BotChallengeSpec, BotProtectionSpec, CsrfSpec, DdosProtectionSpec,
     DecompressionSpec, DlpSpec, ExclusionSpec, FileScanSpec, GeoSpec, GraphQlSpec, GrpcSpec,
     IpReputationSpec, JsonLimitsSpec, LeaksSpec, LimitsSpec, LlmSpec, LoginProtectionSpec, McpSpec,
-    MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PayloadCaptureSpec, PolicySettings,
-    ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec, SecurityHeadersSpec,
-    SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
+    MultipartLimitsSpec, NormalizationSpec, OpenApiSpec, PageScriptsSpec, PayloadCaptureSpec,
+    PolicySettings, ProtocolsSpec, ResponseInspectionSpec, ResponseValidationSpec,
+    SecurityHeadersSpec, SignaturesSpec, TimeoutsSpec, TlsFingerprintSpec, ViolationScoresSpec,
     VirtualPatchOverridesSpec, WebSocketSpec, WebhooksSpec,
 };
 
@@ -244,6 +244,17 @@ fn merge_into(dst: &mut PolicySettings, src: &PolicySettings, overrides: bool) {
         |d: &mut WebhooksSpec, s| {
             switch(&mut d.enabled, &s.enabled, overrides);
             keyed(&mut d.endpoints, &s.endpoints, |e| e.name.clone());
+        },
+    );
+    deep(
+        &mut dst.page_scripts,
+        &src.page_scripts,
+        |d: &mut PageScriptsSpec, s| {
+            switch(&mut d.enabled, &s.enabled, overrides);
+            set(&mut d.pages, &s.pages);
+            keyed(&mut d.scripts, &s.scripts, |e| e.name.clone());
+            set(&mut d.require_integrity, &s.require_integrity);
+            set(&mut d.action, &s.action);
         },
     );
     deep(

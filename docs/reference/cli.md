@@ -19,6 +19,7 @@ fastwaf <command>
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
 | `fastwaf apis` | list the endpoints that `apiDiscovery` recorded, or draft an OpenAPI document |
+| `fastwaf scripts` | list the scripts of the pages that `pageScripts` watches, or draft the list of a policy |
 | `fastwaf watch` | print requests as they are decided, allowed ones included, from every pod |
 | `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
 | `fastwaf crd` | print the CustomResourceDefinitions |
@@ -400,6 +401,18 @@ Lists the endpoints that policies with `apiDiscovery` recorded in all data-plane
 [API discovery](../guides/api-discovery.md). `-o openapi` writes a draft of an OpenAPI 3.1 document for one route.
 `--add` also counts an earlier `-o json` output, and with `--offline` only such files are read. Exit code 1 when no pod
 can be read or the document cannot be made.
+
+## fastwaf scripts
+
+```sh
+fastwaf scripts [--policy TEXT] [--unlisted] [-o table|json|yaml] [--add FILE]... [--offline] \
+  [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+```
+
+Lists the scripts that the pages of policies with `pageScripts` carried, from all data-plane and gateway proxy pods, see
+[Scripts on payment pages](../guides/page-scripts.md). `--unlisted` shows only those that the policy does not list, and
+`-o yaml` writes entries for them, for one policy. `--add` and `--offline` work as for `fastwaf apis`. Exit code 1 when no
+pod can be read or there is nothing to draft.
 
 ## fastwaf mcp
 
