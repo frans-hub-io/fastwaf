@@ -31,6 +31,7 @@ pub mod inventory;
 pub mod ja4;
 pub mod message;
 pub mod names;
+pub mod path_pattern;
 pub mod phase;
 pub mod plugin;
 pub mod request;

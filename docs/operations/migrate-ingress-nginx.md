@@ -66,7 +66,7 @@ becomes `signatures.enabled: false` (custom rules are reported).
 | `SecAction "...,setvar:tx.blocking_paranoia_level=2"` (`tx.paranoia_level` in CRS 3) | `signatures.blockingParanoia` (`paranoia_level` also sets detection) |
 | `setvar:tx.detection_paranoia_level=3` (`tx.executing_paranoia_level` in CRS 3) | `signatures.detectionParanoia` |
 | `setvar:tx.inbound_anomaly_score_threshold=10` | `signatures.inboundThreshold` |
-| `SecRule REQUEST_URI "@beginsWith /upload" "id:1001,phase:1,pass,nolog,ctl:ruleRemoveById=942100"` | an exclusion with `ruleIds` on `paths: ["/upload*"]` |
+| `SecRule REQUEST_URI "@beginsWith /upload" "id:1001,phase:1,pass,nolog,ctl:ruleRemoveById=942100"` | an exclusion with `ruleIds` on `paths: ["/upload/*"]` (reported: `/uploads` is not covered) |
 | `... ctl:ruleRemoveTargetById=942100;ARGS:password` | an exclusion with `ruleIds`, `paths` and `fields` |
 | `... ctl:ruleRemoveByTag=attack-xss`, `ctl:ruleRemoveTargetByTag=attack-xss;ARGS:q` | an exclusion with `tags` (and `fields`) |
 | `SecRequestBodyLimit 2097152` | `bodyLimits.maxBodyBytes` (limited to 1Ki..16Mi) |

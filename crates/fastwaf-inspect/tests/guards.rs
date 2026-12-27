@@ -582,7 +582,7 @@ fn the_first_rule_for_a_bot_acts() {
     assert_eq!(ask("/", &bot), (Action::Allow, vec![]));
     // Every reading of the path restricts, only a certain one exempts.
     let p = bot_policy(serde_json::json!([
-        {"name": "open", "paths": ["/health*"], "action": "allow"},
+        {"name": "open", "paths": ["/health/*"], "action": "allow"},
         {"name": "shut", "paths": ["/login"], "signs": ["tool"], "action": "block"}
     ]));
     for path in ["/login", "/login;a", "/Login/"] {

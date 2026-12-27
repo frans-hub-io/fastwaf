@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use aws_lc_rs::{constant_time, hmac};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{
     CompileError, CompiledGuard, Feature, GuardDecision, GuardHit, GuardVisit, HeadFacts,
     HeaderList, PluginContext, Reason, RequestGuard, ResponseHead, SecretValues,
@@ -21,7 +22,7 @@ use fastwaf_ir::plugins::{
 };
 use sha2::{Digest as _, Sha256};
 
-use crate::guard::{invalid_rule, restricts};
+use crate::guard::{invalid_rule, patterns};
 
 /// Most secrets of one endpoint: the current one and those it replaces.
 const MAX_KEYS: usize = 4;
@@ -41,6 +42,7 @@ struct Endpoint {
     rule: String,
     /// Keeps equal signatures of different endpoints apart.
     owner: String,
+    paths: Vec<PathPattern>,
     ir: WebhookIr,
 }
 
@@ -94,6 +96,7 @@ impl RequestGuard for Webhooks {
             endpoints.push(Arc::new(Endpoint {
                 rule: format!("{}.{}", ids::WEBHOOKS, e.name),
                 owner: format!("{}\0{}", cx.scope, e.name),
+                paths: patterns(&e.paths).map_err(|m| bad(format!("{}: {m}", e.name)))?,
                 ir: e,
             }));
         }
@@ -190,7 +193,7 @@ fn standard(headers: &HeaderList) -> Option<Claim> {
 
 impl Endpoint {
     fn covers(&self, head: &HeadFacts<'_>) -> bool {
-        self.ir.paths.iter().any(|p| restricts(p, &head.tx))
+        self.paths.iter().any(|p| p.restricts(&head.tx))
     }
 
     fn claim(&self, headers: &HeaderList) -> Option<Claim> {

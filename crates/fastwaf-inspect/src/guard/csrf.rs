@@ -4,18 +4,22 @@
 //! page cannot change either. A request with neither does not come from a browser, so there is
 //! no victim whose cookies it could use. No token has to be put into forms.
 
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{
     CompileError, CompiledGuard, Feature, GuardDecision, GuardHit, HeadFacts, PluginContext,
     Reason, RequestGuard,
 };
 use fastwaf_ir::plugins::{CsrfIr, ids};
 
-use crate::guard::invalid_rule;
+use crate::guard::{invalid_rule, patterns};
 
 /// The `csrf` plugin.
 pub struct Csrf;
 
-struct Compiled(CsrfIr);
+struct Compiled {
+    ir: CsrfIr,
+    exempt: Vec<PathPattern>,
+}
 
 impl RequestGuard for Csrf {
     fn id(&self) -> &'static str {
@@ -27,9 +31,11 @@ impl RequestGuard for Csrf {
     }
 
     fn compile(&self, cx: &PluginContext<'_>) -> Result<Box<dyn CompiledGuard>, CompileError> {
-        serde_json::from_value(cx.config().clone())
-            .map(|ir| Box::new(Compiled(ir)) as Box<dyn CompiledGuard>)
-            .map_err(|e| invalid_rule(ids::CSRF, e.to_string()))
+        let bad = |m: String| invalid_rule(ids::CSRF, m);
+        let ir: CsrfIr =
+            serde_json::from_value(cx.config().clone()).map_err(|e| bad(e.to_string()))?;
+        let exempt = patterns(&ir.exempt_paths).map_err(bad)?;
+        Ok(Box::new(Compiled { ir, exempt }))
     }
 }
 
@@ -49,7 +55,7 @@ impl Compiled {
         let Some((scheme, host)) = split(origin) else {
             return false;
         };
-        self.0.trusted_origins.iter().any(|t| {
+        self.ir.trusted_origins.iter().any(|t| {
             split(t).is_some_and(|(s, h)| {
                 s == scheme
                     && match h.strip_prefix("*.") {
@@ -67,10 +73,6 @@ impl Compiled {
         if matches!(tx.method, b"GET" | b"HEAD" | b"OPTIONS") {
             return false;
         }
-        let exempt = |p: &String| match p.strip_suffix('*') {
-            Some(p) => tx.path.starts_with(p.as_bytes()),
-            None => tx.path == p.as_bytes(),
-        };
         let origin = tx.headers.first(b"origin").map(<[u8]>::to_ascii_lowercase);
         let origin = origin
             .as_deref()
@@ -86,7 +88,7 @@ impl Compiled {
             }),
         };
         !own && !origin.is_some_and(|o| self.trusts(o))
-            && !(tx.path_resolved && self.0.exempt_paths.iter().any(exempt))
+            && !(tx.path_resolved && self.exempt.iter().any(|p| p.covers(tx.path)))
     }
 }
 
@@ -101,7 +103,7 @@ impl CompiledGuard for Compiled {
             score: 0,
             tag: None,
         };
-        if !self.0.block {
+        if !self.ir.block {
             return GuardDecision::Note(vec![hit]);
         }
         GuardDecision::Deny {

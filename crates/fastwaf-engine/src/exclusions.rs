@@ -26,49 +26,10 @@
 
 use std::collections::HashSet;
 
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{Diagnostic, Finding, FindingKind, Location, diag::codes};
 use fastwaf_ir::ExclusionIr;
 use fastwaf_rules::split_base;
-
-#[derive(Clone, Debug)]
-enum PathSel {
-    Exact(String),
-    Prefix(String),
-    /// Segments; `None` is any one segment.
-    Template(Vec<Option<String>>),
-}
-
-impl PathSel {
-    fn new(raw: &str) -> Self {
-        if let Some(prefix) = raw.strip_suffix('*') {
-            return PathSel::Prefix(prefix.to_owned());
-        }
-        let any = |s: &str| s.len() > 2 && s.starts_with('{') && s.ends_with('}');
-        if !raw.split('/').any(any) {
-            return PathSel::Exact(raw.to_owned());
-        }
-        PathSel::Template(
-            raw.split('/')
-                .map(|s| (!any(s)).then(|| s.to_owned()))
-                .collect(),
-        )
-    }
-
-    fn matches(&self, path: &str) -> bool {
-        match self {
-            PathSel::Exact(v) => path == v,
-            PathSel::Prefix(v) => path.starts_with(v.as_str()),
-            PathSel::Template(segments) => {
-                let mut path = path.split('/');
-                segments.iter().all(|s| match (s, path.next()) {
-                    (Some(s), Some(p)) => s == p,
-                    (None, Some(p)) => !p.is_empty(),
-                    (_, None) => false,
-                }) && path.next().is_none()
-            }
-        }
-    }
-}
 
 #[derive(Clone, Debug)]
 struct FieldSel {
@@ -76,14 +37,13 @@ struct FieldSel {
     name: String,
 }
 
-#[derive(Clone, Debug)]
 struct Exclusion {
     label: String,
     rule_ids: Vec<String>,
     tags: Vec<String>,
     families: Vec<String>,
     operations: Vec<String>,
-    paths: Vec<PathSel>,
+    paths: Vec<PathPattern>,
     fields: Vec<FieldSel>,
 }
 
@@ -100,7 +60,7 @@ pub struct ExclusionContext<'a> {
 pub type TagLookup<'a> = dyn Fn(&str) -> Option<&'a [String]> + 'a;
 
 /// Compiled exclusions.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct ExclusionIndex {
     entries: Vec<Exclusion>,
 }
@@ -239,6 +199,17 @@ impl ExclusionIndex {
                 .iter()
                 .cloned()
                 .partition(|t| t.starts_with("family/"));
+            let mut paths = Vec::with_capacity(e.paths.len());
+            for (j, p) in e.paths.iter().enumerate() {
+                match PathPattern::parse(p) {
+                    Ok(p) => paths.push(p),
+                    Err(m) => diags.push(
+                        Diagnostic::error(codes::POLICY_INVALID, m)
+                            .with_source("policy")
+                            .with_pointer(format!("/exclusions/{i}/paths/{j}")),
+                    ),
+                }
+            }
             entries.push(Exclusion {
                 label: format!("exclusions/{}", e.name),
                 rule_ids: e.rule_ids.clone(),
@@ -248,7 +219,7 @@ impl ExclusionIndex {
                     .map(|f| f.trim_start_matches("family/").to_owned())
                     .collect(),
                 operations: e.operations.clone(),
-                paths: e.paths.iter().map(|p| PathSel::new(p)).collect(),
+                paths,
                 fields: e.fields.iter().map(|f| parse_field(f)).collect(),
             });
         }
@@ -283,7 +254,7 @@ impl ExclusionIndex {
                     || ctx
                         .operation_id
                         .is_some_and(|op| e.operations.iter().any(|o| o == op)))
-                    && (e.paths.is_empty() || e.paths.iter().any(|p| p.matches(ctx.path)))
+                    && (e.paths.is_empty() || e.paths.iter().any(|p| p.covers(ctx.path.as_bytes())))
             })
             .collect();
         if live.is_empty() {

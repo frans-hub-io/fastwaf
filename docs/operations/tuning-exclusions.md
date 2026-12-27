@@ -81,7 +81,7 @@ An exclusion needs a `name`, a `comment` (the reason) and:
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
 
 `fields` syntax: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
-`paths` are exact, or a prefix with `*` at the end; `{name}` stands for one segment, as in `/orders/{id}/notes`.
+`paths` are [path patterns](../concepts/path-patterns.md), such as `/orders/{id}/notes`.
 In a body pointer a `*` segment matches any array index: `/body/*/error/message` covers the `error.message` member of every
 element of a top-level array, for example the lines of an NDJSON body.
 An exclusion of rule id `X` also covers the split rule `X.full` that some translated CRS rules have.

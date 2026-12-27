@@ -120,7 +120,7 @@ fn compile(plugin: &'static str, cx: &PluginContext<'_>) -> Result<Arc<Compiled>
     // A budget that refuses decides before one that only records.
     ir.budgets.sort_by_key(|b| !b.block);
     Ok(Arc::new(Compiled {
-        paths: Endpoints::new(&ir.paths),
+        paths: Endpoints::new(&ir.paths).map_err(bad)?,
         budgets: ir.budgets,
         scope: cx.scope.to_owned(),
         shared: cx.usage.cloned(),

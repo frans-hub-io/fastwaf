@@ -3,16 +3,11 @@
 //! Servers differ in how they read a path: many ignore the case, drop `;` parameters or decode
 //! `%2F`. A plugin therefore compares all readings in the most lenient form.
 
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_engine::normalize::path::decode_canonical;
 
-struct Entry {
-    path: Vec<u8>,
-    /// Also every path below it.
-    below: bool,
-}
-
-/// Endpoint paths. An entry that ends with `/*` covers the path in front of it and all below.
-pub(crate) struct Endpoints(Vec<Entry>);
+/// Endpoint paths.
+pub(crate) struct Endpoints(Vec<PathPattern>);
 
 /// Lower case, no parameters, no empty or dot segments, no `/` at the end.
 fn lenient(path: &[u8]) -> Vec<u8> {
@@ -34,19 +29,19 @@ fn lenient(path: &[u8]) -> Vec<u8> {
         path.push(b'/');
         path.extend(s.iter().map(u8::to_ascii_lowercase));
     }
+    if path.is_empty() {
+        path.push(b'/');
+    }
     path
 }
 
 impl Endpoints {
-    pub(crate) fn new(paths: &[String]) -> Self {
-        let entry = |p: &String| {
-            let above = p.strip_suffix("/*");
-            Entry {
-                path: lenient(above.unwrap_or(p).as_bytes()),
-                below: above.is_some(),
-            }
-        };
-        Endpoints(paths.iter().map(entry).collect())
+    pub(crate) fn new(paths: &[String]) -> Result<Self, String> {
+        paths
+            .iter()
+            .map(|p| PathPattern::parse(p))
+            .collect::<Result<_, _>>()
+            .map(Endpoints)
     }
 
     /// Whether one of the readings of the path is an endpoint.
@@ -56,10 +51,7 @@ impl Endpoints {
 
     pub(crate) fn contains(&self, path: &[u8]) -> bool {
         let path = lenient(path);
-        self.0.iter().any(|e| {
-            path.strip_prefix(e.path.as_slice())
-                .is_some_and(|rest| rest.is_empty() || (e.below && rest[0] == b'/'))
-        })
+        self.0.iter().any(|e| e.captures(&path).is_some())
     }
 }
 
@@ -69,7 +61,7 @@ mod tests {
 
     #[test]
     fn paths_are_compared_as_a_lenient_server_reads_them() {
-        let e = Endpoints::new(&["/graphql".into(), "/v1/mcp/*".into()]);
+        let e = Endpoints::new(&["/graphql".into(), "/v1/mcp/*".into()]).unwrap();
         for (path, yes) in [
             ("/graphql", true),
             ("/GraphQL/", true),
@@ -85,6 +77,7 @@ mod tests {
         ] {
             assert_eq!(e.contains(path.as_bytes()), yes, "{path}");
         }
-        assert!(Endpoints::new(&["/*".into()]).contains(b"/a"));
+        assert!(Endpoints::new(&["/*".into()]).unwrap().contains(b"/a"));
+        assert!(Endpoints::new(&["/a*".into()]).is_err());
     }
 }

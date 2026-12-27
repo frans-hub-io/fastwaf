@@ -5,11 +5,12 @@
 //! occurs several times must satisfy it each time. Objects are counted per pod and in memory,
 //! in one table of all policies of bounded size; only hashes are kept.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{
     Caller, CompileError, CompiledGuard, Feature, FieldValues, GuardDecision, GuardHit, GuardVisit,
     HeadFacts, LimitKey, PluginContext, Reason, RequestGuard, ResponseHead, TxView,
@@ -32,98 +33,22 @@ const METHOD_HEADERS: [&[u8]; 3] = [
     b"x-method-override",
 ];
 
-enum Segment {
-    Literal(String),
-    Param(String),
-}
-
-/// A path template.
-struct Template {
-    segments: Vec<Segment>,
-    /// Also everything below.
-    below: bool,
-}
-
-impl Template {
-    fn parse(text: &str) -> Result<Self, String> {
-        let bad = || format!("{text}: not a path template");
-        let (path, below) = match text.strip_suffix("/*") {
-            Some(p) => (p, true),
-            None => (text, false),
-        };
-        let mut segments = Vec::new();
-        if !path.is_empty() || !below {
-            let path = path.strip_prefix('/').ok_or_else(bad)?;
-            for s in path.strip_suffix('/').unwrap_or(path).split('/') {
-                let param = s.strip_prefix('{').and_then(|s| s.strip_suffix('}'));
-                segments.push(match param {
-                    Some(p) if !p.is_empty() => Segment::Param(p.to_owned()),
-                    _ if s.contains(['{', '}', '*']) => return Err(bad()),
-                    _ => Segment::Literal(s.to_owned()),
-                });
-            }
-        }
-        let mut names = HashSet::new();
-        for s in &segments {
-            if let Segment::Param(p) = s
-                && !names.insert(p.as_str())
-            {
-                return Err(format!("{text}: {p} is there twice"));
-            }
-        }
-        Ok(Template { segments, below })
-    }
-
-    fn has(&self, param: &str) -> bool {
-        self.segments
-            .iter()
-            .any(|s| matches!(s, Segment::Param(p) if p == param))
-    }
-
-    /// The segments that stand for parameters, when the template matches `path`.
-    fn matches<'a>(&self, path: &'a [u8]) -> Option<Vec<&'a [u8]>> {
-        let path = path.strip_prefix(b"/")?;
-        let path = path.strip_suffix(b"/").unwrap_or(path);
-        let mut parts = path.split(|b| *b == b'/');
-        let mut params = Vec::new();
-        for s in &self.segments {
-            let part = parts.next()?;
-            match s {
-                Segment::Literal(l) if l.as_bytes().eq_ignore_ascii_case(part) => {}
-                Segment::Param(_) if !part.is_empty() => params.push(part),
-                _ => return None,
-            }
-        }
-        (self.below || parts.next().is_none()).then_some(params)
-    }
-
-    /// Every reading of the path of `tx` that the template matches.
-    fn readings<'a>(&self, tx: &TxView<'a>) -> Vec<Vec<&'a [u8]>> {
-        std::iter::once(tx.path)
-            .chain(tx.other_paths.iter().map(String::as_bytes))
-            .filter_map(|p| self.matches(p))
-            .collect()
-    }
-
-    fn position(&self, param: &str) -> Option<usize> {
-        self.segments
-            .iter()
-            .filter_map(|s| match s {
-                Segment::Param(p) => Some(p),
-                Segment::Literal(_) => None,
-            })
-            .position(|p| p == param)
-    }
+/// The parameters of `pattern` in every reading of the path that it covers.
+fn readings<'a>(pattern: &PathPattern, tx: &TxView<'a>) -> Vec<Vec<&'a [u8]>> {
+    std::iter::once(tx.path)
+        .chain(tx.other_paths.iter().map(String::as_bytes))
+        .filter_map(|p| pattern.captures(p))
+        .collect()
 }
 
 struct Rule {
     id: String,
-    path: Template,
+    path: PathPattern,
     ir: AccessRuleIr,
 }
 
 struct Enumeration {
-    paths: Vec<Template>,
+    paths: Vec<PathPattern>,
     ir: EnumerationIr,
 }
 
@@ -160,13 +85,13 @@ impl RequestGuard for AccessControl {
         }
         let mut rules = Vec::with_capacity(ir.rules.len());
         for mut r in ir.rules {
-            let path = Template::parse(&r.path).map_err(|m| bad(format!("{}: {m}", r.name)))?;
+            let path = PathPattern::parse(&r.path).map_err(|m| bad(format!("{}: {m}", r.name)))?;
             if r.require.is_empty() {
                 return Err(bad(format!("{}: requires nothing", r.name)));
             }
             for c in r.require.iter_mut().chain(&mut r.unless) {
                 match &mut c.is {
-                    ClaimTestIr::Path(p) if !path.has(p) => {
+                    ClaimTestIr::Path(p) if !path.params().any(|n| n == p) => {
                         return Err(bad(format!("{}: the path has no {{{p}}}", r.name)));
                     }
                     ClaimTestIr::Header { name, .. } => name.make_ascii_lowercase(),
@@ -193,11 +118,10 @@ impl RequestGuard for AccessControl {
                 let paths = e
                     .paths
                     .iter()
-                    .map(|p| Template::parse(p))
+                    .map(|p| PathPattern::parse(p))
                     .collect::<Result<Vec<_>, _>>()
                     .map_err(|m| bad(format!("enumeration: {m}")))?;
-                let counts =
-                    |t: &Template| t.segments.iter().any(|s| matches!(s, Segment::Param(_)));
+                let counts = |p: &PathPattern| p.params().next().is_some();
                 if paths.is_empty() || !paths.iter().all(counts) {
                     return Err(bad("enumeration: every path needs a {parameter}".into()));
                 }
@@ -284,7 +208,7 @@ impl Rule {
 
     /// Checks what the head tells; conditions on fields go to `open`.
     fn check(&self, tx: &TxView<'_>, open: &mut Vec<Open>) -> GuardDecision {
-        let readings = self.path.readings(tx);
+        let readings = readings(&self.path, tx);
         if readings.is_empty() || !self.covers(tx) {
             return GuardDecision::Pass;
         }
@@ -301,7 +225,7 @@ impl Rule {
                 ClaimTestIr::AnyOf(_) => any_of(caller, c),
                 ClaimTestIr::Path(p) => {
                     let allowed = allowed();
-                    self.path.position(p).is_some_and(|i| {
+                    self.path.params().position(|n| n == p).is_some_and(|i| {
                         readings.iter().all(|r| {
                             allowed
                                 .iter()
@@ -510,7 +434,7 @@ impl Enumeration {
             .paths
             .iter()
             .enumerate()
-            .map(|(i, t)| (i, t.readings(tx)))
+            .map(|(i, t)| (i, readings(t, tx)))
             .find(|(_, all)| !all.is_empty())
             .map(|(i, all)| all.into_iter().map(|p| (i, p)).collect())
             .unwrap_or_default();
@@ -559,30 +483,6 @@ impl Enumeration {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn templates_match_whole_segments() {
-        let is = |t: &str, p: &str| {
-            Template::parse(t).unwrap().matches(p.as_bytes()).map(|v| {
-                v.iter()
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect::<Vec<_>>()
-                    .join(",")
-            })
-        };
-        let some = |s: &str| Some(s.to_owned());
-        assert_eq!(is("/users/{id}", "/users/7"), some("7"));
-        assert_eq!(is("/users/{id}", "/Users/7/"), some("7"));
-        assert_eq!(is("/users/{id}", "/users/7/x"), None);
-        assert_eq!(is("/users/{id}", "/users/"), None);
-        assert_eq!(is("/users/{id}/*", "/users/7"), some("7"));
-        assert_eq!(is("/{a}/x/{b}/*", "/1/x/2/3/4"), some("1,2"));
-        assert_eq!(is("/*", "/a/b"), some(""));
-        assert_eq!(is("/", "/"), some(""));
-        for bad in ["users", "/a{b}", "/{}", "/{a}/{a}", "/a*", "/*/a"] {
-            assert!(Template::parse(bad).is_err(), "{bad}");
-        }
-    }
 
     #[test]
     fn a_caller_keeps_what_it_had() {

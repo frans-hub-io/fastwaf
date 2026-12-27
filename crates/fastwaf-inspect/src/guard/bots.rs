@@ -8,13 +8,14 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aws_lc_rs::{constant_time, digest, hmac};
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{
     ChallengeKeys, CompileError, CompiledGuard, Feature, GuardDecision, GuardHit, HeadFacts,
     LimitKey, PluginContext, Reason, RequestGuard,
 };
 use fastwaf_ir::plugins::{BotActionIr, BotProtectionIr, BotRuleIr, BotSign, ids};
 
-use crate::guard::{invalid_rule, path_matches, restricts, valid_tag};
+use crate::guard::{invalid_rule, patterns, valid_tag};
 
 /// The `bot-protection` plugin.
 pub struct BotProtection;
@@ -57,6 +58,7 @@ const CRAWLERS: &[&str] = &["bot", "crawl", "spider", "slurp", "facebookexternal
 
 struct Rule {
     ir: BotRuleIr,
+    paths: Vec<PathPattern>,
     id: String,
 }
 
@@ -92,6 +94,8 @@ impl RequestGuard for BotProtection {
             }
             rules.push(Rule {
                 id: format!("{}.{}", ids::BOT_PROTECTION, r.name),
+                paths: patterns(&r.paths)
+                    .map_err(|m| invalid_rule(ids::BOT_PROTECTION, format!("{}: {m}", r.name)))?,
                 ir: r,
             });
         }
@@ -144,14 +148,14 @@ impl Rule {
         let (r, tx) = (&self.ir, &c.head.tx);
         // An exemption needs the path to be certain; the other actions take every reading of it.
         let exempts = r.action == BotActionIr::Allow;
-        let path = |p: &String| {
+        let path = |p: &PathPattern| {
             if exempts {
-                tx.path_resolved && path_matches(p, tx.path)
+                tx.path_resolved && p.covers(tx.path)
             } else {
-                restricts(p, tx)
+                p.restricts(tx)
             }
         };
-        (r.paths.is_empty() || r.paths.iter().any(path))
+        (self.paths.is_empty() || self.paths.iter().any(path))
             && (r.methods.is_empty() || r.methods.iter().any(|m| m.as_bytes() == tx.method))
             && (r.user_agents.is_empty() || r.user_agents.iter().any(|u| c.agent.contains(u)))
             && (r.asns.is_empty() || tx.client_geo.asn.is_some_and(|n| r.asns.contains(&n)))

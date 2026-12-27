@@ -1468,7 +1468,7 @@ mod tests {
                             "signed": "{timestamp}.{body}"},
                  "secret": {"name": "gone", "keys": ["a"]}}
             ]},
-            "pageScripts": {"pages": ["/checkout*"], "requireIntegrity": true, "scripts": [
+            "pageScripts": {"pages": ["/checkout/*"], "requireIntegrity": true, "scripts": [
                 {"name": "card", "url": "https://js.example.com/v3/*", "reason": "card form"},
                 {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
             ]},
@@ -1584,7 +1584,7 @@ mod tests {
         );
         assert_eq!(
             config(ids::PAGE_SCRIPTS),
-            &json!({"pages": ["/checkout*"], "requireIntegrity": true, "block": false, "scripts": [
+            &json!({"pages": ["/checkout/*"], "requireIntegrity": true, "block": false, "scripts": [
                 {"name": "card", "url": "https://js.example.com/v3/*"},
                 {"name": "start", "sha256": ["47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]}
             ]})
