@@ -24,6 +24,7 @@ use tonic::service::RoutesBuilder;
 pub use fastwaf_snapshot::PeerIdentity;
 
 use crate::config::DataPlaneConfig;
+use crate::live::LiveTap;
 use crate::metrics::{ExporterLabels, Metrics};
 use crate::sink::PodIdentity;
 
@@ -48,6 +49,8 @@ pub struct PeerContext {
     pub audit_dropped: Counter,
     /// `shutdown.drainSeconds`.
     pub drain_seconds: u64,
+    /// Every decision as it is made, for a service that lets operators watch.
+    pub live: LiveTap,
 }
 
 impl std::fmt::Debug for PeerContext {
@@ -92,6 +95,7 @@ pub(crate) fn listener_extras(
     store: &Arc<EngineStore>,
     metrics: &Metrics,
     cfg: &DataPlaneConfig,
+    live: &LiveTap,
 ) -> Vec<PeerExtra> {
     services
         .iter()
@@ -111,6 +115,7 @@ pub(crate) fn listener_extras(
                     })
                     .clone(),
                 drain_seconds: cfg.shutdown.drain_seconds,
+                live: live.clone(),
             };
             let routes_svc = Arc::clone(svc);
             let trust_svc = Arc::clone(svc);

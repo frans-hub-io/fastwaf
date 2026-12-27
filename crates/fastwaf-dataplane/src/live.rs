@@ -188,6 +188,67 @@ impl Watcher {
     }
 }
 
+/// Events per second a watcher gets at most, so that watching a busy pod without a filter does
+/// not take the time of the inspection.
+pub const MAX_EVENTS_PER_SECOND: u32 = 1000;
+
+/// The events of a [`Watcher`] that match a filter, at most [`MAX_EVENTS_PER_SECOND`].
+#[derive(Debug)]
+pub struct Feed {
+    watcher: Watcher,
+    filter: Filter,
+    second: tokio::time::Instant,
+    sent: u32,
+    lost: u64,
+}
+
+impl Feed {
+    /// The events of `watcher` that match `filter`.
+    pub fn new(watcher: Watcher, filter: Filter) -> Self {
+        Feed {
+            watcher,
+            filter,
+            second: tokio::time::Instant::now(),
+            sent: 0,
+            lost: 0,
+        }
+    }
+
+    /// The next event or gap; `None` when the process ends. Cancel safe.
+    pub async fn next(&mut self) -> Option<Received> {
+        loop {
+            let ends = self.second + Duration::from_secs(1);
+            let next = if self.lost > 0 {
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep_until(ends) => None,
+                    n = self.watcher.next() => Some(n?),
+                }
+            } else {
+                Some(self.watcher.next().await?)
+            };
+            let now = tokio::time::Instant::now();
+            if now >= ends {
+                self.second = now;
+                self.sent = 0;
+            }
+            match next {
+                Some(Received::Gap(n)) if self.lost == 0 => return Some(Received::Gap(n)),
+                Some(Received::Gap(n)) => self.lost += n,
+                Some(Received::Event(e)) if self.filter.matches(&e) => {
+                    if self.sent < MAX_EVENTS_PER_SECOND && self.lost == 0 {
+                        self.sent += 1;
+                        return Some(Received::Event(e));
+                    }
+                    self.lost += 1;
+                }
+                Some(Received::Event(_)) => {}
+                None => return Some(Received::Gap(std::mem::take(&mut self.lost))),
+            }
+        }
+    }
+}
+
 /// Query of the stream: an event must match every given field.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields, default)]
@@ -207,7 +268,8 @@ pub struct Filter {
 }
 
 impl Filter {
-    fn valid(&self) -> bool {
+    /// Whether every given decision exists.
+    pub fn valid(&self) -> bool {
         self.action.as_deref().is_none_or(|a| {
             a.split(',').all(|a| {
                 [Action::Allow, Action::Tag, Action::Log, Action::Block]
@@ -295,7 +357,7 @@ async fn stream(
     let Some(watcher) = state.tap.watch() else {
         return (StatusCode::TOO_MANY_REQUESTS, "too many watchers\n").into_response();
     };
-    let body = lines(watcher, filter, state.stop);
+    let body = lines(Feed::new(watcher, filter), state.stop);
     (
         [(header::CONTENT_TYPE, "application/x-ndjson")],
         Body::from_stream(body),
@@ -304,8 +366,7 @@ async fn stream(
 }
 
 fn lines(
-    mut watcher: Watcher,
-    filter: Filter,
+    mut feed: Feed,
     stop: CancellationToken,
 ) -> impl tokio_stream::Stream<Item = Result<Bytes, std::convert::Infallible>> {
     let (tx, rx) = tokio::sync::mpsc::channel(64);
@@ -317,7 +378,7 @@ fn lines(
             let next = tokio::select! {
                 () = stop.cancelled() => return,
                 () = tx.closed() => return,
-                n = tokio::time::timeout(KEEPALIVE, watcher.next()) => n,
+                n = tokio::time::timeout(KEEPALIVE, feed.next()) => n,
             };
             let out = match next {
                 Err(_) => Some(Bytes::from_static(b"\n")),
@@ -325,13 +386,7 @@ fn lines(
                 Ok(Some(Received::Gap(lost))) => {
                     line(&serde_json::json!({"kind": GAP, "lost": lost}))
                 }
-                Ok(Some(Received::Event(e))) => {
-                    if filter.matches(&e) {
-                        line(&*e)
-                    } else {
-                        None
-                    }
-                }
+                Ok(Some(Received::Event(e))) => line(&*e),
             };
             if let Some(b) = out {
                 tokio::select! {
@@ -536,6 +591,26 @@ mod tests {
         }
         assert_eq!(w.next().await, Some(Received::Gap(10)));
         assert!(matches!(w.next().await, Some(Received::Event(_))));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_watcher_gets_a_limited_rate_and_the_number_left_out() {
+        let tap = LiveTap::default();
+        let only = Filter {
+            action: Some("block".into()),
+            ..Filter::default()
+        };
+        let mut feed = Feed::new(tap.watch().expect("slot"), only);
+        for _ in 0..MAX_EVENTS_PER_SECOND + 7 {
+            tap.send(event("allow", "a.example", "/"));
+            tap.send(event("block", "a.example", "/"));
+        }
+        for _ in 0..MAX_EVENTS_PER_SECOND {
+            assert!(matches!(feed.next().await, Some(Received::Event(e)) if e.action == "block"));
+        }
+        assert_eq!(feed.next().await, Some(Received::Gap(7)));
+        tap.send(event("block", "b.example", "/"));
+        assert!(matches!(feed.next().await, Some(Received::Event(e)) if e.host == "b.example"));
     }
 
     #[tokio::test]

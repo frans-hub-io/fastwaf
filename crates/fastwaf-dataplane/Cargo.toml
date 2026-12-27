@@ -44,7 +44,7 @@ tracing.workspace = true
 fastwaf-rules.workspace = true
 tonic-prost.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 [lints]
 workspace = true

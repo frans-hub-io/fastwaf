@@ -44,8 +44,9 @@ fastwaf watch --request-id q8d2m4x6c7v3b5n7k2j4h6g3fa
 fastwaf watch -o json | jq 'select(.wafMicros > 1000)'
 ```
 
-The pods apply the filters, so a narrow filter also works on a busy cluster. When a pod decides requests faster than the
-connection carries them, the oldest are skipped and a line says how many. Requests never wait for a watcher.
+The pods apply the filters, so a narrow filter also works on a busy cluster. A pod sends at most 1000
+events per second to one watcher. What does not fit, or what the connection cannot carry, is skipped, and a line says how
+many. Requests never wait for a watcher.
 
 ## Who may watch
 

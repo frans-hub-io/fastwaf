@@ -481,6 +481,7 @@ impl EmbeddedWaf {
             &self.shared.store,
             &self.shared.metrics,
             &self.shared.cfg,
+            &self.shared.live,
         )
     }
 

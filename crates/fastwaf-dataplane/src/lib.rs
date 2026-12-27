@@ -181,6 +181,7 @@ impl DataPlane {
         let admin = TcpListener::bind(cfg.listen.admin).await?;
         let mut sources: Vec<Box<dyn SnapshotSource>> = Vec::new();
         let mut snapshot_addr = None;
+        let live = live::LiveTap::default();
         let peer_extras = |pod: &PodIdentity| {
             peer::listener_extras(
                 &extras,
@@ -191,6 +192,7 @@ impl DataPlane {
                 &store,
                 &metrics,
                 &cfg,
+                &live,
             )
         };
         match (cfg.snapshot.source(), &cfg.snapshot.dir) {
@@ -255,7 +257,7 @@ impl DataPlane {
             adapters,
             readiness: Readiness::default(),
             payload,
-            live: live::LiveTap::default(),
+            live: live.clone(),
         });
         let applier =
             applier.with_runtime(Arc::new(runtime::RuntimeApplier::new(Arc::clone(&shared))));
