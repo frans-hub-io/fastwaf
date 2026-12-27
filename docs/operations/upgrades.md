@@ -44,7 +44,8 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.2.0 -
 
 The CRD is rendered by the chart from `files/crds/` when `crds.install: true`, so `helm upgrade` updates it.
 `crds.keep: true` (default) keeps CRD and policies on uninstall. If you manage CRDs yourself (`crds.install: false`),
-apply `deploy/crds/fastwafpolicies.yaml` before upgrading the chart. The API is `v1alpha1`; read the release notes for
+apply `deploy/crds/fastwafpolicies.yaml` with `kubectl apply --server-side` before upgrading the chart; the definition is
+too large for a client-side apply. The API is `v1alpha1`; read the release notes for
 changes before upgrading across minors.
 
 ## Internal certificates
