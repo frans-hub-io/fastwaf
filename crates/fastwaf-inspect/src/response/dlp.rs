@@ -204,9 +204,13 @@ impl Session {
         if !self.json || !window[at.clone()].iter().all(u8::is_ascii_digit) {
             return b'*';
         }
-        // The minus sign of a number stands right in front of its digits.
+        // The digits may follow a sign, a fraction or an exponent of the same number.
         let front = &window[..at.start];
-        let front = front.strip_suffix(b"-").unwrap_or(front);
+        let start = front
+            .iter()
+            .rposition(|b| !(b.is_ascii_digit() || b"+-.eE".contains(b)))
+            .map_or(0, |i| i + 1);
+        let front = &front[..start];
         let before = front
             .iter()
             .rev()
@@ -214,7 +218,9 @@ impl Session {
             .copied()
             .or(self.before_text);
         match before {
-            Some(b':' | b'[' | b',' | b'-') | None => b'9',
+            Some(b':' | b'[' | b',' | b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') | None => {
+                b'9'
+            }
             _ => b'*',
         }
     }

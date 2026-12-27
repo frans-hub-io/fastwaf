@@ -40,6 +40,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   (`multipart.outsideParts`).
 - Port 9091 is reserved in the proxies of FastWAF's own Gateways. A listener on it gets `PortUnavailable`.
 
+### Fixed
+
+- Masking a card number inside a JSON number with a fraction or an exponent no longer makes the response invalid JSON.
+
 ## [0.2.0] - 2026-12-27
 
 User configuration moves from ConfigMaps and Helm values into objects of its own. The `v1alpha1` API changes in place, and

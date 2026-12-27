@@ -284,3 +284,23 @@ fn a_card_after_an_escape_is_masked_and_the_document_stays_valid() {
         assert_eq!(a.text(), want, "split at {i}");
     }
 }
+
+#[test]
+fn a_masked_number_stays_a_number() {
+    let p = dlp(ResponseBodyMode::Streamed, &mask_cards());
+    for number in [
+        "2E-4433030043897941053",
+        "1e+4111111111111111",
+        "0.4111111111111111",
+        "-4111111111111111",
+        "4111111111111111",
+    ] {
+        for body in [number.to_owned(), format!(r#"{{"n": {number} }}"#)] {
+            for i in 0..=body.len() {
+                let (x, y) = body.as_bytes().split_at(i);
+                let (_, a) = get(&p, 200, "application/json", &[x, y, b""]);
+                assert!(!a.text().contains('*'), "{body} at {i}: {}", a.text());
+            }
+        }
+    }
+}
