@@ -46,6 +46,9 @@ The objects of FastWAF have a new format, `v1beta1`: one spelling for all values
 few fields in another place. Objects in `v1alpha1` can still be read, but no longer written. Convert them before the upgrade,
 and replace them while the controller is stopped: the data plane and the gateway keep the last configuration meanwhile.
 
+If you approve changes in the Enterprise console, apply or reject the open ones first: a proposal keeps the format it was
+written in.
+
 1. Export the objects and convert them. Add the `fastwaf*` objects of FastWAF's own gateway and of the console if you use
    them. If your manifests are in Git, convert those.
 
