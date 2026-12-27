@@ -53,7 +53,7 @@ spec:
 | `stripe` | `Stripe-Signature` | yes |
 | `custom` | an HMAC in a header, see below | with `timestampHeader` |
 
-Every request to a path of an endpoint needs a signature, whatever its method. A path that ends with `*` is a prefix.
+Every request to a path of an endpoint needs a signature, whatever its method. `paths` are [path patterns](../concepts/path-patterns.md).
 
 ### Other senders
 

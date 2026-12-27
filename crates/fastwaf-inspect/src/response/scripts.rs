@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::scripts::{self, PageScript};
 use fastwaf_core::{
     CompileError, CompiledResponseProcessor, Feature, Finding, FindingKind, InspectError, Location,
@@ -22,7 +23,7 @@ use sha2::{Digest as _, Sha256};
 use url::Url;
 
 use super::invalid;
-use crate::guard::restricts;
+use crate::guard::patterns;
 
 /// Findings of one page.
 const MAX_FINDINGS: usize = 16;
@@ -57,6 +58,7 @@ struct Entry {
 
 struct Compiled {
     ir: PageScriptsIr,
+    pages: Vec<PathPattern>,
     scope: String,
     entries: Vec<Entry>,
 }
@@ -108,6 +110,7 @@ impl ResponseProcessor for PageScripts {
             });
         }
         Ok(Box::new(Processor(Arc::new(Compiled {
+            pages: patterns(&ir.pages).map_err(bad)?,
             ir,
             scope: cx.scope.to_owned(),
             entries,
@@ -384,10 +387,10 @@ impl ResponseSession for Session {
         tx: &TxView<'_>,
         _out: &mut ResponseOutput,
     ) -> Result<bool, InspectError> {
-        let Some(entry) = self.policy.ir.pages.iter().find(|p| restricts(p, tx)) else {
+        let Some(entry) = self.policy.pages.iter().position(|p| p.restricts(tx)) else {
             return Ok(false);
         };
-        self.entry.clone_from(entry);
+        self.entry.clone_from(&self.policy.ir.pages[entry]);
         // With several lines a browser may take another one than the first.
         let media: Vec<_> = head
             .headers

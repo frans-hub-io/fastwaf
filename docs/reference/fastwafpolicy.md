@@ -49,7 +49,7 @@ What a caller may reach.
 | `accessControl.enumeration` | object |  |  |  | Limit of different objects for one caller. |
 | `accessControl.enumeration.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to a request for one more: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
 | `accessControl.enumeration.objects` | integer (int64) | yes |  | min 1; max 1000 | Different objects one caller may ask for in `period`. |
-| `accessControl.enumeration.paths` | []string | yes |  | minItems 1; maxItems 32 | Paths of objects, such as `/invoices/{id}`. |
+| `accessControl.enumeration.paths` | []string | yes |  | minItems 1; maxItems 32 | Path patterns of objects, such as `/invoices/{id}`. |
 | `accessControl.enumeration.period` | string |  |  | pattern `^([0-9]{1,5}(h\|m\|s\|ms)){1,4}$` | Period (duration, default 10m, at most 24h). |
 | `accessControl.enumeration.score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
 | `accessControl.enumeration.tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
@@ -57,7 +57,7 @@ What a caller may reach.
 | `accessControl.rules[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
 | `accessControl.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods (default all but `OPTIONS`). |
 | `accessControl.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy; the audit log shows `access-control.<name>`. |
-| `accessControl.rules[].path` | string | yes |  | minLength 1; maxLength 512; pattern `^/[^?#]*$` | Path without the query. `{name}` stands for one segment; `/*` at the end stands for the path itself and everything below it. |
+| `accessControl.rules[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^(/(\{[^/?#*{}]+\}\|[^/?#*{}]*))*(/\*)?$` | Path pattern; `require` can compare a claim with one of its `{name}` segments. |
 | `accessControl.rules[].require` | []object | yes |  | minItems 1; maxItems 8 | Conditions on the token; all must hold. |
 | `accessControl.rules[].require[].claim` | string | yes |  | minLength 1; maxLength 256 | Name of the claim, or a JSON pointer such as `/realm_access/roles`. |
 | `accessControl.rules[].require[].field` | string |  |  | minLength 2; maxLength 256; pattern `^/.+$` | A field of the query or the body: a JSON pointer, or `/` and a form name. When it is there several times, each value must be equal. |
@@ -157,7 +157,7 @@ Rules for automated clients.
 | `botProtection.rules[].asns` | []integer (int64) |  |  | minItems 1; maxItems 64 | The client is in one of these autonomous systems. Needs the network database of `geo`. |
 | `botProtection.rules[].methods` | []string |  |  | minItems 1; maxItems 8 | Methods. |
 | `botProtection.rules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9.-]{0,62}$` | Name, unique in the policy; the audit log shows `bot-protection.<name>`. |
-| `botProtection.rules[].paths` | []string |  |  | minItems 1; maxItems 32 | Whole paths, or beginnings of paths before `*`. |
+| `botProtection.rules[].paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns. |
 | `botProtection.rules[].score` | integer (int64) |  |  | min 1; max 1000 | `score`: points. |
 | `botProtection.rules[].signs` | []string |  |  | minItems 1; maxItems 4 | The request shows one of these signs. |
 | `botProtection.rules[].tag` | string |  |  | pattern `^[A-Za-z0-9][A-Za-z0-9._:/-]{0,62}$` | `tag`: value added to `X-Fastwaf-Tags`. |
@@ -210,7 +210,7 @@ Refuses requests that another site makes a browser send.
 | `csrf` | object |  |  |  |  |
 | `csrf.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
 | `csrf.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `csrf.exemptPaths` | []string |  |  | maxItems 32 | Whole paths, or beginnings of paths before `*`, that other sites may post to, such as the return address of a payment or login service. |
+| `csrf.exemptPaths` | []string |  |  | maxItems 32 | Path patterns that other sites may post to, such as the return address of a payment or login service. |
 | `csrf.trustedOrigins` | []string |  |  | maxItems 64 | Other origins that may send such requests, as `https://app.example.com`. A host that starts with `*.` stands for all its subdomains. |
 
 ### ddosProtection
@@ -240,7 +240,7 @@ Rule exclusions.
 | `exclusions[].fields` | []string |  | `[]` | maxItems 256 | Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`. |
 | `exclusions[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$` | Name (merge key). The audit event names the exclusion that acted: `excludedBy` is `exclusions/<name>`. |
 | `exclusions[].operations` | []string |  | `[]` | maxItems 256 | Operation ids. |
-| `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`. |
+| `exclusions[].paths` | []string |  | `[]` | maxItems 256 | Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it. |
 | `exclusions[].ruleIds` | []string |  | `[]` | maxItems 1000 | Rule ids. |
 | `exclusions[].tags` | []string |  | `[]` | maxItems 64 | Rule tags. |
 
@@ -358,7 +358,7 @@ Limits on failed logins.
 | `loginProtection.endpoints[].failureStatuses` | []integer (int64) |  |  | minItems 1; maxItems 16 | Statuses that say the login failed (default 401 and 403). |
 | `loginProtection.endpoints[].methods` | []string |  |  | minItems 1; maxItems 4 | Methods (default `POST`). |
 | `loginProtection.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
-| `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^/[^?#*]*$` | The whole path that takes the credentials, without the query. |
+| `loginProtection.endpoints[].path` | string | yes |  | minLength 1; maxLength 1024; pattern `^(/(\{[^/?#*{}]+\}\|[^/?#*{}]*))*(/\*)?$` | Path pattern of the request that has the credentials. |
 | `loginProtection.perAccount` | object |  |  |  | Failures for one account at an endpoint, from any address. Needs `accountField`. |
 | `loginProtection.perAccount.action` | string | yes |  | one of: `log`, `tag`, `score`, `block` | What happens to further attempts: `log`, `tag` (tell the backend), `score` (add to the anomaly score) or `block` (429 with `Retry-After`). |
 | `loginProtection.perAccount.failures` | integer (int64) | yes |  | min 1; max 1000000 | Failed logins allowed in `period`. |
@@ -490,7 +490,7 @@ The scripts that pages, such as the checkout, may carry.
 | `pageScripts` | object |  |  |  |  |
 | `pageScripts.action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
 | `pageScripts.enabled` | boolean |  |  |  | Default true; `false` turns off what a less specific policy turned on. |
-| `pageScripts.pages` | []string |  |  | minItems 1; maxItems 32 | Paths of the pages; one that ends with `*` is a prefix. |
+| `pageScripts.pages` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the pages. |
 | `pageScripts.requireIntegrity` | boolean |  |  |  | Scripts of other hosts need the `integrity` attribute, with which the browser refuses a changed script (default false). |
 | `pageScripts.scripts` | []object |  |  | maxItems 128 | Scripts that may be there. Every other one is a finding. |
 | `pageScripts.scripts[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
@@ -534,7 +534,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.llm.maxOutputTokens` | integer (int64) |  |  | min 0; max 1000000000 | Most output tokens a request may ask for; 0 is no limit (default). |
 | `protocols.ai.llm.maxPromptChars` | integer (int64) |  |  | min 1; max 100000000 | Most characters of prompt text (default 1000000). |
 | `protocols.ai.llm.models` | []string |  |  | minItems 1; maxItems 256 | Allowed models; an entry that ends with `*` is a prefix (default every model). |
-| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`); `/*` at the end covers everything below. |
+| `protocols.ai.llm.paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`, `/v1/completions`). |
 | `protocols.ai.llm.tokenBudgets` | []object |  |  | minItems 1; maxItems 8 | How many tokens a caller may use in a period. The usage is read from the answers, so the request that uses up a budget is still answered. |
 | `protocols.ai.llm.tokenBudgets[].action` | string |  |  | one of: `block`, `log` | Action of a check that finds or does not. |
 | `protocols.ai.llm.tokenBudgets[].claim` | string |  |  | minLength 1; maxLength 256 | The claim, such as `sub`, or a JSON pointer. |
@@ -550,7 +550,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.ai.mcp.maxBodyBytes` | int or string |  |  |  | Longest request body (default 1Mi). |
 | `protocols.ai.mcp.methods` | []string |  |  | minItems 1; maxItems 256 | Allowed methods; an entry that ends with `*` is a prefix (default every method). |
 | `protocols.ai.mcp.minProtocolVersion` | string |  |  | pattern `^[0-9]{4}-[0-9]{2}-[0-9]{2}$` | Oldest protocol version, such as `2026-07-28`; a request with an older one or without `MCP-Protocol-Version` is refused (default any). |
-| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below. |
+| `protocols.ai.mcp.paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the endpoints (default `/mcp`). |
 | `protocols.ai.mcp.toolRules` | []object |  |  | minItems 1; maxItems 64 | Tools that need claims of the caller. Every rule for a tool applies. Requires `callerIdentity`. |
 | `protocols.ai.mcp.toolRules[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
 | `protocols.ai.mcp.toolRules[].require` | []object | yes |  | minItems 1; maxItems 8 | Conditions on the token; all must hold. |
@@ -571,7 +571,7 @@ GraphQL, gRPC, WebSocket and AI traffic.
 | `protocols.graphql.maxCost` | integer (int64) |  |  | min 1; max 1000000000 | Highest total cost (default 10000). |
 | `protocols.graphql.maxDepth` | integer (int64) |  |  | min 1; max 1000 | Deepest field nesting with fragments expanded (default 15). |
 | `protocols.graphql.maxTokens` | integer (int64) |  |  | min 1; max 1000000 | Most tokens in one document (default 10000). |
-| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below. Bodies with the type `application/graphql` are inspected on every path. |
+| `protocols.graphql.paths` | []string |  |  | minItems 1; maxItems 32 | Path patterns of the endpoints (default `/graphql`). Bodies with the type `application/graphql` are inspected on every path. |
 | `protocols.graphql.persistedQueries` | boolean |  |  |  | Allow requests that name a stored query by its hash without its text (default false). |
 | `protocols.graphql.schemaRef` | object |  |  |  | `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and list sizes come only from `first`, `last` and `limit` arguments. |
 | `protocols.graphql.schemaRef.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$` | Object name. |
@@ -923,7 +923,7 @@ Endpoints that take only requests signed by their sender.
 | `webhooks.endpoints[].custom.signed` | string |  |  | minLength 6; maxLength 256; pattern `^[^{}]*(\{timestamp\}[^{}]*)?\{body\}$` | What is signed (default `{body}`), such as `{timestamp}.{body}`. The body comes last. |
 | `webhooks.endpoints[].custom.timestampHeader` | string |  |  | minLength 1; maxLength 128; pattern `^[A-Za-z0-9!#$%&'*+.^_`\|~-]+$` | Header with the time in seconds since 1970. |
 | `webhooks.endpoints[].name` | string | yes |  | minLength 1; maxLength 63; pattern `^[a-z0-9][a-z0-9-]{0,62}$` | Name, unique in the policy. |
-| `webhooks.endpoints[].paths` | []string | yes |  | minItems 1; maxItems 16 | Paths; one that ends with `*` is a prefix. Requests of every method need a signature. |
+| `webhooks.endpoints[].paths` | []string | yes |  | minItems 1; maxItems 16 | Path patterns. Requests of every method need a signature. |
 | `webhooks.endpoints[].secret` | object | yes |  |  | The shared secret. |
 | `webhooks.endpoints[].secret.keys` | []string | yes |  | minItems 1; maxItems 4 | Keys of the Secret; each may have signed. Name the new and the old one to change a secret. |
 | `webhooks.endpoints[].secret.name` | string | yes |  | minLength 1; maxLength 253; pattern `^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$` | A Secret that the chart value `webhooks.secrets` mounts. |

@@ -15,6 +15,7 @@ use std::hash::{BuildHasher, RandomState};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{
     CompileError, CompiledGuard, Feature, FieldValues, GuardDecision, GuardVisit, HeadFacts,
     LimitKey, PluginContext, Reason, RequestGuard, ResponseHead,
@@ -23,7 +24,7 @@ use fastwaf_ir::plugins::{
     LoginEndpointIr, LoginLimitIr, LoginProtectionIr, ReputationActionIr, ids,
 };
 
-use crate::guard::{Acting, invalid_rule, join, react, restricts, valid_tag};
+use crate::guard::{Acting, invalid_rule, join, react, valid_tag};
 
 /// The `login-protection` plugin.
 pub struct LoginProtection;
@@ -149,6 +150,7 @@ struct Counter {
 }
 
 struct Endpoint {
+    path: PathPattern,
     ir: LoginEndpointIr,
     client: Option<Counter>,
     account: Option<Counter>,
@@ -201,9 +203,10 @@ impl RequestGuard for LoginProtection {
             serde_json::from_value(cx.config().clone()).map_err(|e| bad(e.to_string()))?;
         let mut endpoints = Vec::with_capacity(ir.endpoints.len());
         for e in ir.endpoints {
-            if !e.path.starts_with('/') || e.methods.is_empty() {
-                return Err(bad(format!("{}: needs a path and a method", e.name)));
+            if e.methods.is_empty() {
+                return Err(bad(format!("{}: needs a method", e.name)));
             }
+            let path = PathPattern::parse(&e.path).map_err(|m| bad(format!("{}: {m}", e.name)))?;
             let new = |what: &str, l: &Option<LoginLimitIr>| {
                 counter(&e.name, what, l.as_ref()).map_err(bad)
             };
@@ -211,6 +214,7 @@ impl RequestGuard for LoginProtection {
                 client: new("client", &ir.per_client)?,
                 account: new("account", &ir.per_account)?,
                 total: new("endpoint", &ir.per_endpoint)?,
+                path,
                 ir: e,
             });
         }
@@ -288,7 +292,7 @@ impl CompiledGuard for Compiled {
 
     fn visit(&self, head: &HeadFacts<'_>) -> (GuardDecision, Option<Box<dyn GuardVisit>>) {
         let found = self.0.iter().position(|e| {
-            restricts(&e.ir.path, &head.tx)
+            e.path.restricts(&head.tx)
                 && e.ir.methods.iter().any(|m| m.as_bytes() == head.tx.method)
         });
         let Some(endpoint) = found else {

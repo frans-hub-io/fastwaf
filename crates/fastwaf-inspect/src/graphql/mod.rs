@@ -65,7 +65,7 @@ impl Detector for GraphQl {
             .map(Schema::parse)
             .transpose()
             .map_err(|e| invalid(format!("graphql schema: {e}")))?;
-        let paths = Endpoints::new(&ir.paths);
+        let paths = Endpoints::new(&ir.paths).map_err(|e| invalid(format!("graphql: {e}")))?;
         Ok(Box::new(Compiled(Arc::new(Config { ir, schema, paths }))))
     }
 }

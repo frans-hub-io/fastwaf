@@ -73,11 +73,12 @@ spec:
                             minimum: 1.0
                             type: integer
                           paths:
-                            description: Paths of objects, such as `/invoices/{id}`.
+                            description: Path patterns of objects, such as `/invoices/{id}`.
                             items:
-                              maxLength: 512
+                              maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*\{[^?#]*$
+                              pattern: >-
+                                ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*/\{[^/?#*{}]+\}(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             maxItems: 32
                             minItems: 1
@@ -142,12 +143,10 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
-                              description: |-
-                                Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
-                                path itself and everything below it.
-                              maxLength: 512
+                              description: Path pattern; `require` can compare a claim with one of its `{name}` segments.
+                              maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*$
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             require:
                               description: Conditions on the token; all must hold.
@@ -455,10 +454,11 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             paths:
-                              description: Whole paths, or beginnings of paths before `*`.
+                              description: Path patterns.
                               items:
                                 maxLength: 1024
-                                pattern: ^/[^?#*]*\*?$
+                                minLength: 1
+                                pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                 type: string
                               maxItems: 32
                               minItems: 1
@@ -643,11 +643,12 @@ spec:
                         type: boolean
                       exemptPaths:
                         description: |-
-                          Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
-                          the return address of a payment or login service.
+                          Path patterns that other sites may post to, such as the return address of a payment or
+                          login service.
                         items:
                           maxLength: 1024
-                          pattern: ^/[^?#*]*\*?$
+                          minLength: 1
+                          pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                           type: string
                         maxItems: 32
                         nullable: true
@@ -760,10 +761,11 @@ spec:
                           type: array
                         paths:
                           default: []
-                          description: "Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`."
+                          description: "Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it."
                           items:
                             maxLength: 1024
                             minLength: 1
+                            pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                             type: string
                           maxItems: 256
                           type: array
@@ -1165,10 +1167,10 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
-                              description: The whole path that takes the credentials, without the query.
+                              description: Path pattern of the request that has the credentials.
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#*]*$
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                           required:
                           - name
@@ -1732,11 +1734,11 @@ spec:
                         nullable: true
                         type: boolean
                       pages:
-                        description: Paths of the pages; one that ends with `*` is a prefix.
+                        description: Path patterns of the pages.
                         items:
                           maxLength: 1024
                           minLength: 1
-                          pattern: ^/[^?#*]*\*?$
+                          pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                           type: string
                         maxItems: 32
                         minItems: 1
@@ -1896,12 +1898,12 @@ spec:
                                 type: array
                               paths:
                                 description: |-
-                                  Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-                                  `/v1/completions`); `/*` at the end covers everything below.
+                                  Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+                                  `/v1/completions`).
                                 items:
                                   maxLength: 1024
                                   minLength: 1
-                                  pattern: ^/
+                                  pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                   type: string
                                 maxItems: 32
                                 minItems: 1
@@ -2028,13 +2030,11 @@ spec:
                                 pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
                                 type: string
                               paths:
-                                description: >-
-                                  Paths of the endpoints (default `/mcp`); `/*` at the end covers everything
-                                  below.
+                                description: Path patterns of the endpoints (default `/mcp`).
                                 items:
                                   maxLength: 1024
                                   minLength: 1
-                                  pattern: ^/
+                                  pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                   type: string
                                 maxItems: 32
                                 minItems: 1
@@ -2210,13 +2210,13 @@ spec:
                             type: integer
                           paths:
                             description: |-
-                              Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+                              Path patterns of the endpoints (default `/graphql`).
                               Bodies with the type `application/graphql`
                               are inspected on every path.
                             items:
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             maxItems: 32
                             minItems: 1
@@ -3454,13 +3454,11 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             paths:
-                              description: >-
-                                Paths; one that ends with `*` is a prefix. Requests of every method need a
-                                signature.
+                              description: Path patterns. Requests of every method need a signature.
                               items:
                                 maxLength: 1024
                                 minLength: 1
-                                pattern: ^/[^?#*]*\*?$
+                                pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                 type: string
                               maxItems: 16
                               minItems: 1
@@ -3564,11 +3562,12 @@ spec:
                             minimum: 1.0
                             type: integer
                           paths:
-                            description: Paths of objects, such as `/invoices/{id}`.
+                            description: Path patterns of objects, such as `/invoices/{id}`.
                             items:
-                              maxLength: 512
+                              maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*\{[^?#]*$
+                              pattern: >-
+                                ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*/\{[^/?#*{}]+\}(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             maxItems: 32
                             minItems: 1
@@ -3633,12 +3632,10 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
-                              description: |-
-                                Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
-                                path itself and everything below it.
-                              maxLength: 512
+                              description: Path pattern; `require` can compare a claim with one of its `{name}` segments.
+                              maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#]*$
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             require:
                               description: Conditions on the token; all must hold.
@@ -3946,10 +3943,11 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
                               type: string
                             paths:
-                              description: Whole paths, or beginnings of paths before `*`.
+                              description: Path patterns.
                               items:
                                 maxLength: 1024
-                                pattern: ^/[^?#*]*\*?$
+                                minLength: 1
+                                pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                 type: string
                               maxItems: 32
                               minItems: 1
@@ -4134,11 +4132,12 @@ spec:
                         type: boolean
                       exemptPaths:
                         description: |-
-                          Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
-                          the return address of a payment or login service.
+                          Path patterns that other sites may post to, such as the return address of a payment or
+                          login service.
                         items:
                           maxLength: 1024
-                          pattern: ^/[^?#*]*\*?$
+                          minLength: 1
+                          pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                           type: string
                         maxItems: 32
                         nullable: true
@@ -4251,10 +4250,11 @@ spec:
                           type: array
                         paths:
                           default: []
-                          description: "Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`."
+                          description: "Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it."
                           items:
                             maxLength: 1024
                             minLength: 1
+                            pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                             type: string
                           maxItems: 256
                           type: array
@@ -4656,10 +4656,10 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             path:
-                              description: The whole path that takes the credentials, without the query.
+                              description: Path pattern of the request that has the credentials.
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/[^?#*]*$
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                           required:
                           - name
@@ -5223,11 +5223,11 @@ spec:
                         nullable: true
                         type: boolean
                       pages:
-                        description: Paths of the pages; one that ends with `*` is a prefix.
+                        description: Path patterns of the pages.
                         items:
                           maxLength: 1024
                           minLength: 1
-                          pattern: ^/[^?#*]*\*?$
+                          pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                           type: string
                         maxItems: 32
                         minItems: 1
@@ -5387,12 +5387,12 @@ spec:
                                 type: array
                               paths:
                                 description: |-
-                                  Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-                                  `/v1/completions`); `/*` at the end covers everything below.
+                                  Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+                                  `/v1/completions`).
                                 items:
                                   maxLength: 1024
                                   minLength: 1
-                                  pattern: ^/
+                                  pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                   type: string
                                 maxItems: 32
                                 minItems: 1
@@ -5519,13 +5519,11 @@ spec:
                                 pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}$
                                 type: string
                               paths:
-                                description: >-
-                                  Paths of the endpoints (default `/mcp`); `/*` at the end covers everything
-                                  below.
+                                description: Path patterns of the endpoints (default `/mcp`).
                                 items:
                                   maxLength: 1024
                                   minLength: 1
-                                  pattern: ^/
+                                  pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                   type: string
                                 maxItems: 32
                                 minItems: 1
@@ -5701,13 +5699,13 @@ spec:
                             type: integer
                           paths:
                             description: |-
-                              Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+                              Path patterns of the endpoints (default `/graphql`).
                               Bodies with the type `application/graphql`
                               are inspected on every path.
                             items:
                               maxLength: 1024
                               minLength: 1
-                              pattern: ^/
+                              pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                               type: string
                             maxItems: 32
                             minItems: 1
@@ -6945,13 +6943,11 @@ spec:
                               pattern: ^[a-z0-9][a-z0-9-]{0,62}$
                               type: string
                             paths:
-                              description: >-
-                                Paths; one that ends with `*` is a prefix. Requests of every method need a
-                                signature.
+                              description: Path patterns. Requests of every method need a signature.
                               items:
                                 maxLength: 1024
                                 minLength: 1
-                                pattern: ^/[^?#*]*\*?$
+                                pattern: ^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$
                                 type: string
                               maxItems: 16
                               minItems: 1

@@ -18,7 +18,7 @@ fn registry() -> PluginRegistry {
 /// The hash is that of `start()`.
 fn waf(more: &Value) -> Arc<CompiledPolicy> {
     let mut ir = json!({
-        "pages": ["/checkout*"], "requireIntegrity": false, "block": false,
+        "pages": ["/checkout/*"], "requireIntegrity": false, "block": false,
         "scripts": [
             {"name": "card", "url": "https://js.example.com/v3/*"},
             {"name": "exact", "url": "https://cdn.example.com/a.js?v=1"},

@@ -13,7 +13,7 @@ spec:
     - {group: gateway.networking.k8s.io, kind: HTTPRoute, name: shop}
   defaults:
     pageScripts:
-      pages: ["/checkout*"]
+      pages: ["/checkout/*"]
       scripts:
         - name: card-form
           url: https://js.payments.example/v3/*

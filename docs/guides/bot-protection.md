@@ -47,7 +47,7 @@ A rule matches when all its conditions do. A rule without conditions matches eve
 
 | Field | Matches |
 |---|---|
-| `paths` | the whole path, or its beginning before `*`. Letter case makes no difference, except for `allow`, which also needs a path that every server reads the same way |
+| `paths` | [path patterns](../concepts/path-patterns.md). Letter case makes no difference, except for `allow`, which also needs a path that every server reads the same way |
 | `methods` | the method |
 | `userAgents` | the `User-Agent` contains the text, in any case |
 | `asns` | the autonomous system of the client; needs the network database of [country and network rules](geo.md) |

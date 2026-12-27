@@ -45,13 +45,14 @@ impl Detector for AiTraffic {
     ) -> Result<Box<dyn CompiledDetector>, CompileError> {
         signals::prepare();
         serde_json::from_value(config.clone())
-            .map(|ir: AiTrafficIr| {
+            .map_err(|e| e.to_string())
+            .and_then(|ir: AiTrafficIr| {
                 let none: &[String] = &[];
-                Box::new(Compiled {
-                    mcp: Endpoints::new(ir.mcp.as_ref().map_or(none, |m| &m.paths)),
-                    llm: Endpoints::new(ir.llm.as_ref().map_or(none, |l| &l.paths)),
+                Ok(Box::new(Compiled {
+                    mcp: Endpoints::new(ir.mcp.as_ref().map_or(none, |m| &m.paths))?,
+                    llm: Endpoints::new(ir.llm.as_ref().map_or(none, |l| &l.paths))?,
                     ir: Arc::new(ir),
-                }) as Box<dyn CompiledDetector>
+                }) as Box<dyn CompiledDetector>)
             })
             .map_err(|e| {
                 CompileError::from_diagnostic(Diagnostic::error(

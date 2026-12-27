@@ -335,8 +335,9 @@ pub fn path_condition(rule: &SecRule) -> Result<String, String> {
                 .bytes()
                 .any(|b| b"\\.^$|?*+()[]{}".contains(&b) || b.is_ascii_whitespace())
     };
+    let below = |s: &str| format!("{}/*", s.trim_end_matches('/'));
     match op.name.as_str() {
-        "beginsWith" if literal(arg) => Ok(format!("{arg}*")),
+        "beginsWith" if literal(arg) => Ok(below(arg)),
         "streq" if literal(arg) => Ok(arg.to_owned()),
         "rx" => {
             let body = arg
@@ -344,7 +345,7 @@ pub fn path_condition(rule: &SecRule) -> Result<String, String> {
                 .ok_or_else(|| "regex is not anchored with ^".to_owned())?;
             match body.strip_suffix('$') {
                 Some(exact) if literal(exact) => Ok(exact.to_owned()),
-                None if literal(body) => Ok(format!("{body}*")),
+                None if literal(body) => Ok(below(body)),
                 _ => Err("regex is not a literal path".into()),
             }
         }
@@ -460,6 +461,16 @@ fn translate_rule(
                 line,
                 text,
                 "REQUEST_URI is matched as the normalized path without the query string",
+            );
+        }
+        if path.ends_with("/*") {
+            ctx.note(
+                line,
+                text,
+                &format!(
+                    "the exclusion covers {} and everything below it, not longer names that begin so",
+                    path.trim_end_matches("/*")
+                ),
             );
         }
         c.exclusions.extend(translated);
@@ -1428,7 +1439,7 @@ mod tests {
         for (text, want, bad) in [
             (
                 "SecRule REQUEST_URI \"@beginsWith /api/upload\" \"id:1001,phase:1,pass,nolog,ctl:ruleRemoveById=942100\"",
-                vec![excl(&["942100"], &[], &["/api/upload*"], &[])],
+                vec![excl(&["942100"], &[], &["/api/upload/*"], &[])],
                 0,
             ),
             (
@@ -1448,7 +1459,7 @@ mod tests {
             ),
             (
                 "SecRule REQUEST_URI \"@beginsWith /x\" \"id:1005,phase:1,pass,nolog,ctl:ruleRemoveById=942100-942199\"",
-                vec![excl(&["942100", "942110"], &[], &["/x*"], &[])],
+                vec![excl(&["942100", "942110"], &[], &["/x/*"], &[])],
                 0,
             ),
             (

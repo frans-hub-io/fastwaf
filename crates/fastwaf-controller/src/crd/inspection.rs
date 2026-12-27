@@ -328,12 +328,15 @@ pub struct GraphQlSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Paths of the endpoints (default `/graphql`); `/*` at the end covers everything below.
+    /// Path patterns of the endpoints (default `/graphql`).
     /// Bodies with the type `application/graphql`
     /// are inspected on every path.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub paths: Option<Vec<String>>,
     /// `FastWafApiSpec` of type `graphqlSchema`. Without it unknown fields are not reported and
     /// list sizes come only from `first`, `last` and `limit` arguments.
@@ -469,10 +472,13 @@ pub struct AiTrafficSpec {
     {"rule": "!has(self.maxArgumentBytes) || (type(self.maxArgumentBytes) == int ? (self.maxArgumentBytes >= 1 && self.maxArgumentBytes <= 16777216) : (isQuantity(self.maxArgumentBytes) && quantity(self.maxArgumentBytes).isGreaterThan(quantity('0')) && quantity(self.maxArgumentBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxArgumentBytes must be between 1 and 16Mi"}
 ]))]
 pub struct McpSpec {
-    /// Paths of the endpoints (default `/mcp`); `/*` at the end covers everything below.
+    /// Path patterns of the endpoints (default `/mcp`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub paths: Option<Vec<String>>,
     /// Allowed methods; an entry that ends with `*` is a prefix (default every method).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,11 +538,14 @@ pub struct ToolRuleSpec {
     {"rule": "!has(self.maxBodyBytes) || (type(self.maxBodyBytes) == int ? (self.maxBodyBytes >= 1 && self.maxBodyBytes <= 16777216) : (isQuantity(self.maxBodyBytes) && quantity(self.maxBodyBytes).isGreaterThan(quantity('0')) && quantity(self.maxBodyBytes).compareTo(quantity('16Mi')) <= 0))", "message": "maxBodyBytes must be between 1 and 16Mi"}
 ]))]
 pub struct LlmSpec {
-    /// Paths of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
-    /// `/v1/completions`); `/*` at the end covers everything below.
+    /// Path patterns of the endpoints (default `/v1/chat/completions`, `/v1/messages`,
+    /// `/v1/completions`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub paths: Option<Vec<String>>,
     /// Allowed models; an entry that ends with `*` is a prefix (default every model).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -869,8 +878,11 @@ pub struct LoginEndpointSpec {
         regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
     )]
     pub name: String,
-    /// The whole path that takes the credentials, without the query.
-    #[schemars(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*$"))]
+    /// Path pattern of the request that has the credentials.
+    #[schemars(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    )]
     pub path: String,
     /// Methods (default `POST`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -927,10 +939,13 @@ pub struct PageScriptsSpec {
     /// Default true; `false` turns off what a less specific policy turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
-    /// Paths of the pages; one that ends with `*` is a prefix.
+    /// Path patterns of the pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*\*?$")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub pages: Option<Vec<String>>,
     /// Scripts that may be there. Every other one is a finding.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1005,9 +1020,12 @@ pub struct WebhookSpec {
         regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
     )]
     pub name: String,
-    /// Paths; one that ends with `*` is a prefix. Requests of every method need a signature.
+    /// Path patterns. Requests of every method need a signature.
     #[schemars(length(min = 1, max = 16))]
-    #[schemars(inner(length(min = 1, max = 1024), regex(pattern = r"^/[^?#*]*\*?$")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub paths: Vec<String>,
     /// Who sends, which tells how the signature looks.
     pub sender: WebhookSenderSpec,
@@ -1194,9 +1212,11 @@ pub struct AccessRuleSpec {
         regex(pattern = r"^[a-z0-9][a-z0-9-]{0,62}$")
     )]
     pub name: String,
-    /// Path without the query. `{name}` stands for one segment; `/*` at the end stands for the
-    /// path itself and everything below it.
-    #[schemars(length(min = 1, max = 512), regex(pattern = r"^/[^?#]*$"))]
+    /// Path pattern; `require` can compare a claim with one of its `{name}` segments.
+    #[schemars(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    )]
     pub path: String,
     /// Methods (default all but `OPTIONS`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1270,9 +1290,14 @@ pub struct ClaimValuesSpec {
     {"rule": "(self.action == 'score') == has(self.score)", "message": "action score requires score, and score requires action score"}
 ]))]
 pub struct EnumerationSpec {
-    /// Paths of objects, such as `/invoices/{id}`.
+    /// Path patterns of objects, such as `/invoices/{id}`.
     #[schemars(length(min = 1, max = 32))]
-    #[schemars(inner(length(min = 1, max = 512), regex(pattern = r"^/[^?#]*\{[^?#]*$")))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(
+            pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*/\{[^/?#*{}]+\}(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$"
+        )
+    ))]
     pub paths: Vec<String>,
     /// Different objects one caller may ask for in `period`.
     #[schemars(range(min = 1, max = 1000))]
@@ -1315,12 +1340,15 @@ pub struct CsrfSpec {
         )
     )]
     pub trusted_origins: Option<Vec<String>>,
-    /// Whole paths, or beginnings of paths before `*`, that other sites may post to, such as
-    /// the return address of a payment or login service.
+    /// Path patterns that other sites may post to, such as the return address of a payment or
+    /// login service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(max = 32),
-        inner(length(max = 1024), regex(pattern = r"^/[^?#*]*\*?$"))
+        inner(
+            length(min = 1, max = 1024),
+            regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+        )
     )]
     pub exempt_paths: Option<Vec<String>>,
     /// `block` (default) or `log`.
@@ -1474,11 +1502,14 @@ pub struct BotRuleSpec {
         regex(pattern = r"^[a-z0-9][a-z0-9.-]{0,62}$")
     )]
     pub name: String,
-    /// Whole paths, or beginnings of paths before `*`.
+    /// Path patterns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(
         length(min = 1, max = 32),
-        inner(length(max = 1024), regex(pattern = r"^/[^?#*]*\*?$"))
+        inner(
+            length(min = 1, max = 1024),
+            regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+        )
     )]
     pub paths: Option<Vec<String>>,
     /// Methods.

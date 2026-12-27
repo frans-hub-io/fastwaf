@@ -1240,10 +1240,13 @@ pub struct ExclusionSpec {
     #[schemars(length(max = 256))]
     #[schemars(inner(length(min = 1, max = 256)))]
     pub operations: Vec<String>,
-    /// Paths: exact, a prefix with `*` at the end, or with `{name}` for one segment, as in `/orders/{id}/notes`.
+    /// Path patterns: `/orders` is that path, `{name}` stands for one segment, and `/*` at the end for the path and everything below it.
     #[serde(default)]
     #[schemars(length(max = 256))]
-    #[schemars(inner(length(min = 1, max = 1024)))]
+    #[schemars(inner(
+        length(min = 1, max = 1024),
+        regex(pattern = r"^(/(\{[^/?#*{}]+\}|[^/?#*{}]*))*(/\*)?$")
+    ))]
     pub paths: Vec<String>,
     /// Fields: `/body/<json-pointer>` (a `*` segment matches any array index, as in `/body/*/error/message`), `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
     #[serde(default)]
