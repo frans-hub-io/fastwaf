@@ -166,6 +166,7 @@ nav:
       - Upgrades: operations/upgrades.md
       - Releases and verification: operations/releases.md
       - Observability: operations/observability.md
+      - Watch traffic live: operations/watch.md
       - Tuning false positives: operations/tuning-exclusions.md
       - Migrating from ingress-nginx: operations/migrate-ingress-nginx.md
       - CRS conformance harness: operations/crs-ftw.md

@@ -100,6 +100,8 @@ pub struct GatewayProxyConfig {
     pub controller_san: String,
     /// Admin listen address: metrics and probes (0.0.0.0:9090).
     pub admin_listen: SocketAddr,
+    /// Listen address of the live view, a loopback address (127.0.0.1:9091).
+    pub live_listen: SocketAddr,
     /// Pod identity.
     pub pod: PodIdentity,
     /// Memory limit; `None` reads the cgroup `memory.max`.
@@ -628,6 +630,12 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
                 .await;
         })
     };
+    let live = fastwaf_dataplane::live::serve(
+        cfg.live_listen,
+        proxy.ctx.http.live().clone(),
+        admin_stop.clone(),
+    )
+    .await;
     tracing::info!(snapshot = %server.local_addr(), admin = %cfg.admin_listen, "gateway proxy started; no listener is bound before the first snapshot");
     shutdown.cancelled().await;
     proxy.shutdown().await;
@@ -635,6 +643,7 @@ pub async fn run(cfg: GatewayProxyConfig, shutdown: CancellationToken) -> anyhow
     sink.close_all();
     server.shutdown().await;
     admin_stop.cancel();
+    drop(live);
     let _ = admin.await;
     Ok(())
 }

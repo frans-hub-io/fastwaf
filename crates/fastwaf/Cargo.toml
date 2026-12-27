@@ -31,7 +31,7 @@ fastwaf-gw-controller.workspace = true
 fastwaf-gw-proxy.workspace = true
 fastwaf-inspect.workspace = true
 fastwaf-heapstats = { workspace = true, optional = true }
-kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs"] }
+kube = { workspace = true, default-features = false, features = ["client", "rustls-tls", "aws-lc-rs", "ws"] }
 regex-syntax.workspace = true
 k8s-openapi = { workspace = true, features = ["v1_35"] }
 mimalloc.workspace = true
@@ -40,11 +40,12 @@ axum = { workspace = true, features = ["http1", "tokio"] }
 rmcp.workspace = true
 schemars.workspace = true
 regex.workspace = true
+chrono.workspace = true
 clap = { workspace = true, features = ["derive", "env"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-std", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "net", "io-std", "io-util", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
 

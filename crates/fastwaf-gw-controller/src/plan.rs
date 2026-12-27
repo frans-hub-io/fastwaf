@@ -109,7 +109,11 @@ pub const SUPPORTED_FEATURES: [&str; 36] = [
 /// Oldest supported Gateway API bundle (§5.1).
 pub const MIN_BUNDLE_VERSION: (u64, u64, u64) = (1, 6, 0);
 /// Ports the data plane uses itself; a listener on them gets `PortUnavailable`.
-pub const RESERVED_PORTS: [u16; 2] = [provision::ADMIN_PORT, provision::SNAPSHOT_PORT];
+pub const RESERVED_PORTS: [u16; 3] = [
+    provision::ADMIN_PORT,
+    provision::LIVE_PORT,
+    provision::SNAPSHOT_PORT,
+];
 /// Backend `appProtocol` that turns MQTT parsing on without a policy.
 pub const MQTT_APP_PROTOCOL: &str = "mqtt";
 /// Longest time a `FastWafListenerOverride` may be in force, counted from its creation (GW-15).
@@ -893,7 +897,7 @@ fn eval_listeners<'a>(
                 false,
                 reasons::PORT_UNAVAILABLE,
                 format!(
-                    "port {} is used by the data plane itself (9090 and 9444 are reserved)",
+                    "port {} is used by the data plane itself (9090, 9091 and 9444 are reserved)",
                     l.port
                 ),
                 g,

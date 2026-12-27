@@ -30,6 +30,8 @@ use tokio_util::sync::CancellationToken;
 const QUEUE: usize = 4096;
 /// Watchers per pod.
 pub const MAX_WATCHERS: usize = 4;
+/// Port of the live view.
+pub const PORT: u16 = 9091;
 /// Path of the stream.
 pub const PATH: &str = "/live";
 /// An idle stream gets an empty line this often, so that a dead connection is noticed.

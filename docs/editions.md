@@ -25,6 +25,7 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 | [GraphQL](guides/graphql.md) limits and schema, [gRPC](guides/grpc.md) messages with descriptors, [WebSocket](guides/websocket.md) messages, [MCP and LLM traffic](guides/ai-traffic.md) | yes | yes |
 | [IP reputation](guides/ip-reputation.md) with your own address lists, [adaptive layer-7 DDoS protection](guides/ddos-protection.md) | yes | yes |
 | [Rate limits per user or API key](guides/rate-limit-identity.md) | yes | yes |
+| [Live view in the terminal](operations/watch.md) of allowed and blocked requests, `fastwaf watch` | yes | yes |
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
 | [Shared rate limits](guides/shared-rate-limits.md): one count over all pods | | yes |

@@ -595,10 +595,14 @@ pub fn print_notes(result: &OfflineResult) {
 }
 
 /// `s` for human-readable output: control characters (terminal escapes, line breaks) and
-/// Unicode line or paragraph separators are written as escapes, so text from the input can
+/// Unicode line, paragraph and text direction marks are written as escapes, so text from the input can
 /// neither rewrite the terminal nor start a new line (or a new YAML document after a `#`).
 pub fn printable(s: &str) -> std::borrow::Cow<'_, str> {
-    let unsafe_char = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let unsafe_char = |c: char| {
+        c.is_control()
+            || matches!(c,
+        '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     if !s.chars().any(unsafe_char) {
         return std::borrow::Cow::Borrowed(s);
     }

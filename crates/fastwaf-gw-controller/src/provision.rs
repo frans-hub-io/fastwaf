@@ -34,6 +34,8 @@ pub const GATEWAY_NAMESPACE_LABEL: &str = "gateway.networking.k8s.io/gateway-nam
 pub const SNAPSHOT_PORT: u16 = 9444;
 /// Admin port of the data plane (metrics and probes).
 pub const ADMIN_PORT: u16 = 9090;
+/// Loopback port of the live view.
+pub const LIVE_PORT: u16 = 9091;
 /// Mount path of the snapshot server certificate.
 pub const TLS_MOUNT: &str = "/etc/fastwaf/tls";
 

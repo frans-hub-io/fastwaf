@@ -90,7 +90,7 @@ impl Default for ListenConfig {
             http: SocketAddr::from(([0, 0, 0, 0], 8081)),
             snapshot: SocketAddr::from(([0, 0, 0, 0], 9444)),
             admin: SocketAddr::from(([0, 0, 0, 0], 9090)),
-            live: SocketAddr::from(([127, 0, 0, 1], 9091)),
+            live: SocketAddr::from(([127, 0, 0, 1], crate::live::PORT)),
         }
     }
 }

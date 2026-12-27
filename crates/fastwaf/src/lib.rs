@@ -20,6 +20,7 @@
 //! - `fastwaf snapshot inspect`: [`inspect`].
 //! - `fastwaf check-config`: [`check_config`].
 //! - `fastwaf explain`: [`explain`], an audit line explained (FW-R110).
+//! - `fastwaf watch`: [`watch`], requests as they are decided, from every pod.
 //! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
 //! - `fastwaf gateway controller|proxy|rbac`: [`gateway_cmd`], the L4 gateway.
 
@@ -38,6 +39,7 @@ pub mod migrate;
 pub mod migrate_objects;
 pub mod test_cmd;
 pub mod tooling;
+pub mod watch;
 pub mod wiring;
 
 pub use wiring::{Licensing, Wiring};

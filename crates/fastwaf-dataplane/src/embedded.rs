@@ -397,6 +397,16 @@ impl EmbeddedWaf {
         services: Vec<Arc<dyn PeerService>>,
         cfg: DataPlaneConfig,
     ) -> anyhow::Result<Self> {
+        Self::with_live(registry, services, cfg, crate::live::LiveTap::default())
+    }
+
+    /// [`Self::with_services`] that offers its decisions to the watchers of `live`.
+    pub fn with_live(
+        registry: PluginRegistry,
+        services: Vec<Arc<dyn PeerService>>,
+        cfg: DataPlaneConfig,
+        live: crate::live::LiveTap,
+    ) -> anyhow::Result<Self> {
         cfg.validate()?;
         let edition = crate::check_plugins(&registry, &services, &cfg)?;
         fastwaf_engine::ratelimit::set_max_keys_per_limit(cfg.rate_limits.max_keys_per_limit);
@@ -437,7 +447,7 @@ impl EmbeddedWaf {
             adapters: Vec::new(),
             readiness: Readiness::default(),
             payload,
-            live: crate::live::LiveTap::default(),
+            live,
         });
         let applier = SnapshotApplier::new(
             Arc::clone(&shared.store),

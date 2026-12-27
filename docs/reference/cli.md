@@ -18,6 +18,7 @@ fastwaf <command>
 | `fastwaf glue` | print the gateway objects and the manual steps the controller would write for a policy |
 | `fastwaf check-config` | validate a role's configuration and environment without starting it |
 | `fastwaf explain` | explain an audit log line: decision, deciding step, rules, fields, evidence and a scoped exclusion to review |
+| `fastwaf watch` | print requests as they are decided, allowed ones included, from every pod |
 | `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
 | `fastwaf crd` | print the CustomResourceDefinitions |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
@@ -359,6 +360,18 @@ exclusion as `FastWafPolicy` YAML (rule id, operation or path, field) with a com
 review the YAML and change the policy through your usual process. `--json` prints one document, the same as the MCP
 tool [`explain`](../operations/mcp.md#explain). The audit line holds no request values, so neither does the
 explanation. Exit code 0, 2 when the input holds no decision event.
+
+## fastwaf watch
+
+```sh
+fastwaf watch [--action allow,tag,log,block] [--host HOST] [--path PREFIX] [--route TEXT] [--client IP] \
+  [--request-id ID] [-o text|json] [--kubeconfig PATH] [--context NAME] [--fastwaf-namespace fastwaf-system]
+```
+
+Prints one line per request from every data-plane and gateway proxy pod until it is interrupted, see
+[Watch traffic live](../operations/watch.md). Pods that start later are added. `-o json` prints one object per request
+with the pod's name. Colors are off when the output is not a terminal or `NO_COLOR` is set. Exit code 0 when
+interrupted, 1 when the pods cannot be listed or none runs.
 
 ## fastwaf mcp
 

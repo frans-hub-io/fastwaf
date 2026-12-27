@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use fastwaf_core::{PluginRegistry, SnapshotError};
 use fastwaf_dataplane::embedded::EmbeddedWaf;
+use fastwaf_dataplane::live::LiveTap;
 use fastwaf_dataplane::{DataPlaneConfig, PeerService};
 use fastwaf_gw_model::apply::ObjectBytes;
 use fastwaf_gw_model::http::{
@@ -166,6 +167,7 @@ pub struct HttpRuntime {
     served: Mutex<HashMap<Place, Served>>,
     tls: Mutex<HashMap<String, Arc<rustls::ClientConfig>>>,
     features: Features,
+    live: LiveTap,
 }
 
 /// What a snapshot uses of the state that is kept between snapshots.
@@ -229,9 +231,15 @@ impl HttpRuntime {
             features: Features::new(Arc::clone(&dial) as Arc<dyn Connector>),
             dial,
             core: OnceLock::new(),
+            live: LiveTap::default(),
             served: Mutex::default(),
             tls: Mutex::default(),
         }
+    }
+
+    /// The decisions of the WAF for operators who watch; it exists before the WAF starts.
+    pub fn live(&self) -> &LiveTap {
+        &self.live
     }
 
     fn core(&self) -> Result<&Core, SnapshotError> {
@@ -239,10 +247,11 @@ impl HttpRuntime {
             return Ok(core);
         }
         let options = &self.options;
-        let waf = EmbeddedWaf::with_services(
+        let waf = EmbeddedWaf::with_live(
             options.plugins.clone(),
             options.services.clone(),
             options.config.clone(),
+            self.live.clone(),
         );
         let waf = Arc::new(waf.map_err(|e| format_error(format!("WAF: {e:#}")))?);
         let proxy = Proxy::new(

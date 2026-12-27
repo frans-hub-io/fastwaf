@@ -149,6 +149,9 @@ pub struct GatewayProxyArgs {
     /// Admin listen address (metrics and probes).
     #[arg(long, default_value = "0.0.0.0:9090")]
     pub admin_listen: SocketAddr,
+    /// Listen address of the live view (`fastwaf watch`), a loopback address.
+    #[arg(long, default_value = "127.0.0.1:9091")]
+    pub live_listen: SocketAddr,
     /// Pod name.
     #[arg(long, env = "POD_NAME", default_value = "")]
     pub pod_name: String,
@@ -306,6 +309,7 @@ pub fn run_gateway(cmd: GatewayCommand, wiring: &Wiring) -> ExitCode {
                 snapshot_tls: args.tls.files(),
                 controller_san: args.controller_san,
                 admin_listen: args.admin_listen,
+                live_listen: args.live_listen,
                 pod: fastwaf_gw_proxy::PodIdentity {
                     name: args.pod_name,
                     uid: args.pod_uid,
