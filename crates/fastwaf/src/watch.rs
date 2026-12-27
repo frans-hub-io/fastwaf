@@ -27,6 +27,8 @@ use crate::tooling::printable;
 const PODS: &str = "app.kubernetes.io/component in (dataplane, gateway-proxy)";
 /// How often new pods are looked for.
 const RESCAN: Duration = Duration::from_secs(5);
+/// How soon a stream that ended is opened again.
+const RETRY: Duration = Duration::from_secs(1);
 /// A pod sends at least an empty line every ten seconds.
 const SILENCE: Duration = Duration::from_secs(30);
 /// The longest line accepted from a pod.
@@ -325,7 +327,8 @@ async fn watch(args: &WatchArgs) -> Result<(), String> {
     let color = std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none();
     let (tx, mut rx) = mpsc::channel(1024);
     let target = args.target();
-    // The reason a pod was last reported for, so that a retry does not repeat it.
+    // The reason a pod was last reported for, so that a retry does not repeat it; empty while
+    // its stream is open.
     let mut told: HashMap<String, String> = HashMap::new();
     let mut following: HashMap<String, tokio::task::JoinHandle<()>> = HashMap::new();
     let mut scan = tokio::time::interval(RESCAN);
@@ -363,7 +366,7 @@ async fn watch(args: &WatchArgs) -> Result<(), String> {
             }
             item = rx.recv() => match item {
                 None => return Ok(()),
-                Some((pod, Item::Started)) => match told.remove(&pod) {
+                Some((pod, Item::Started)) => match told.insert(pod.clone(), String::new()) {
                     None => eprintln!("watching {}", printable(&pod)),
                     Some(_) => eprintln!(
                         "watching {} again; its requests in between are not shown",
@@ -371,6 +374,10 @@ async fn watch(args: &WatchArgs) -> Result<(), String> {
                     ),
                 },
                 Some((pod, Item::Ended(why))) => {
+                    // A stream that worked is opened again soon; a refusal waits for the next scan.
+                    if told.get(&pod).is_some_and(String::is_empty) {
+                        scan.reset_after(RETRY);
+                    }
                     if told.get(&pod) != Some(&why) {
                         eprintln!("{}: {}", printable(&pod), printable(&why));
                         told.insert(pod, why);
