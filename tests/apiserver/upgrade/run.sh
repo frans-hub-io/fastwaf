@@ -123,6 +123,7 @@ for name in ("orders", "renamed", "edge"):
     open(f"new-{name}.yaml", "w").write(found[0])
 P
 k replace -f new-orders.yaml > /dev/null
+[ "$(k get fastwafpolicies orders -n shop -o 'jsonpath={.status.virtualPatchPacks[0].pack}')" = strapi ] || fail "the status was lost"
 controller controller --config controller.yaml
 grep -q 'FastWafPolicy shop/renamed' controller.log || fail "a policy that would lose a renamed field is not named"
 pass "the controller names a policy that would lose a renamed field"
@@ -135,7 +136,6 @@ pass "the gateway controller names a listener policy that would lose its address
 k replace -f new.yaml > /dev/null
 [ "$before" = "$(uid fastwafpolicies/orders) $(uid fastwaflistenerpolicies/edge)" ] || fail "the objects were created anew"
 [ "$(k get fastwafpolicies orders -n shop -o 'jsonpath={.spec.defaults.mode}')" = EnforceKnown ] || fail "the new spelling is not stored"
-[ "$(k get fastwafpolicies orders -n shop -o 'jsonpath={.status.virtualPatchPacks[0].pack}')" = strapi ] || fail "the status was lost"
 k apply -f new.yaml > /dev/null 2>&1 || fail "the converted objects cannot be applied again"
 pass "the objects are replaced in place"
 controller "${gateway[@]}"
