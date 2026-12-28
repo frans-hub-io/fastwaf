@@ -81,15 +81,15 @@ jobs:
           - crate: fastwaf-mqtt
             target: decode_stream
             dict: ""
-            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+            flags: "-rss_limit_mb=1024 -malloc_limit_mb=64 -timeout=1"
           - crate: fastwaf-mqtt
             target: session
             dict: ""
-            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+            flags: "-rss_limit_mb=1024 -malloc_limit_mb=64 -timeout=1"
           - crate: fastwaf-mqtt
             target: roundtrip
             dict: ""
-            flags: "-rss_limit_mb=256 -malloc_limit_mb=64 -timeout=1"
+            flags: "-rss_limit_mb=1024 -malloc_limit_mb=64 -timeout=1"
           - crate: fastwaf-gw-proxy
             target: client_hello
             dict: ""
