@@ -6,6 +6,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-28
+
 The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be converted with `fastwaf migrate v1beta1`; objects in `v1alpha1` can
 be read but no longer written. See
 [Upgrades](docs/operations/upgrades.md#from-04-to-05).
@@ -622,7 +624,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.5.0
 [0.4.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.3.0
 [0.2.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.2.0

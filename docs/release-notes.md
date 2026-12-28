@@ -1,5 +1,25 @@
 # Release notes
 
+## 0.5.0
+
+Published as `docker.io/franshub/fastwaf:0.5.0` and `ghcr.io/frans-hub-io/fastwaf:0.5.0` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.5.0. Everything below is part of Community.
+
+- **A stable format, `v1beta1`.** Every object spells values, durations and paths in one way. From now on a minor version only
+  adds fields. `fastwaf migrate v1beta1` converts the manifests of 0.4 and reports what needs a decision.
+- **FastWAF's own gateway is no longer a preview.** See [Gateway](gateway/index.md).
+- **Country and network rules for every protocol.** The gateway refuses or logs TCP, TLS, MQTT and UDP clients by country and
+  autonomous system, before the TLS handshake. See
+  [FastWafListenerPolicy](gateway/reference/listenerpolicy.md#rules-on-the-country-and-network).
+- **Key sets by address.** Community reads the keys of a token issuer from its `jwks.url`. See
+  [Access to own data](guides/access-control.md#who-the-caller-is).
+
+The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) lists every change.
+
+### Upgrading from 0.4.0
+
+The objects must be converted before the upgrade. Follow [From 0.4 to 0.5](operations/upgrades.md#from-04-to-05).
+
 ## 0.4.0
 
 Published as `docker.io/franshub/fastwaf:0.4.0` and `ghcr.io/frans-hub-io/fastwaf:0.4.0` for `linux/amd64` and `linux/arm64`;
