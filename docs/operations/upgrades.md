@@ -3,7 +3,7 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.4.0 -n fastwaf-system --reset-then-reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -n fastwaf-system --reset-then-reuse-values
 ```
 
 - `--reset-then-reuse-values` (Helm 3.14 or later) keeps your values and takes the defaults of the new chart for the
