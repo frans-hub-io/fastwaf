@@ -1,0 +1,17 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: RuleSet
+metadata:
+  name: "crs-943-application-attack-session-fixation"
+  version: "4.32.0-fw.1"
+  source: "OWASP CRS v4.32.0 (Apache-2.0), commit 8721d76b6a308862871bf9ce7f00f4886a49da10, rules/REQUEST-943-APPLICATION-ATTACK-SESSION-FIXATION.conf; translated by fastwaf-crs, see NOTICE"
+rules:
+  - id: "943100"
+    description: "Possible Session Fixation Attack: Setting Cookie Values in HTML"
+    family: generic
+    paranoia: 1
+    severity: critical
+    targets: ["cookies.values", "cookies.names", "query.names", "body.names", "query.values", "body.freeText"]
+    transforms: ["urlDecodeUni"]
+    match:
+      rx: "(?sm-u)(?i)\\.cookie\\b.*?;[^0-9A-Z_a-z]*?(?:expires|domain)[^0-9A-Z_a-z]*?=|\\bhttp-equiv[^0-9A-Z_a-z]+set-cookie\\b"
+    tags: ["application-multi", "language-multi", "platform-multi", "attack-fixation", "paranoia-level/1", "OWASP_CRS", "OWASP_CRS/ATTACK-SESSION-FIXATION", "capec/1000/225/21/593/61"]
