@@ -546,6 +546,7 @@ pub fn evaluate_detailed(
         _ => "unmapped".to_owned(),
     };
     let mut tx = Transaction::from_selection(selection, meta);
+    tx.set_route_kind(resolved.route_kind);
     tx.set_wall_ceiling(Duration::from_millis(
         DataPlaneConfig::default().evaluation.wall_ceiling_millis,
     ));

@@ -186,6 +186,14 @@ impl R {
 }
 
 fn run(p: &Arc<CompiledPolicy>, r: R) -> (Verdict, Transaction) {
+    run_on(p, r, None)
+}
+
+fn run_on(
+    p: &Arc<CompiledPolicy>,
+    r: R,
+    kind: Option<fastwaf_core::RouteKind>,
+) -> (Verdict, Transaction) {
     let mut headers = HeaderList::new();
     for (n, v) in &r.headers {
         headers.push(n.clone(), v.clone());
@@ -210,6 +218,7 @@ fn run(p: &Arc<CompiledPolicy>, r: R) -> (Verdict, Transaction) {
             started: Instant::now(),
         },
     );
+    tx.set_route_kind(kind);
     let mut step = tx.on_request_headers(&head);
     if matches!(step, Step::NeedBody) {
         step = tx.on_request_body(BodyChunk {
@@ -291,7 +300,7 @@ fn multipart_part_with_a_definite_file_name_keeps_its_content_uninspected() {
 }
 
 #[test]
-fn field_like_binary_part_is_inspected_up_to_its_first_binary_byte() {
+fn field_like_part_is_inspected_past_its_binary_bytes() {
     let p = crs_policy(false, |_| {});
     let body = part("; filename*=UTF-8''a.txt", &format!("{SQLI}\0\x01"));
     let (v, tx) = run(
@@ -301,15 +310,15 @@ fn field_like_binary_part_is_inspected_up_to_its_first_binary_byte() {
     assert_eq!(v.action, Action::Block);
     assert!(signature_hit(&tx));
     let body = part(
-        "; filename*=UTF-8''a.png",
-        &format!("\0PNG\r\n\x1a\n{SQLI}"),
+        "; filename*=UTF-8''a.txt",
+        &format!("\0\x01\r\n\x1a\n{SQLI}"),
     );
     let (v, tx) = run(
         &p,
         post("/comments", "multipart/form-data; boundary=XyZ", body),
     );
-    assert_eq!(v.action, Action::Allow);
-    assert!(!signature_hit(&tx));
+    assert_eq!(v.action, Action::Block);
+    assert!(signature_hit(&tx));
 }
 
 #[test]
@@ -421,16 +430,230 @@ fn body_without_a_structured_parser_is_scanned_as_text() {
     assert!(signature_hit(&tx));
 }
 
+/// Deterministic noise as in compressed data.
+fn compressed(len: usize, seed: u32) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(2_654_435_761) | 1;
+    (0..len)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 11) as u8
+        })
+        .collect()
+}
+
 #[test]
-fn binary_body_is_not_scanned_past_its_leading_text() {
-    let p = crs_policy(false, |ir| {
-        ir.body.allowed_content_types = vec!["application/octet-stream".into()];
-    });
+fn of_binary_data_only_the_leading_text_is_scanned() {
+    let p = crs_policy(false, |_| {});
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
-    png.extend_from_slice(format!("{SQLI} {XSS}").as_bytes());
-    let (v, tx) = run(&p, post("/upload", "application/octet-stream", png));
-    assert_eq!(v.action, Action::Allow);
-    assert!(tx.findings().is_empty());
+    png.extend(compressed(2000, 1));
+    png.extend_from_slice(format!("tEXt {SQLI} {XSS}").as_bytes());
+    let mut pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
+    pdf.extend_from_slice(b"<</Type/Action/S/JavaScript/JS(app.alert(1))>> `id` $(x)");
+    for (ct, body) in [("image/png", png), ("application/pdf", pdf)] {
+        let (v, tx) = run(&p, post("/upload", ct, body));
+        assert_eq!(v.action, Action::Log, "{ct}");
+        assert!(!signature_hit(&tx), "{ct}");
+    }
+    let mut late = format!("{SQLI} {XSS}").into_bytes();
+    late.extend(compressed(2000, 2));
+    let (v, _) = run(&p, post("/upload", "image/png", late));
+    assert_eq!(v.action, Action::Block);
+}
+
+#[test]
+fn binary_uploads_stay_allowed() {
+    let p = crs_policy(false, |_| {});
+    for seed in 1..60u32 {
+        for len in [40, 200, 5000] {
+            let mut body = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+            body.extend(compressed(len, seed * 7 + len as u32));
+            let (v, tx) = run(&p, post("/upload", "image/png", body));
+            assert_eq!(v.action, Action::Log, "{seed} {len}: {:?}", tx.findings());
+        }
+    }
+}
+
+/// Content types without a parser of their own, and no type.
+const NO_PARSER: [Option<&str>; 14] = [
+    None,
+    Some("text/plain"),
+    Some("text/plain; charset=iso-8859-1"),
+    Some("text/html"),
+    Some("application/grpc"),
+    Some("application/grpc+proto"),
+    Some("application/grpc-web"),
+    Some("application/octet-stream"),
+    Some("application/x-json"),
+    Some("application/csp-report"),
+    Some("application/x-protobuf"),
+    Some("application/yaml"),
+    Some("image/png"),
+    Some("application/pdf"),
+];
+
+fn send(p: &Arc<CompiledPolicy>, ct: Option<&str>, body: &[u8]) -> (Verdict, Transaction) {
+    let mut r = post("/comments", ct.unwrap_or("x/y"), body);
+    if ct.is_none() {
+        r.headers.retain(|(n, _)| n != "content-type");
+    }
+    run(p, r)
+}
+
+#[test]
+fn control_bytes_and_invalid_utf8_do_not_end_the_scan() {
+    let p = crs_policy(false, |_| {});
+    let with = |parts: &[&[u8]]| parts.concat();
+    let bodies: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "DEL in JSON",
+            with(&[b"{\"a\":\"\x7f\",\"q\":\"", XSS.as_bytes(), b"\"}"]),
+        ),
+        (
+            "0xff in JSON",
+            with(&[b"{\"a\":\"\xff\",\"q\":\"", XSS.as_bytes(), b"\"}"]),
+        ),
+        (
+            "NUL in JSON",
+            with(&[b"{\"a\":\"\0\",\"q\":\"", SQLI.as_bytes(), b"\"}"]),
+        ),
+        ("form", with(&[b"a=\x7f&q=", XSS.as_bytes()])),
+        ("first byte", with(&[b"\x1b", XSS.as_bytes()])),
+        (
+            "some bytes",
+            with(&[b"\0\x01\x02\xfe\xff\xff text ", SQLI.as_bytes()]),
+        ),
+        (
+            "inside",
+            b"<scr\0ipt>alert(document.cookie)</scr\xffipt>".to_vec(),
+        ),
+        (
+            "instead of a space",
+            b"1'\x01UNION\x01SELECT\x01password\x01FROM\x01users--".to_vec(),
+        ),
+        (
+            "far away",
+            with(&[&[b'a'; 3000][..], &[0; 20], &[b'b'; 3000], XSS.as_bytes()]),
+        ),
+    ];
+    for (what, body) in &bodies {
+        for ct in NO_PARSER {
+            let (v, tx) = send(&p, ct, body);
+            assert_eq!(
+                v.action,
+                Action::Block,
+                "{what}, {ct:?}: {:?}",
+                tx.findings()
+            );
+            assert_eq!(v.reason, Reason::SignatureScore, "{what}, {ct:?}");
+        }
+    }
+}
+
+#[test]
+fn a_json_body_is_judged_by_field_whatever_its_type() {
+    let p = crs_policy(false, |_| {});
+    // Found in the field, not in the text around it.
+    let json = r#"{"id":7,"list":[{"q":"1 or 1=1"}],"z":"end"}"#;
+    let (v, tx) = send(&p, Some("application/json"), json.as_bytes());
+    assert_eq!(v.action, Action::Block);
+    let want = body_signature_fields(&tx);
+    assert!(want.iter().any(|f| f == "/list/0/q"));
+    let wide = |f: fn(u16) -> [u8; 2]| json.encode_utf16().flat_map(f).collect::<Vec<u8>>();
+    let bodies = [
+        json.as_bytes().to_vec(),
+        format!("\u{feff}{json}").into_bytes(),
+        json.replace("end", "\u{7f}").into_bytes(),
+        [&json.as_bytes()[..json.len() - 5], b"\xff\xfe\"}"].concat(),
+        json.replace("end", "a\0b").into_bytes(),
+        wide(u16::to_le_bytes),
+        wide(u16::to_be_bytes),
+    ];
+    for body in &bodies {
+        for ct in NO_PARSER {
+            let (v, tx) = send(&p, ct, body);
+            assert_eq!(v.action, Action::Block, "{ct:?} {body:?}");
+            let got = body_signature_fields(&tx);
+            assert!(
+                got.iter().any(|f| f == "/list/0/q"),
+                "{ct:?} {body:?}: {got:?}"
+            );
+        }
+    }
+    for ct in ["application/x-amz-json-1.0", "application/x-amz-json-1.1"] {
+        let (v, tx) = run(&p, post("/", ct, json));
+        assert_eq!(v.action, Action::Block);
+        assert_eq!(body_signature_fields(&tx), want, "{ct}");
+        assert_eq!(has(&tx, "body.contentTypeNotAllowed"), Some(3), "{ct}");
+        let (v, _) = run(&p, post("/", ct, r#"{"TableName":"orders","Limit":5}"#));
+        assert_eq!(v.action, Action::Log, "{ct}");
+    }
+}
+
+#[test]
+fn strings_of_protocol_buffers_messages_are_scanned() {
+    let p = crs_policy(false, |_| {});
+    let message = |s: &str| {
+        let mut m = vec![0x08, 0x05, 0x12, s.len() as u8];
+        m.extend(s.as_bytes());
+        m.extend([0x18; 1]);
+        m.extend([0x01; 1]);
+        let mut outer = vec![0x0a, m.len() as u8];
+        outer.extend(&m);
+        outer
+    };
+    let framed = |m: Vec<u8>| [&[0, 0, 0, 0, m.len() as u8][..], &m].concat();
+    for ct in ["application/x-protobuf", "application/grpc"] {
+        for wrap in [|m| m, framed as fn(Vec<u8>) -> Vec<u8>] {
+            let (v, _) = run(&p, post("/x", ct, wrap(message(SQLI))));
+            assert_eq!(v.action, Action::Block, "{ct}");
+            let (v, tx) = run(&p, post("/x", ct, wrap(message("Leave it at the door"))));
+            assert_ne!(v.action, Action::Block, "{ct}: {:?}", tx.findings());
+        }
+    }
+}
+
+#[test]
+fn grpc_types_on_another_route_are_types_without_a_parser() {
+    use fastwaf_core::RouteKind::{GrpcRoute, HttpRoute};
+    let default = crs_policy(false, |_| {});
+    let strict = crs_policy(false, strict);
+    let own = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = vec!["application/grpc".into()];
+    });
+    for (p, kind, want) in [
+        (&default, Some(HttpRoute), Some(3)),
+        (&default, Some(GrpcRoute), None),
+        (&default, None, None),
+        (&strict, Some(HttpRoute), Some(3)),
+        (&own, Some(HttpRoute), None),
+    ] {
+        for ct in ["application/grpc", "application/grpc-web"] {
+            if std::ptr::eq(p, &own) && ct != "application/grpc" {
+                continue;
+            }
+            let (v, tx) = run_on(p, post("/x", ct, b"\0\0\0\0\x02\x08\x01"), kind);
+            assert_eq!(
+                has(&tx, "body.contentTypeNotAllowed"),
+                want,
+                "{kind:?} {ct}"
+            );
+            assert_ne!(v.action, Action::Block, "{kind:?} {ct}");
+        }
+    }
+}
+
+/// A cookie is declared by its exact name.
+#[test]
+fn a_cookie_that_differs_in_case_from_a_declared_one_is_scanned() {
+    let p = crs_policy(true, |_| {});
+    let (v, tx) = run(
+        &p,
+        get("/api/items").h("cookie", format!("sid=5; SID={SQLI}")),
+    );
+    assert_eq!(v.action, Action::Block);
+    assert!(signature_hit(&tx));
 }
 
 #[test]
@@ -749,7 +972,6 @@ fn text_plain_body_that_is_not_a_json_document_is_scanned_as_free_text() {
             "ndjson",
             format!("{{\"id\":\"{SQLI}\"}}\n{{\"c\":\"{XSS}\"}}\n"),
         ),
-        ("control character", format!("{{\"id\":\"\t\u{1}{SQLI}\"}}")),
     ];
     for (what, body) in cases {
         let (v, tx) = run(&p, post("/comments", "text/plain", &body));
@@ -770,7 +992,10 @@ fn text_plain_body_that_is_not_a_json_document_is_scanned_as_free_text() {
     let (v, tx) = run(&p, post("/comments", "text/plain", bad));
     assert_eq!(v.action, Action::Block, "invalid UTF-8 bytes");
     assert_no_json_error(&v, &tx, "invalid UTF-8 bytes");
-    assert!(body_signature_fields(&tx).iter().all(String::is_empty));
+    let control = format!("{{\"id\":\"\t\u{1}{SQLI}\"}}");
+    let (v, tx) = run(&p, post("/comments", "text/plain", control));
+    assert_eq!(v.action, Action::Block, "control character");
+    assert_no_json_error(&v, &tx, "control character");
 
     for (what, body) in [
         ("number", "12345"),
@@ -875,7 +1100,7 @@ fn text_plain_json_with_duplicate_or_case_variant_keys_is_scanned_as_free_text()
 }
 
 #[test]
-fn text_plain_with_another_charset_is_scanned_as_free_text() {
+fn text_plain_with_another_charset_is_scanned_as_json_and_as_text() {
     let p = crs_policy(false, |_| {});
     let object = format!("{{\"id\":\"{SQLI}\",\"c\":\"{XSS}\"}}");
     for ct in [
@@ -891,10 +1116,7 @@ fn text_plain_with_another_charset_is_scanned_as_free_text() {
         );
         assert_no_json_error(&v, &tx, ct);
         let fields = body_signature_fields(&tx);
-        assert!(
-            !fields.is_empty() && fields.iter().all(String::is_empty),
-            "{ct}: {fields:?}"
-        );
+        assert!(fields.iter().any(|f| f == "/id"), "{ct}: {fields:?}");
     }
 }
 
@@ -949,7 +1171,7 @@ fn text_plain_body_scoring_around_the_sniff() {
         Action::Block,
         "an operation that declares the body's types is scored as before"
     );
-    assert!(body_signature_fields(&tx).iter().all(String::is_empty));
+    assert!(!body_signature_fields(&tx).iter().any(String::is_empty));
 }
 
 #[test]

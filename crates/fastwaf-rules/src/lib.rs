@@ -47,8 +47,8 @@ pub mod transform;
 pub use compile::{CompileOutput, CompiledRuleSet, RuleInfo};
 pub use detectors::{SqliDetector, XssDetector, builtin_detectors};
 pub use eval::{
-    BudgetLimit, EvalError, MAX_FIELD_PATH_BYTES, Pair, RequestFields, RuleFilter, RuleSelection,
-    ScanBudget, ScanState, split_base,
+    BudgetLimit, EvalError, FieldExclusions, FieldHit, MAX_FIELD_PATH_BYTES, Pair, RequestFields,
+    RuleFilter, RuleSelection, ScanBudget, ScanState, Suppressed, split_base,
 };
 pub use limits::{CompileLimits, LoadLimits};
 pub use loader::{

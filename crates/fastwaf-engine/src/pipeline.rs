@@ -25,10 +25,9 @@
 //! matched OpenAPI operation declares the body's types, a type outside
 //! `body.allowedContentTypes` is a finding (`body.contentTypeNotAllowed`, warning 3,
 //! `content_type_mismatch` when it dominates; hard in strict parsing). A body without a
-//! structured parser is still inspected: its text is one free-text field named `""` (the whole
-//! body for text types; for other types the leading part that reads as text, up to the first
-//! NUL, control byte or invalid UTF-8, so binary payloads are not scanned), except when the
-//! operation's schema for the type is `format: binary`.
+//! structured parser is still inspected: as JSON when it is a JSON document, otherwise its text
+//! in free-text fields named `""` ([`Transaction::other_body`]), except when the operation's
+//! schema for the type is `format: binary`.
 //!
 //! Lenient decoding (CRS parity): invalid percent escapes and invalid UTF-8 in the query string
 //! or a form body, and ill-formed XML, are scored `parse_error`-class findings outside strict
@@ -52,6 +51,7 @@
 //! `budget.exceeded`, or `budget.wallClock` for the ceiling) and the policy's failure mode
 //! (unless a hard reason or the threshold already decided the request).
 
+use std::borrow::Cow;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,7 +61,7 @@ use fastwaf_core::{
     Action, BindingResolution, BlockResponse, BodyChunk, BodyFlavor, BodySession, Enforcement,
     EngineHandle, Finding, FindingKind, Findings, HardContext, HeaderList, Location, Mode,
     PendingOutcome, Phases, RateLimitContext, RateLimitKey, Reason, RequestHead, ResponseChanges,
-    ResponseHead, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
+    ResponseHead, RouteKind, Step, StreamEnd, TxMeta, TxSummary, TxView, Verdict, ViolationClass,
 };
 use fastwaf_ir::{
     CaseVariantKeys, DecompressionMode, FailureMode, OversizeAction, ParamIn, PatchStage, Style,
@@ -70,8 +70,8 @@ use fastwaf_ir::{
 use fastwaf_rules::clock::thread_cpu_time;
 use fastwaf_rules::eval::VENDOR_COOKIE_FIELD;
 use fastwaf_rules::{
-    BudgetLimit, CompiledRuleSet as RulesSet, EvalError, METHOD_OVERRIDE_HEADERS, Pair,
-    RequestFields, RuleSelection, ScanBudget, ScanState,
+    BudgetLimit, CompiledRuleSet as RulesSet, EvalError, FieldExclusions, FieldHit,
+    METHOD_OVERRIDE_HEADERS, Pair, RequestFields, RuleSelection, ScanBudget, ScanState, Suppressed,
 };
 
 use crate::api::{
@@ -79,7 +79,7 @@ use crate::api::{
     coerce, items_node, property_node, push_prop, shape_of,
 };
 use crate::decompress::{DecodeError, DecodeLimits, Decoder, parse_content_encoding};
-use crate::exclusions::ExclusionContext;
+use crate::exclusions::{ExclusionContext, LiveExclusions};
 use crate::json::{Event, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer};
 use crate::multipart::{MultipartError, MultipartLimits, MultipartParser, Part, PartKind};
 use crate::normalize::{
@@ -87,13 +87,14 @@ use crate::normalize::{
     check_protocol, decode_canonical, normalize_path, other_paths, parse_args, parse_cookies,
     split_path_query,
 };
-use crate::policy::CompiledPolicy;
+use crate::policy::{CompiledPolicy, CompiledRules};
 use crate::ratelimit::retry_after_seconds;
 use crate::schema::{
     CompiledSchemas, FreeTextField, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation,
     emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
+use crate::text_runs;
 use crate::vendor_cookies::skips_value;
 use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
 
@@ -225,6 +226,44 @@ fn normalization_score(issue: PathIssues) -> u32 {
 /// Score of a lenient decoding finding outside strict parsing (severity warning).
 const PARSE_ISSUE_SCORE: u32 = 3;
 
+/// Family of the decoding problems of [`Transaction::parse_issues`].
+const ISSUE_FAMILY: &str = "protocol";
+/// Code of the finding for a query parameter with an invalid percent escape.
+const QUERY_INVALID_ESCAPE: &str = "query.invalidEscape";
+
+/// Code of the finding for a line of an NDJSON body that does not parse.
+const NDJSON_INVALID_LINE: &str = "ndjson.invalidLine";
+
+fn issue_hit<'a>(code: &'a str, location: Location, field: &'a str) -> FieldHit<'a> {
+    FieldHit {
+        rule: code,
+        tags: &[],
+        family: ISSUE_FAMILY,
+        location,
+        field: Some(field),
+    }
+}
+
+fn issue_finding(code: &str, location: Location, field: &str) -> Finding {
+    Finding {
+        kind: FindingKind::Normalization,
+        rule: Some(code.to_owned()),
+        family: Some(ISSUE_FAMILY.to_owned()),
+        paranoia: Some(1),
+        class: None,
+        keyword: None,
+        score: PARSE_ISSUE_SCORE,
+        counted: true,
+        location,
+        field: Some(field.chars().take(512).collect()),
+        transforms: Vec::new(),
+        excluded_by: None,
+        severity: None,
+        above_blocking_paranoia: false,
+        match_meta: None,
+    }
+}
+
 /// Default wall-clock ceiling of one request's evaluation (the sum of its phase calls), the
 /// safety net behind the CPU budget; never below the CPU budget.
 pub const DEFAULT_WALL_CEILING: Duration = Duration::from_secs(1);
@@ -251,20 +290,6 @@ fn is_syntax_error(kind: JsonErrorKind) -> bool {
             | JsonErrorKind::LoneSurrogate
             | JsonErrorKind::Truncated
     )
-}
-
-/// The leading part of a body that reads as text: up to the first NUL, other C0 control byte
-/// (tab, LF, FF and CR excepted), DEL or invalid UTF-8 sequence.
-fn text_prefix(buf: &[u8]) -> &[u8] {
-    let valid = match std::str::from_utf8(buf) {
-        Ok(_) => buf.len(),
-        Err(e) => e.valid_up_to(),
-    };
-    let end = buf[..valid]
-        .iter()
-        .position(|b| (*b < 0x20 && !matches!(*b, b'\t' | b'\n' | 0x0c | b'\r')) || *b == 0x7f)
-        .unwrap_or(valid);
-    &buf[..end]
 }
 
 /// Detail of a request whose headers announce a body (`content-length` above 0 or
@@ -469,10 +494,16 @@ fn typed_head_pairs<'a>(
                         .is_some_and(|r| r.first() == Some(&b'/')))
         })
     };
+    // The names of cookies are case-sensitive, also where they are validated.
     let declared = |loc: ParamIn, name: &[u8]| {
-        op.params
-            .iter()
-            .any(|p| p.location == loc && p.name.as_bytes().eq_ignore_ascii_case(name))
+        op.params.iter().any(|p| {
+            p.location == loc
+                && if loc == ParamIn::Cookie {
+                    p.name.as_bytes() == name
+                } else {
+                    p.name.as_bytes().eq_ignore_ascii_case(name)
+                }
+        })
     };
     let mut q: Vec<Pair<'a>> = free
         .iter()
@@ -557,12 +588,170 @@ fn eval_rules(
     set: &RulesSet,
     selection: &RuleSelection,
     fields: &RequestFields<'_>,
+    exclusions: Option<&dyn FieldExclusions>,
     state: &mut ScanState,
     budget: &mut ScanBudget,
 ) -> (Findings, Result<(), EvalError>) {
     let mut out = Findings::new();
-    let r = set.evaluate(selection, fields, state, budget, &mut out);
+    let r = set.evaluate_with(selection, fields, exclusions, state, budget, &mut out);
     (out, r)
+}
+
+/// The exclusions of the policy whose operations and paths match the request; `None` when no
+/// exclusion does.
+fn live_exclusions<'p>(
+    policy: &'p CompiledPolicy,
+    op: Option<&CompiledOperation>,
+    path: Option<&NormalizedPath>,
+) -> Option<LiveExclusions<'p>> {
+    if policy.exclusions.is_empty() {
+        return None;
+    }
+    let live = policy.exclusions.live(&ExclusionContext {
+        operation_id: op.map(|o| o.id.as_str()),
+        path: path.map_or("/", |p| p.canonical.as_str()),
+    });
+    (!live.is_empty()).then_some(live)
+}
+
+/// Marks the findings that exclusions suppress. Matches of the signature rules are left out:
+/// those rules asked for the exclusions while they ran.
+fn exclude_findings(policy: &CompiledPolicy, ctx: &ExclusionContext<'_>, findings: &mut Findings) {
+    let judged = |f: &Finding| {
+        f.rule.as_deref().is_some_and(|r| {
+            policy.signatures.tags(r).is_some() && policy.patches.patch(r).is_none()
+        })
+    };
+    policy.exclusions.apply(
+        findings.iter_mut().filter(|f| !judged(f)),
+        ctx,
+        &|id: &str| policy.patches.tags(id),
+    );
+}
+
+/// The exclusions for the policy's own virtual patches. They act on patches that only count: a
+/// patch that blocks is not switched off by an exclusion.
+struct PatchExclusions<'a> {
+    live: &'a LiveExclusions<'a>,
+    patches: &'a CompiledRules,
+}
+
+impl FieldExclusions for PatchExclusions<'_> {
+    fn suppressed(&self, hit: &FieldHit<'_>) -> Option<Suppressed<'_>> {
+        self.patches
+            .patch(hit.rule)
+            .is_some_and(|p| p.stage == PatchStage::Count)
+            .then(|| self.live.suppressed(hit))
+            .flatten()
+    }
+}
+
+/// The exclusions for head fields. A field that a decoder read out of a query parameter
+/// (`/variables/id` of the parameter `variables`) belongs to that parameter.
+struct HeadExclusions<'a> {
+    live: &'a LiveExclusions<'a>,
+    query: &'a [Arg],
+    decoded: &'a [(String, Vec<u8>)],
+}
+
+impl FieldExclusions for HeadExclusions<'_> {
+    fn suppressed(&self, hit: &FieldHit<'_>) -> Option<Suppressed<'_>> {
+        self.live.suppressed(hit).or_else(|| {
+            let name = hit.field.filter(|_| hit.location == Location::Query)?;
+            let inner = name.strip_prefix('/')?;
+            let decoded = self.decoded.iter().any(|(n, _)| n == name)
+                && !self.query.iter().any(|a| a.name == name.as_bytes());
+            decoded.then(|| {
+                self.live.suppressed(&FieldHit {
+                    field: Some(inner),
+                    ..*hit
+                })
+            })?
+        })
+    }
+}
+
+/// `query.raw` and `uri.raw` hold every query parameter, also those an exclusion names. A rule
+/// that was suppressed in a parameter and then matched one of the two keeps that match only when
+/// it also matches without the parameter.
+fn recheck_raw_query(
+    set: &RulesSet,
+    selection: &RuleSelection,
+    fields: &RequestFields<'_>,
+    exclusions: &dyn FieldExclusions,
+    state: &mut ScanState,
+    budget: &mut ScanBudget,
+    found: &Findings,
+) -> Result<Vec<Finding>, EvalError> {
+    let mut found = found.clone().into_vec();
+    let mut only_excluded: Vec<String> = Vec::new();
+    for f in &found {
+        let raw = f.excluded_by.is_none()
+            && f.field.is_none()
+            && matches!(f.location, Location::Query | Location::Path);
+        let Some(rule) = f.rule.as_deref().filter(|_| raw) else {
+            continue;
+        };
+        let suppressed = |g: &Finding| {
+            g.excluded_by.is_some()
+                && g.location == Location::Query
+                && g.rule.as_deref() == Some(rule)
+        };
+        if !found.iter().any(suppressed) {
+            continue;
+        }
+        let (Some(info), Some(sel)) = (set.rule(rule), selection.only(set, rule)) else {
+            continue;
+        };
+        let keep = |name: &[u8]| {
+            exclusions
+                .suppressed(&FieldHit {
+                    rule,
+                    tags: info.tags,
+                    family: info.family.as_str(),
+                    location: Location::Query,
+                    field: Some(&String::from_utf8_lossy(name)),
+                })
+                .is_none()
+        };
+        let query: Vec<Pair<'_>> = fields
+            .query
+            .iter()
+            .filter(|p| keep(p.name))
+            .copied()
+            .collect();
+        let raw_query = fields.query_raw.unwrap_or(b"");
+        budget.charge(raw_query.len() as u64, 0)?;
+        let kept: Vec<&[u8]> = raw_query
+            .split(|b| *b == b'&')
+            .filter(|part| parse_args(part, 1).is_ok_and(|a| a.iter().all(|a| keep(&a.name))))
+            .collect();
+        let raw_query = kept.join(&b'&');
+        let mut uri = fields.path_raw.unwrap_or(b"").to_vec();
+        uri.push(b'?');
+        uri.extend_from_slice(&raw_query);
+        let rest = RequestFields {
+            query: &query,
+            query_raw: Some(&raw_query),
+            uri_raw: Some(&uri),
+            ..*fields
+        };
+        let mut fresh = ScanState::new();
+        fresh.set_match_metadata(false);
+        let (again, r) = eval_rules(set, &sel, &rest, None, &mut fresh, budget);
+        r?;
+        if again.is_empty() {
+            state.unfire(set, rule);
+            only_excluded.push(rule.to_owned());
+        }
+    }
+    found.retain(|f| {
+        f.excluded_by.is_some()
+            || f.field.is_some()
+            || !matches!(f.location, Location::Query | Location::Path)
+            || !f.rule.as_ref().is_some_and(|r| only_excluded.contains(r))
+    });
+    Ok(found)
 }
 
 /// Findings of the policy's own virtual patches, without expired ones, and whether one of them
@@ -623,10 +812,6 @@ pub struct Transaction {
     body_raw: Option<Vec<u8>>,
     body_copy: Option<Vec<u8>>,
     body_media: Option<MediaType>,
-    /// The body is `text/plain` with no charset or a UTF-8 one and no matched operation declares
-    /// the body's types: at the end of the body it is sniffed for JSON
-    /// ([`Transaction::text_plain_body`]).
-    text_plain_sniff: bool,
     view: Option<ViewFacts>,
     client_geo: fastwaf_core::ClientGeo,
     client_ja4: Option<fastwaf_core::Ja4>,
@@ -676,6 +861,8 @@ pub struct Transaction {
     patch_selection: Option<RuleSelection>,
     /// The binding reference: the route part of rate-limit keys.
     route_key: Option<Arc<str>>,
+    /// See [`Transaction::set_route_kind`].
+    route_kind: Option<RouteKind>,
     rate_limit: Option<RateLimitHit>,
     verdict: Option<Verdict>,
     /// Context of a hard reason recorded where it was decided (static, protocol, header and
@@ -755,7 +942,6 @@ impl Transaction {
             body_raw: None,
             body_copy: None,
             body_media: None,
-            text_plain_sniff: false,
             view: None,
             static_rule: None,
             skip_inspection: false,
@@ -789,6 +975,7 @@ impl Transaction {
             patch_state: ScanState::new(),
             patch_selection: None,
             route_key: None,
+            route_kind: None,
             rate_limit: None,
             verdict: None,
             hard_ctx: None,
@@ -894,6 +1081,13 @@ impl Transaction {
     /// count per. Without it every request of the policy counts as one route.
     pub fn set_route_key(&mut self, key: Arc<str>) {
         self.route_key = Some(key);
+    }
+
+    /// Sets the kind of the route, when it is known. gRPC media types are accepted on a
+    /// `GRPCRoute`; on an `HTTPRoute` without gRPC inspection they are types without a parser
+    /// like any other. Before the head.
+    pub fn set_route_kind(&mut self, kind: Option<RouteKind>) {
+        self.route_kind = kind;
     }
 
     /// Match metadata on findings (contract §15.12.3), on by default; off only for
@@ -1479,7 +1673,20 @@ impl Transaction {
             let pairs = all_head_pairs(&self.query, &self.cookies, head, self.path.as_ref());
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
-            eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget)
+            let live = live_exclusions(policy, None, self.path.as_ref());
+            let judge = live.as_ref().map(|live| PatchExclusions {
+                live,
+                patches: &policy.patches,
+            });
+            let judge = judge.as_ref().map(|j| j as &dyn FieldExclusions);
+            eval_rules(
+                set,
+                sel,
+                &fields,
+                judge,
+                &mut self.patch_state,
+                &mut self.budget,
+            )
         };
         let blocked = self.take_patch_findings(policy, found);
         if let Err(e) = r {
@@ -1526,9 +1733,25 @@ impl Transaction {
             }
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
-            eval_rules(set, sel, &fields, &mut self.sig_state, &mut self.budget)
+            let live = live_exclusions(policy, op, self.path.as_ref());
+            let judge = live.as_ref().map(|live| HeadExclusions {
+                live,
+                query: &self.query,
+                decoded: &self.decoded_query,
+            });
+            let judge = judge.as_ref().map(|j| j as &dyn FieldExclusions);
+            let (state, budget) = (&mut self.sig_state, &mut self.budget);
+            match (eval_rules(set, sel, &fields, judge, state, budget), judge) {
+                ((found, Ok(())), Some(j)) => {
+                    match recheck_raw_query(set, sel, &fields, j, state, budget, &found) {
+                        Ok(kept) => (kept, Ok(())),
+                        Err(e) => (found.into_vec(), Err(e)),
+                    }
+                }
+                ((found, r), _) => (found.into_vec(), r),
+            }
         };
-        self.findings.extend(found.into_vec());
+        self.findings.extend(found);
         if let Err(e) = r {
             self.eval_error(&e);
             return true;
@@ -1637,10 +1860,22 @@ impl Transaction {
             multipart_part_headers: &header_pairs,
             ..RequestFields::default()
         };
+        let live = live_exclusions(&policy, self.matched_operation(), self.path.as_ref());
         let mut patch_result = (Findings::new(), Ok(()));
         if let Some((set, sel)) = policy.patches.parts() {
             let sel = self.patch_selection.as_ref().unwrap_or(sel);
-            patch_result = eval_rules(set, sel, &fields, &mut self.patch_state, &mut self.budget);
+            let judge = live.as_ref().map(|live| PatchExclusions {
+                live,
+                patches: &policy.patches,
+            });
+            patch_result = eval_rules(
+                set,
+                sel,
+                &fields,
+                judge.as_ref().map(|j| j as &dyn FieldExclusions),
+                &mut self.patch_state,
+                &mut self.budget,
+            );
         }
         let mut sig_result = (Findings::new(), Ok(()));
         if !skip_sigs
@@ -1657,7 +1892,14 @@ impl Transaction {
             } else {
                 fields
             };
-            sig_result = eval_rules(set, sel, &sig_fields, &mut self.sig_state, &mut self.budget);
+            sig_result = eval_rules(
+                set,
+                sel,
+                &sig_fields,
+                live.as_ref().map(|l| l as &dyn FieldExclusions),
+                &mut self.sig_state,
+                &mut self.budget,
+            );
         }
         drop(sig_free);
         drop(sig_names);
@@ -1751,7 +1993,13 @@ impl Transaction {
         self.view = Some(view);
     }
 
-    /// Step 8: exclusions suppress findings (kept with `excludedBy`).
+    fn matched_operation(&self) -> Option<&CompiledOperation> {
+        let api = self.policy.as_ref()?.api.as_ref()?;
+        api.operations.get(self.operation?)
+    }
+
+    /// Step 8: exclusions suppress findings (kept with `excludedBy`). The signature rules asked
+    /// for their exclusions while they ran.
     fn step8_exclusions(&mut self) {
         let Some(policy) = self.policy.clone() else {
             return;
@@ -1759,12 +2007,7 @@ impl Transaction {
         if policy.exclusions.is_empty() || self.findings.is_empty() {
             return;
         }
-        let op = self
-            .policy
-            .as_ref()
-            .and_then(|p| p.api.as_ref())
-            .and_then(|a| a.operations.get(self.operation?))
-            .map(|o| o.id.clone());
+        let op = self.matched_operation().map(|o| o.id.clone());
         let path = self
             .path
             .as_ref()
@@ -1773,15 +2016,32 @@ impl Transaction {
             operation_id: op.as_deref(),
             path: &path,
         };
-        let tags = |id: &str| {
-            policy
-                .signatures
-                .tags(id)
-                .or_else(|| policy.patches.tags(id))
-        };
-        policy
-            .exclusions
-            .apply(self.findings.iter_mut(), &ctx, &tags);
+        exclude_findings(&policy, &ctx, &mut self.findings);
+        self.next_query_issue(&policy, &ctx);
+    }
+
+    /// Of all parameters with an invalid escape only the first is reported. When an exclusion
+    /// suppressed that one, the next parameter it does not name is reported too.
+    fn next_query_issue(&mut self, policy: &CompiledPolicy, ctx: &ExclusionContext<'_>) {
+        let mut reported = self
+            .findings
+            .iter()
+            .filter(|f| f.rule.as_deref() == Some(QUERY_INVALID_ESCAPE))
+            .peekable();
+        if reported.peek().is_none() || reported.any(|f| f.excluded_by.is_none()) {
+            return;
+        }
+        let live = policy.exclusions.live(ctx);
+        let next = self.query.iter().filter(|a| a.malformed).find_map(|a| {
+            let name = String::from_utf8_lossy(&a.name);
+            live.suppressed(&issue_hit(QUERY_INVALID_ESCAPE, Location::Query, &name))
+                .is_none()
+                .then(|| name.into_owned())
+        });
+        if let Some(name) = next {
+            self.findings
+                .push(issue_finding(QUERY_INVALID_ESCAPE, Location::Query, &name));
+        }
     }
 
     fn finish_body_phase(&mut self) -> Step {
@@ -1858,7 +2118,7 @@ impl Transaction {
             .filter(|a| a.malformed)
             .map(|a| {
                 (
-                    "query.invalidEscape",
+                    QUERY_INVALID_ESCAPE,
                     String::from_utf8_lossy(&a.name).into_owned(),
                 )
             })
@@ -2117,19 +2377,20 @@ impl Transaction {
         let declares_types = op_ref
             .and_then(|(_, op)| op.body.as_ref())
             .is_some_and(|b| !b.content.is_empty());
-        self.text_plain_sniff = !declares_types
-            && media
-                .as_ref()
-                .is_some_and(|m| m.main == "text" && m.sub == "plain" && m.charset_is_utf8());
+        // The list of a policy decides about gRPC types as about every other.
+        let stray_grpc = self.route_kind == Some(RouteKind::HttpRoute)
+            && ir.body.allowed_content_types.is_empty()
+            && media.as_ref().is_some_and(MediaType::is_grpc);
         if !declares_types
             && self.decoders.is_empty()
             && let Some(range) = media.as_ref().and_then(MediaType::as_range)
-            && !policy
-                .allowed_content_types
-                .iter()
-                .any(|r| r.matches(&range))
+            && (stray_grpc
+                || !policy
+                    .allowed_content_types
+                    .iter()
+                    .any(|r| r.matches(&range)))
         {
-            if self.strict_parsing() {
+            if self.strict_parsing() && !stray_grpc {
                 self.set_hard(Reason::ContentTypeMismatch, 415, CT_NOT_ALLOWED);
                 return Some(self.done());
             }
@@ -2752,13 +3013,15 @@ impl Transaction {
                 }
                 self.ndjson_invalid = true;
                 if !nd.invalid_reported {
-                    nd.invalid_reported = true;
                     if self.parse_issues(
                         Location::Body,
-                        vec![("ndjson.invalidLine", format!("/{index}"))],
+                        vec![(NDJSON_INVALID_LINE, format!("/{index}"))],
                     ) {
                         return false;
                     }
+                    nd.invalid_reported = self.findings.iter().any(|f| {
+                        f.rule.as_deref() == Some(NDJSON_INVALID_LINE) && f.excluded_by.is_none()
+                    });
                 }
                 self.ndjson_text(index, line);
                 true
@@ -2772,19 +3035,11 @@ impl Transaction {
     }
 
     /// A line that did not parse: its text, and with JSON string escapes decoded, as free-text
-    /// fields `/<index>` (see [`Transaction::other_body`]).
+    /// fields `/<index>` (see [`Transaction::free_text`]).
     fn ndjson_text(&mut self, index: u32, line: &[u8]) {
-        let text = text_prefix(line);
-        if text.is_empty() {
-            return;
-        }
-        let name = format!("/{index}");
-        let unescaped = crate::json::unescaped(text);
-        self.body_text.push((name.clone(), text.to_vec()));
-        if let Some(u) = unescaped {
-            self.body_text.push((name, u));
-        }
+        self.free_text(&format!("/{index}"), line, false);
     }
+
     fn feed_body(&mut self, data: &[u8]) -> bool {
         let Some(policy) = self.policy.clone() else {
             return true;
@@ -2922,10 +3177,8 @@ impl Transaction {
                         .is_some_and(|m| is_xml_media(&m.main, &m.sub))
                 {
                     self.xml_body(&policy, buf);
-                } else if raw_text && self.text_plain_sniff {
-                    self.text_plain_body(&policy, buf);
                 } else {
-                    self.other_body(buf, raw_text);
+                    self.other_body(&policy, buf, raw_text);
                 }
             }
             BodyParser::Multipart { mut parser, schema } => {
@@ -3041,59 +3294,85 @@ impl Transaction {
         self.body_free = val.take_free_text();
     }
 
-    /// A body without a structured parser: the raw body for `body.raw` (text types), and its
-    /// text as one free-text field `""` (the whole body for text types, otherwise
-    /// [`text_prefix`]). When the text has JSON string escapes, a second free-text field `""`
-    /// holds it with the escapes decoded ([`json::unescaped`]): a backend that parses the body
-    /// as JSON whatever its content type sees the decoded values.
-    fn other_body(&mut self, buf: Vec<u8>, text_type: bool) {
-        let declared_text = text_type && self.body_media.is_some();
-        let text: &[u8] = if declared_text {
-            &buf
-        } else {
-            text_prefix(&buf)
-        };
-        if !text.is_empty() {
-            let unescaped = crate::json::unescaped(text);
-            self.body_text.push((String::new(), text.to_vec()));
-            if let Some(u) = unescaped {
-                self.body_text.push((String::new(), u));
+    /// A body without a parser of its own, or without a `Content-Type`.
+    ///
+    /// When the whole body is one JSON object or array that parses within `limits.json`, without
+    /// duplicate keys or keys equal under case folding, its keys and values are inspected as for
+    /// `application/json`, whatever the type says. UTF-16, UTF-32, a byte order mark, invalid
+    /// UTF-8 and control bytes are accepted, as many JSON parsers do. Every other body is free text
+    /// ([`Transaction::free_text`]); so is a body whose bytes and charset leave room for another
+    /// reading. A failed attempt adds no finding and no error of its own; only the scan budget
+    /// stays hard, as everywhere.
+    ///
+    /// `body.raw` holds the body of a text type, and one without a type when it is UTF-8.
+    fn other_body(&mut self, policy: &CompiledPolicy, buf: Vec<u8>, text_type: bool) {
+        let utf8 = self
+            .body_media
+            .as_ref()
+            .is_none_or(MediaType::charset_is_utf8);
+        let mut parsed = false;
+        let mut exact = false;
+        let wide = text_runs::decode_wide(&buf);
+        if let Some(json) = text_runs::maybe_json(wide.as_deref().unwrap_or(&buf)) {
+            if !self.charge(json.len()) {
+                return;
+            }
+            let text = String::from_utf8_lossy(json);
+            let mut free = self.sniff_json(policy, text.as_bytes());
+            exact = free.is_some() && utf8 && wide.is_none() && matches!(text, Cow::Borrowed(_));
+            if free.is_none() && !text_runs::is_clean(json) {
+                if !self.charge(json.len()) {
+                    return;
+                }
+                let text = text_runs::without_noise(json, Some(b' '), false);
+                free = self.sniff_json(policy, &text);
+            }
+            if let Some(free) = free {
+                self.body_free = free;
+                parsed = true;
             }
         }
-        if text_type && (declared_text || std::str::from_utf8(&buf).is_ok()) {
+        let whole = text_type && self.body_media.is_some();
+        if !exact {
+            self.free_text("", &buf, whole);
+        }
+        if let Some(w) = wide.filter(|_| !parsed) {
+            self.free_text("", &w, true);
+        }
+        if whole || text_type && std::str::from_utf8(&buf).is_ok() {
             self.body_raw = Some(buf);
         }
     }
 
-    /// A `text/plain` body that no operation declares, with no charset or a UTF-8 one (browser
-    /// beacons and other CORS-simple requests often carry JSON as `text/plain`). When the whole
-    /// decoded body is one JSON object or array that parses within `limits.json`, without
-    /// duplicate keys or keys equal under case folding, its keys and values are inspected as
-    /// for `application/json`, and `body.raw` still holds the whole body. Every other body (not
-    /// JSON, a scalar, a JSON or schema limit, a duplicate or case-variant key) is inspected as
-    /// free text like any other text body ([`Transaction::other_body`]); a failed sniff adds no
-    /// finding and never a `parse_error` or `limit_exceeded` of its own. Only the scan budget
-    /// stays hard, as everywhere.
-    fn text_plain_body(&mut self, policy: &CompiledPolicy, buf: Vec<u8>) {
-        let structured = buf
-            .iter()
-            .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
-            .is_some_and(|b| matches!(b, b'{' | b'['));
-        if structured {
-            if !self.charge(buf.len()) {
-                return;
-            }
-            if let Some(free) = self.sniff_json(policy, &buf) {
-                self.body_free = free;
-                self.body_raw = Some(buf);
-                return;
+    /// Adds the text of `buf` as free-text fields `name`: its [`text_runs::text`], and with
+    /// `whole` also `buf` itself (only that when it is long). When a reading has JSON string
+    /// escapes, one more field holds it with the escapes decoded ([`crate::json::unescaped`]):
+    /// a backend that parses the body as JSON sees the decoded values.
+    fn free_text(&mut self, name: &str, buf: &[u8], whole: bool) {
+        if !self.charge(buf.len()) {
+            return;
+        }
+        let mut found = if whole && buf.len() > text_runs::MANY_READINGS {
+            text_runs::Text::default()
+        } else {
+            text_runs::text(buf)
+        };
+        if whole && !found.readings.iter().any(|t| t == buf) {
+            found.readings.insert(0, buf.to_vec());
+        }
+        for text in found.readings.into_iter().filter(|t| !t.is_empty()) {
+            let unescaped = crate::json::unescaped(&text);
+            self.body_text.push((name.to_owned(), text));
+            if let Some(u) = unescaped {
+                self.body_text.push((name.to_owned(), u));
             }
         }
-        self.other_body(buf, true);
+        let strings = found.strings.into_iter().map(|s| (name.to_owned(), s));
+        self.body_text.extend(strings);
     }
 
     /// The free-text set of `buf` parsed as JSON without a schema, or `None` when it does not
-    /// parse cleanly ([`Transaction::text_plain_body`]).
+    /// parse cleanly ([`Transaction::other_body`]).
     fn sniff_json(&self, policy: &CompiledPolicy, buf: &[u8]) -> Option<FreeTextSet> {
         let j = &policy.ir.limits.json;
         let limits = JsonLimits {
@@ -3333,8 +3612,9 @@ impl Transaction {
     /// Records decoding problems of a query string, form body or XML body (invalid percent
     /// escapes, invalid UTF-8 after decoding, ill-formed XML). In strict parsing the first one
     /// is a hard `parse_error` and true is returned; otherwise each distinct code is one scored
-    /// normalization finding (warning, 3; [`Reason::ParseError`] when it dominates) and the
-    /// leniently decoded fields are still inspected.
+    /// normalization finding (warning, 3; [`Reason::ParseError`] when it dominates), for the
+    /// first field that no exclusion names, and the leniently decoded fields are still
+    /// inspected.
     fn parse_issues(&mut self, location: Location, issues: Vec<(&'static str, String)>) -> bool {
         let Some((code, _)) = issues.first() else {
             return false;
@@ -3343,29 +3623,28 @@ impl Transaction {
             self.set_hard(Reason::ParseError, 400, code);
             return true;
         }
-        let mut seen: Vec<&'static str> = Vec::new();
+        let policy = self.policy.clone();
+        // The operation is not known yet when the query is parsed; step 8 looks at it.
+        let live = policy
+            .as_ref()
+            .filter(|_| location == Location::Body)
+            .and_then(|p| live_exclusions(p, self.matched_operation(), self.path.as_ref()));
         for (code, field) in issues {
-            if seen.contains(&code) {
-                continue;
-            }
-            seen.push(code);
-            self.findings.push(Finding {
-                kind: FindingKind::Normalization,
-                rule: Some(code.to_owned()),
-                family: Some("protocol".to_owned()),
-                paranoia: Some(1),
-                class: None,
-                keyword: None,
-                score: PARSE_ISSUE_SCORE,
-                counted: true,
-                location,
-                field: Some(field.chars().take(512).collect()),
-                transforms: Vec::new(),
-                excluded_by: None,
-                severity: None,
-                above_blocking_paranoia: false,
-                match_meta: None,
+            let excluded_by = live
+                .as_ref()
+                .and_then(|l| l.suppressed(&issue_hit(code, location, &field)))
+                .map(|s| s.label.to_owned());
+            let seen = self.findings.iter().any(|f| {
+                f.location == location
+                    && f.rule.as_deref() == Some(code)
+                    && f.excluded_by.is_some() == excluded_by.is_some()
             });
+            if !seen {
+                self.findings.push(Finding {
+                    excluded_by,
+                    ..issue_finding(code, location, &field)
+                });
+            }
         }
         false
     }
@@ -3373,9 +3652,8 @@ impl Transaction {
     /// Validates a parsed multipart body as one object keyed by part name: text fields are
     /// coerced like form fields, JSON parts are tokenized into the same validator (so their
     /// pointers are `/<part>/...`), file parts count as empty strings; repeated names form an
-    /// array. Exposes file names and part headers as rule targets, and the leading text
-    /// ([`text_prefix`]) of field-like file parts ([`Part::field_like`]) as a free-text field
-    /// `/<part>`.
+    /// array. Exposes file names and part headers as rule targets, and the text
+    /// of field-like file parts ([`Part::field_like`]) as free-text fields `/<part>`.
     fn multipart_body(
         &mut self,
         policy: &Arc<CompiledPolicy>,
@@ -3415,11 +3693,7 @@ impl Transaction {
                 self.multipart_headers.push((p.name.clone(), h.clone()));
             }
             if p.field_like {
-                let text = text_prefix(&p.data);
-                if !text.is_empty() {
-                    self.body_text
-                        .push((pointer_segment(&p.name), text.to_vec()));
-                }
+                self.free_text(&pointer_segment(&p.name), &p.data, false);
             }
         }
         let empty = CompiledSchemas::default();

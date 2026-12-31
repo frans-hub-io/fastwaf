@@ -40,6 +40,7 @@ pub mod policy;
 pub mod ratelimit;
 pub mod schema;
 pub mod statics;
+mod text_runs;
 pub mod vendor_cookies;
 pub mod xml;
 

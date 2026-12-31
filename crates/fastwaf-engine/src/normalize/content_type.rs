@@ -1,7 +1,8 @@
 //! `Content-Type` parsing (FW-R22, contract §4.6).
 //!
 //! The media type is compared case-insensitively after parsing, and the body parser is the one
-//! the declared type selects; bodies are never sniffed. JSON and form bodies must be UTF-8: a
+//! the declared type selects. A body without a parser of its own is inspected as JSON when it is
+//! JSON, otherwise as text. JSON and form bodies must be UTF-8: a
 //! `charset` other than `utf-8`/`us-ascii` is refused (`parse_error`), which closes the UTF-7
 //! and UTF-16 re-interpretation differences.
 
@@ -10,7 +11,7 @@ use fastwaf_core::MediaRange;
 /// The parser a media type selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyKind {
-    /// `application/json` and every `*/*+json`.
+    /// `application/json`, every `*/*+json` and `application/x-amz-json-*`.
     Json,
     /// `application/x-www-form-urlencoded`.
     Form,
@@ -196,7 +197,10 @@ impl MediaType {
 
     /// The parser this type selects.
     pub fn kind(&self) -> BodyKind {
-        if self.sub == "json" || self.sub.ends_with("+json") {
+        let json = self.sub == "json"
+            || self.sub.ends_with("+json")
+            || self.main == "application" && self.sub.starts_with("x-amz-json-");
+        if json {
             BodyKind::Json
         } else if self.main == "application" && self.sub == "x-www-form-urlencoded" {
             BodyKind::Form
@@ -209,6 +213,12 @@ impl MediaType {
         } else {
             BodyKind::Other
         }
+    }
+
+    /// True for the gRPC types without a parser (`application/grpc`, `application/grpc+proto`,
+    /// `application/grpc-web`).
+    pub fn is_grpc(&self) -> bool {
+        self.main == "application" && self.sub.starts_with("grpc") && self.kind() == BodyKind::Other
     }
 
     /// True when the charset is absent or UTF-8 compatible (`utf-8`, `utf8`, `us-ascii`).

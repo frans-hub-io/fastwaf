@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use fastwaf_core::{Decoded, InspectError, Reason, RequestHead, TxView};
 use fastwaf_ir::BodyMode;
-use fastwaf_rules::{Pair, RequestFields, ScanBudget};
+use fastwaf_rules::{FieldExclusions, Pair, RequestFields, ScanBudget};
 
-use super::{Transaction, eval_rules};
+use super::{PatchExclusions, Transaction, eval_rules, live_exclusions};
 use crate::normalize::MediaType;
 use crate::policy::CompiledPolicy;
 
@@ -196,10 +196,17 @@ impl Transaction {
                 body_free_text: &pairs,
                 ..RequestFields::default()
             };
+            let live = live_exclusions(&policy, self.matched_operation(), self.path.as_ref());
             if let Some((set, sel)) = policy.patches.parts() {
                 self.patch_state.reset();
                 let sel = self.patch_selection.as_ref().unwrap_or(sel);
-                let (found, r) = eval_rules(set, sel, &f, &mut self.patch_state, &mut self.budget);
+                let judge = live.as_ref().map(|live| PatchExclusions {
+                    live,
+                    patches: &policy.patches,
+                });
+                let judge = judge.as_ref().map(|j| j as &dyn FieldExclusions);
+                let (state, budget) = (&mut self.patch_state, &mut self.budget);
+                let (found, r) = eval_rules(set, sel, &f, judge, state, budget);
                 if self.take_patch_findings(&policy, found) {
                     return false;
                 }
@@ -213,7 +220,9 @@ impl Transaction {
                     (policy.signatures.rule_set(), policy.signatures.selection())
             {
                 self.sig_state.reset();
-                let (found, r) = eval_rules(set, sel, &f, &mut self.sig_state, &mut self.budget);
+                let judge = live.as_ref().map(|l| l as &dyn FieldExclusions);
+                let (state, budget) = (&mut self.sig_state, &mut self.budget);
+                let (found, r) = eval_rules(set, sel, &f, judge, state, budget);
                 self.findings.extend(found.into_vec());
                 if let Err(e) = r {
                     self.eval_error(&e);

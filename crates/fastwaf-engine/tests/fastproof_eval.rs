@@ -685,14 +685,20 @@ fn exclusion_without_wildcard_still_needs_the_exact_index() {
     let base = policy();
     let (_, tx) = json(&base, "/notes", &notes_body());
     let rules = rule_ids(&tx);
-    for (field, all) in [
-        ("/body/1/error/message", true),
-        ("/body/2/error/message", false),
+    for (field, other) in [
+        ("/body/1/error/message", "/2/error/message"),
+        ("/body/2/error/message", "/1/error/message"),
     ] {
         let p = policy_with(|ir| ir.exclusions.push(exclusion(rules.clone(), &[field])));
-        let (_, tx) = json(&p, "/notes", &notes_body());
-        let (done, total) = excluded(&tx);
-        assert!(total > 0);
-        assert_eq!(done == total, all, "{field}: {:?}", tx.findings());
+        let (v, tx) = json(&p, "/notes", &notes_body());
+        assert_eq!(v.action, Action::Block, "{field}");
+        let mut kept: Vec<_> = tx
+            .findings()
+            .iter()
+            .filter(|f| f.excluded_by.is_none())
+            .filter_map(|f| f.field.as_deref())
+            .collect();
+        kept.dedup();
+        assert_eq!(kept, [other], "{field}: {:?}", tx.findings());
     }
 }
