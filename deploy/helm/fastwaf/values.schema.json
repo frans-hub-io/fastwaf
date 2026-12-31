@@ -1129,7 +1129,18 @@
         "changes": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"approvalValidHours": {"type": "integer", "minimum": 1, "maximum": 168}}
+          "properties": {
+            "approvalValidHours": {"type": "integer", "minimum": 1, "maximum": 168},
+            "approvalLoginMinutes": {"type": "integer", "minimum": 0, "maximum": 1440}
+          }
+        },
+        "session": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "idleMinutes": {"type": "integer", "minimum": 1, "maximum": 1440},
+            "absoluteHours": {"type": "integer", "minimum": 1, "maximum": 168}
+          }
         },
         "networkPolicy": {
           "type": "object",

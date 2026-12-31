@@ -415,8 +415,12 @@ console:
     mappings: []
   signing:
     existingSecret: ""
+  session:
+    idleMinutes: 30
+    absoluteHours: 8
   changes:
     approvalValidHours: 24
+    approvalLoginMinutes: 60
   networkPolicy:
     ingressFrom: []
     databaseEgress: []

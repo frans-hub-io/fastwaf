@@ -1007,7 +1007,8 @@ notAfter.
 {{- end -}}
 {{- $_ := set $events "payloadKeys" $keys -}}
 {{- end -}}
-{{- $auth := dict "accessNamespace" $c.namespace -}}
+{{- $session := $c.session | default dict -}}
+{{- $auth := dict "accessNamespace" $c.namespace "session" (dict "idleMinutes" (int (dig "idleMinutes" 30 $session)) "absoluteHours" (int (dig "absoluteHours" 8 $session))) -}}
 {{- if $c.oidc.issuerUrl -}}
 {{- $_ := set $auth "oidc" (dict "issuerUrl" $c.oidc.issuerUrl "clientId" $c.oidc.clientId "clientSecretFile" "/etc/fastwaf/oidc/client-secret") -}}
 {{- end -}}
@@ -1026,7 +1027,7 @@ notAfter.
   "logFormat" "json"
   "controller" (dict "mergeVersionCheck" true)
   "collector" (dict "globalEventsPerSecond" (int $c.ingest.globalEventsPerSecond) "payloadBytesPerMinute" (include "fastwaf.bytes" ($c.ingest.payloadBytesPerMinute | default "1Mi") | int64))
-  "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvalValidHours" (int $c.changes.approvalValidHours))
+  "changes" (dict "git" (dict "requireProtectedBranch" $c.git.requireProtectedBranch "mappings" $c.git.mappings) "approvalValidHours" (int $c.changes.approvalValidHours) "approvalLoginMinutes" (int (dig "approvalLoginMinutes" 60 $c.changes)))
   "hub" (dict "staleAfterMinutes" (int $c.hub.staleAfterMinutes))
   "siem" (dict "destinations" $siem)
 -}}

@@ -664,6 +664,9 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `console.federation.intervalSeconds` / `events` | `300` / `true` | time between reports; also send recent events, with masked addresses |
 | `console.signing.existingSecret` | `""` | Secret with key `key.pem` (Ed25519 private key, PKCS#8 PEM) that signs approved changes; empty: change approval is off |
 | `console.changes.approvalValidHours` | `24` | hours an approved change may be applied, 1 to 168 |
+| `console.changes.approvalLoginMinutes` | `60` | a person approves a change only within this time after signing in, 0 to 1440; `0` turns this off |
+| `console.session.idleMinutes` | `30` | a session without a request ends after this time, 1 to 1440 |
+| `console.session.absoluteHours` | `8` | a session ends after this time in any case, 1 to 168 |
 | `console.git.mappings` | `[]` | repositories of the policies, for links |
 | `console.networkPolicy.ingressFrom` | `[]` (required when `networkPolicy.enabled`) | peers allowed on 8080 (your Gateway pods) |
 | `console.networkPolicy.databaseEgress` / `extraEgress` | `[]` | egress rules to PostgreSQL and GreptimeDB; other egress (OIDC issuer, hub console) |
