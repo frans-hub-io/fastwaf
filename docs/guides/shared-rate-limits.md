@@ -51,7 +51,8 @@ The values apply to the shared data plane and to the proxies of FastWAF's own Ga
 ## When the server does not answer
 
 Each pod waits at most `timeoutMillis` (default 20) and then counts on its own until the server answers again. Requests
-are not refused because the server is down.
+are not refused because the server is down. An answer that is too long, or that the limit cannot have, such as a wait longer
+than its period and burst, counts as no answer.
 
 After failures a pod reads the password and the CA certificate again, so a rotated Secret needs no restart. Keep the old
 password valid on the server for a few minutes, until the new Secret has reached every pod.

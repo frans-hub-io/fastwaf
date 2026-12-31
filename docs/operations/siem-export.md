@@ -35,7 +35,7 @@ networkPolicy:
 | `endpoint` | | `host:port` for syslog, an `https` URL otherwise; redirects are not followed |
 | `format` | `ecs` | `ecs` (Elastic Common Schema 8.17) or `ocsf` (OCSF 1.3, class HTTP Activity with the security control profile) |
 | `events` | `blocks` | `blocks`: blocks, and what monitor or shadow mode would have blocked; `all`: every audited decision |
-| `clientIp` | `full` | `full`, `truncated` (/24 or /48 network), `none` |
+| `clientIp` | `full` | `full`, `truncated` (/24 or /48 network), `none`; also applied where the address is part of the host, the path or the operation |
 | `existingSecret` | | Secret in the release namespace: `token` for `splunkHec` (required) and `webhook` (sent as a bearer token), `ca.crt` with `customCa`, `tls.crt` and `tls.key` with `clientCertificate` |
 | `customCa` | `false` | trust only the CA in the Secret instead of the public roots |
 | `clientCertificate` | `false` | syslog: present the client certificate in the Secret |
@@ -53,6 +53,9 @@ matched rules (id, family, severity, part of the request) and the rule set versi
 
 Never sent: header values, cookies and their names, query strings, bodies, matched text, field names, encrypted payload
 snippets. The exporter copies a fixed list of fields; what is not on the list cannot leave the pod.
+
+Characters of a request that end a line or start a terminal sequence, such as U+0085 and U+2028, are written as
+`\u0085` and `\u2028`.
 
 - **Syslog** is RFC 5424 with octet counting (RFC 5425), facility 13, `APP-NAME` `fastwaf`, `MSGID` `decision`, severity
   4 for blocks, 5 for would-be blocks, 6 otherwise. The message is the JSON event.

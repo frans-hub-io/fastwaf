@@ -168,8 +168,17 @@ Traffic protection never stops. When a license expires (after the grace period):
 
 A broken, deleted or invalid license Secret after a valid license was seen is treated like an expiry: it freezes, it does
 not drop protection. The controller keeps a copy of the last valid license for that and checks its signature again on
-every evaluation. A clock moved backwards is detected using a recorded high-water mark of observed time; licensing
-time keeps advancing from that mark and never falls behind the API server's timestamps on the license objects.
+every evaluation.
+
+The same holds when the controller starts and the Kubernetes API does not answer every read: while it cannot tell which
+cluster it runs in, or has not read what it stored about the license, accepted Enterprise settings keep applying, and new
+ones wait. The log names the reason; for the cluster it is the license state `invalid(clusterUnknown)`. The next pass
+reads again.
+
+A clock moved backwards is detected using a recorded high-water mark of observed time; licensing time keeps advancing
+from that mark and never falls behind the API server's timestamps on the license objects. When a node clock was far
+ahead, the mark stays there and a valid license counts as expired. Correct the clock, install the current license, then
+delete ConfigMap `fastwaf-license-state` and restart the controller.
 
 ## Getting a license
 

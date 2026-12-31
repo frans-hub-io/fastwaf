@@ -740,7 +740,7 @@ impl Ctl {
             let api: Api<Namespace> = Api::all(self.client.clone());
             match api.get_opt("kube-system").await {
                 Ok(ns) => {
-                    self.cluster_uid = Some(ns.and_then(|n| n.metadata.uid).unwrap_or_default());
+                    self.cluster_uid = ns.and_then(|n| n.metadata.uid);
                 }
                 Err(e) => {
                     tracing::warn!(error = %short_error(&e), "reading the cluster UID failed; retrying on the next pass");
@@ -1006,19 +1006,16 @@ impl Ctl {
         }
     }
 
-    /// Loads the accepted Enterprise subsets of this namespace once per leadership.
-    async fn load_accepted(&mut self) {
+    /// Loads the accepted Enterprise subsets of this namespace once per leadership. Without them
+    /// settings that apply now would be dropped, so a failed read ends the pass.
+    async fn load_accepted(&mut self) -> anyhow::Result<()> {
         if self.accepted.is_some() {
-            return;
+            return Ok(());
         }
         let lp = ListParams::default().labels(&format!("{LABEL_STATE}={STATE_ACCEPTED_SUBSET}"));
-        let list = match self.state_api().list(&lp).await {
-            Ok(l) => l.items,
-            Err(e) => {
-                tracing::warn!(error = %short_error(&e), "listing accepted Enterprise subsets failed");
-                return;
-            }
-        };
+        let list = self.state_api().list(&lp).await.map_err(|e| {
+            anyhow::anyhow!("listing accepted Enterprise subsets: {}", short_error(&e))
+        })?;
         let mut out = HashMap::new();
         for cm in list {
             let Some(uid) = cm.labels().get(LABEL_POLICY_UID).cloned() else {
@@ -1053,6 +1050,7 @@ impl Ctl {
             );
         }
         self.accepted = Some(out);
+        Ok(())
     }
 
     /// Writes (or deletes) the accepted Enterprise subset of every policy whose current
@@ -1344,7 +1342,7 @@ impl Ctl {
         let live: HashSet<String> = world.policies.iter().map(|p| p.uid.clone()).collect();
         let licensed = ent.freeze || !ent.granted.is_empty();
         if licensed {
-            self.load_accepted().await;
+            self.load_accepted().await?;
         }
         let stored: HashMap<String, EnterpriseSubset> = if licensed {
             self.accepted
