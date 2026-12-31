@@ -12,9 +12,9 @@ use fastwaf_core::{
     MessageSession, Mode, Reason, TxView,
 };
 use fastwaf_ir::FailureMode;
-use fastwaf_rules::{Pair, RequestFields, RuleSelection, ScanBudget, ScanState};
+use fastwaf_rules::{FieldExclusions, Pair, RequestFields, RuleSelection, ScanBudget, ScanState};
 
-use super::{Transaction, eval_rules, patch_findings};
+use super::{PatchExclusions, Transaction, eval_rules, exclude_findings, patch_findings};
 use crate::exclusions::ExclusionContext;
 use crate::policy::CompiledPolicy;
 
@@ -291,11 +291,23 @@ impl MessageInspection {
             ..RequestFields::default()
         };
         let mut failed = false;
+        let ctx = ExclusionContext {
+            operation_id: self.operation.as_deref(),
+            path: &self.path,
+        };
+        let live = policy.exclusions.live(&ctx);
+        let live = (!live.is_empty()).then_some(&live);
         if !pairs.is_empty() {
             if let Some((set, sel)) = policy.patches.parts() {
                 self.patch_state.reset();
                 let sel = self.patch_selection.as_ref().unwrap_or(sel);
-                let (found, r) = eval_rules(set, sel, &scan, &mut self.patch_state, &mut budget);
+                let judge = live.map(|live| PatchExclusions {
+                    live,
+                    patches: &policy.patches,
+                });
+                let judge = judge.as_ref().map(|j| j as &dyn FieldExclusions);
+                let state = &mut self.patch_state;
+                let (found, r) = eval_rules(set, sel, &scan, judge, state, &mut budget);
                 let (found, blocked) = patch_findings(&policy, found);
                 findings.extend(found);
                 if blocked {
@@ -314,26 +326,15 @@ impl MessageInspection {
                 && !self.skip_signatures
             {
                 self.sig_state.reset();
-                let (found, r) = eval_rules(set, sel, &scan, &mut self.sig_state, &mut budget);
+                let judge = live.map(|l| l as &dyn FieldExclusions);
+                let state = &mut self.sig_state;
+                let (found, r) = eval_rules(set, sel, &scan, judge, state, &mut budget);
                 findings.extend(found.into_vec());
                 failed |= r.is_err();
             }
         }
-        if !policy.exclusions.is_empty() && !findings.is_empty() {
-            let tags = |id: &str| {
-                policy
-                    .signatures
-                    .tags(id)
-                    .or_else(|| policy.patches.tags(id))
-            };
-            policy.exclusions.apply(
-                findings.iter_mut(),
-                &ExclusionContext {
-                    operation_id: self.operation.as_deref(),
-                    path: &self.path,
-                },
-                &tags,
-            );
+        if live.is_some() {
+            exclude_findings(&policy, &ctx, &mut findings);
         }
         if self.sensitive {
             for m in findings.iter_mut().filter_map(|f| f.match_meta.as_mut()) {

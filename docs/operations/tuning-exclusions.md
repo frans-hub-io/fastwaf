@@ -34,6 +34,10 @@ not prove that a request is legitimate: many addresses can belong to one attacke
 this field, and whether the application uses the field safely. If all your clients come through one address, fix the
 [client IP](../concepts/client-ip.md) first or use `--min-clients 1`.
 
+A rule reports only the first field it matches, and an excluded one. The number of requests that "would pass" is therefore
+an upper bound: when the same rule also matches another field, the request is still refused. Run `fastwaf tune` again on
+new logs after you added an exclusion.
+
 In a path `{id}` and `{name}` match any one segment: `/api/{id}` covers `/api/search` as well. Compare the pattern with the
 paths shown under it, and write the paths themselves when they are few. Requests to paths with escaped characters, and
 patterns without a fixed part, get no proposal.
@@ -80,6 +84,12 @@ An exclusion needs a `name`, a `comment` (the reason) and:
 - **what to exclude**: at least one of `ruleIds`, `tags` or `families`;
 - **where**: at least one of `operations` (operation ids from the specification), `paths`, or `fields`.
 
+With `fields`, the exclusion takes these fields away from the rules it names, and nothing else: the same rule still finds
+a match in every other field of the same request, wherever that field stands. Without `fields`, the rules are off for the
+whole request on the named paths or operations. The raw query string (rule targets `query.raw` and `uri.raw`) is judged
+without the parameters an exclusion names; the raw body (`body.raw`) is judged as a whole: only `/body`,
+which covers every field of the body, excludes a rule that reads it.
+
 `fields` syntax: `/body/<json-pointer>`, `/query/<name>`, `/headers/<name>`, `/cookies/<name>`, `/path`.
 `paths` are [path patterns](../concepts/path-patterns.md), such as `/orders/{id}/notes`.
 In a body pointer a `*` segment matches any array index: `/body/*/error/message` covers the `error.message` member of every
@@ -106,8 +116,8 @@ that decided the request, named in `policy.name` of the event. The comment is no
 
 One built-in default already works like an exclusion for common browser traffic: the values of well-known vendor
 cookies are not scanned ([Defaults for browser traffic](../concepts/signatures.md#defaults-for-browser-traffic));
-turn it off with `signatures.inspectVendorCookies: true`. A `text/plain` body that is one JSON document is inspected
-as JSON rather than as one string; that is not an exclusion, every finding still scores.
+turn it off with `signatures.inspectVendorCookies: true`. A body that is one JSON document is inspected
+as JSON rather than as one string, whatever its type; that is not an exclusion, every finding still scores.
 
 ## Known false positives of the default profile
 

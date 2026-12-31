@@ -29,7 +29,9 @@
 //! Evaluation order is deterministic: targets in [`TargetKind::ALL`] order, fields in slice
 //! order, groups by transform chain, rules in rule set order. A rule fires at most once per
 //! [`ScanState`] (its first matching field), so the findings of one request are bounded by the
-//! number of rules. Each (field, transform chain) pair is transformed once per call, and chains
+//! number of rules. A match that [`FieldExclusions`] suppress in its field does not count as
+//! firing: it is reported once per rule with `excluded_by`, and the rule still looks at the
+//! other fields. Each (field, transform chain) pair is transformed once per call, and chains
 //! share their common steps (a transform already seen to leave a value unchanged, or already
 //! applied to it, is not run again, but still charged as reading it). Every transform read,
 //! scan and regex call is charged to the budget; work that provably cannot change the result
@@ -45,7 +47,9 @@ use std::time::{Duration, Instant};
 
 use std::sync::Arc;
 
-use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, MatchMeta, Reason};
+use fastwaf_core::{
+    FieldRef, Finding, FindingKind, Findings, InspectError, Location, MatchMeta, Reason,
+};
 use fastwaf_ir::{Family, SignatureIr};
 use regex_automata::{Input, PatternSet, meta};
 
@@ -230,6 +234,51 @@ impl RuleSelection {
             None => false,
         }
     }
+
+    /// This selection narrowed to the rule `id` of `set`; `None` when the rule is not active.
+    pub fn only(&self, set: &CompiledRuleSet, id: &str) -> Option<RuleSelection> {
+        let r = set
+            .index_of(id)
+            .filter(|r| self.owner == set.id && self.is_active(*r))?;
+        let mut active = vec![0; self.active.len()];
+        set_bit(&mut active, r);
+        Some(RuleSelection {
+            owner: self.owner,
+            active,
+            blocking_paranoia: self.blocking_paranoia,
+            unknown_disabled: Vec::new(),
+        })
+    }
+}
+
+/// A match of a rule in one field, before it is reported.
+#[derive(Clone, Copy, Debug)]
+pub struct FieldHit<'a> {
+    /// Rule id.
+    pub rule: &'a str,
+    /// Tags of the rule.
+    pub tags: &'a [String],
+    /// Family of the rule.
+    pub family: &'a str,
+    /// Where the field is.
+    pub location: Location,
+    /// Field path, in full (a finding may hold only its first [`MAX_FIELD_PATH_BYTES`]).
+    pub field: Option<&'a str>,
+}
+
+/// Why a match does not count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Suppressed<'a> {
+    /// `excluded_by` of the finding.
+    pub label: &'a str,
+    /// The rule is suppressed in every field of this request, so it need not look further.
+    pub everywhere: bool,
+}
+
+/// The exclusions in force for one request, asked for each match while the rules run.
+pub trait FieldExclusions {
+    /// The exclusion that suppresses this match, if any.
+    fn suppressed(&self, hit: &FieldHit<'_>) -> Option<Suppressed<'_>>;
 }
 
 fn bit(words: &[u64], r: u32) -> bool {
@@ -502,6 +551,8 @@ impl ScanBudget {
 pub struct ScanState {
     owner: u64,
     matched: Vec<u64>,
+    /// Rules with a reported match that an exclusion suppressed in its field.
+    suppressed: Vec<u64>,
     /// Incremented whenever a rule fires: the live rule set is the same while it is unchanged.
     generation: u64,
     chains: ChainMemo,
@@ -870,6 +921,16 @@ impl std::hash::Hasher for IdHasher {
 }
 
 impl ScanState {
+    /// Takes back that the rule `id` of `set` fired, so that it looks at later fields again.
+    pub fn unfire(&mut self, set: &CompiledRuleSet, id: &str) {
+        if let Some(r) = set.index_of(id).filter(|_| self.owner == set.id)
+            && let Some(w) = self.matched.get_mut(r as usize / 64)
+        {
+            *w &= !(1 << (r % 64));
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     /// Fresh state.
     pub fn new() -> Self {
         Self::default()
@@ -881,6 +942,7 @@ impl ScanState {
         self.owner = 0;
         self.scratch.explain.count = 0;
         self.matched.clear();
+        self.suppressed.clear();
         self.scratch.limited.clear();
         self.memo.clear();
         self.live.valid = None;
@@ -911,6 +973,7 @@ impl ScanState {
             self.generation = self.generation.wrapping_add(1);
             self.matched.clear();
             self.matched.resize(set.rules.len().div_ceil(64), 0);
+            self.suppressed.clear();
             self.scratch.patset = (set.max_set_len > 0).then(|| PatternSet::new(set.max_set_len));
             self.scratch.cand.clear();
             self.scratch.cand.resize(set.max_prefiltered, false);
@@ -1024,10 +1087,28 @@ impl CompiledRuleSet {
         budget: &mut ScanBudget,
         out: &mut Findings,
     ) -> Result<(), EvalError> {
+        self.evaluate_with(selection, fields, None, state, budget, out)
+    }
+
+    /// Like [`Self::evaluate`], with the exclusions of the request: a match they suppress is
+    /// reported with `excluded_by`, at most once per rule, and unless the rule is suppressed
+    /// everywhere it goes on with the next field.
+    pub fn evaluate_with(
+        &self,
+        selection: &RuleSelection,
+        fields: &RequestFields<'_>,
+        exclusions: Option<&dyn FieldExclusions>,
+        state: &mut ScanState,
+        budget: &mut ScanBudget,
+        out: &mut Findings,
+    ) -> Result<(), EvalError> {
         if selection.owner != self.id {
             return Ok(());
         }
         state.prepare(self);
+        if exclusions.is_some() {
+            state.suppressed.resize(self.rules.len().div_ceil(64), 0);
+        }
         if selection.active.iter().all(|w| *w == 0) {
             return Ok(());
         }
@@ -1041,27 +1122,69 @@ impl CompiledRuleSet {
                 continue;
             }
             match kind {
-                TargetKind::Method => {
-                    self.scalar(kind, fields.method, selection, state, budget, out)?
-                }
-                TargetKind::PathRaw => {
-                    self.scalar(kind, fields.path_raw, selection, state, budget, out)?
-                }
-                TargetKind::PathNormalized => {
-                    self.scalar(kind, fields.path_normalized, selection, state, budget, out)?
-                }
-                TargetKind::BodyRaw => {
-                    self.scalar(kind, fields.body_raw, selection, state, budget, out)?
-                }
-                TargetKind::ClientIp => {
-                    self.scalar(kind, fields.client_ip, selection, state, budget, out)?
-                }
-                TargetKind::QueryRaw => {
-                    self.scalar(kind, fields.query_raw, selection, state, budget, out)?
-                }
-                TargetKind::UriRaw => {
-                    self.scalar(kind, fields.uri_raw, selection, state, budget, out)?
-                }
+                TargetKind::Method => self.scalar(
+                    kind,
+                    fields.method,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::PathRaw => self.scalar(
+                    kind,
+                    fields.path_raw,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::PathNormalized => self.scalar(
+                    kind,
+                    fields.path_normalized,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::BodyRaw => self.scalar(
+                    kind,
+                    fields.body_raw,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::ClientIp => self.scalar(
+                    kind,
+                    fields.client_ip,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::QueryRaw => self.scalar(
+                    kind,
+                    fields.query_raw,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
+                TargetKind::UriRaw => self.scalar(
+                    kind,
+                    fields.uri_raw,
+                    selection,
+                    exclusions,
+                    state,
+                    budget,
+                    out,
+                )?,
                 TargetKind::PathSegments => {
                     for (i, seg) in fields.path_segments.iter().enumerate() {
                         self.field(
@@ -1070,6 +1193,7 @@ impl CompiledRuleSet {
                             seg,
                             PathKind::Index(i),
                             selection,
+                            exclusions,
                             state,
                             budget,
                             out,
@@ -1084,6 +1208,7 @@ impl CompiledRuleSet {
                             p.name,
                             PathKind::Name(p.name),
                             selection,
+                            exclusions,
                             state,
                             budget,
                             out,
@@ -1098,6 +1223,7 @@ impl CompiledRuleSet {
                             p.value,
                             PathKind::Name(p.name),
                             selection,
+                            exclusions,
                             state,
                             budget,
                             out,
@@ -1109,17 +1235,29 @@ impl CompiledRuleSet {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn scalar(
         &self,
         kind: TargetKind,
         value: Option<&[u8]>,
         sel: &RuleSelection,
+        exclusions: Option<&dyn FieldExclusions>,
         state: &mut ScanState,
         budget: &mut ScanBudget,
         out: &mut Findings,
     ) -> Result<(), EvalError> {
         match value {
-            Some(v) => self.field(kind, b"", v, PathKind::None, sel, state, budget, out),
+            Some(v) => self.field(
+                kind,
+                b"",
+                v,
+                PathKind::None,
+                sel,
+                exclusions,
+                state,
+                budget,
+                out,
+            ),
             None => Ok(()),
         }
     }
@@ -1132,6 +1270,7 @@ impl CompiledRuleSet {
         value: &[u8],
         path: PathKind<'_>,
         sel: &RuleSelection,
+        exclusions: Option<&dyn FieldExclusions>,
         state: &mut ScanState,
         budget: &mut ScanBudget,
         out: &mut Findings,
@@ -1145,10 +1284,13 @@ impl CompiledRuleSet {
         let memo_on = self.memo_kinds[kind.index()] && value.len() <= Memo::MAX_VALUE_LEN;
         let hash = if memo_on { Memo::hash(kind, value) } else { 0 };
         if memo_on && let Some(at) = state.memo.lookup(hash, kind, value, state.generation) {
-            return self.replay(kind, name, value, path, sel, state, at, budget, out);
+            return self.replay(
+                kind, name, value, path, sel, exclusions, state, at, budget, out,
+            );
         }
         let ScanState {
             matched,
+            suppressed,
             generation,
             chains,
             scratch,
@@ -1277,7 +1419,9 @@ impl CompiledRuleSet {
                     name,
                     path,
                     sel,
+                    exclusions,
                     matched,
+                    suppressed,
                     generation,
                     budget,
                     out,
@@ -1312,7 +1456,9 @@ impl CompiledRuleSet {
         name: &[u8],
         path: PathKind<'_>,
         sel: &RuleSelection,
+        exclusions: Option<&dyn FieldExclusions>,
         matched: &mut [u64],
+        suppressed: &mut [u64],
         generation: &mut u64,
         budget: &mut ScanBudget,
         out: &mut Findings,
@@ -1330,8 +1476,22 @@ impl CompiledRuleSet {
             if self.excluded(&rule.exclusions, kind, name, budget)? {
                 continue;
             }
-            set_bit(matched, r);
-            *generation = generation.wrapping_add(1);
+            let excluded = match exclusions {
+                Some(x) => {
+                    budget.charge(Self::EXCLUSION_COST, 0)?;
+                    self.suppressed(x, r, kind, path)
+                }
+                None => None,
+            };
+            if excluded.is_some_and(|x| !x.everywhere) {
+                if bit(suppressed, r) {
+                    continue;
+                }
+                set_bit(suppressed, r);
+            } else {
+                set_bit(matched, r);
+                *generation = generation.wrapping_add(1);
+            }
             let detected = explain
                 .detected
                 .iter()
@@ -1363,13 +1523,40 @@ impl CompiledRuleSet {
                 location: kind.location(),
                 field: field_path(path),
                 transforms: rule.transforms.clone(),
-                excluded_by: None,
+                excluded_by: excluded.map(|x| x.label.to_owned()),
                 severity: Some(severity_name(rule.severity).to_owned()),
                 above_blocking_paranoia: rule.paranoia > sel.blocking_paranoia,
                 match_meta,
             });
         }
         Ok(())
+    }
+
+    /// Bytes charged for asking the exclusions about one match.
+    const EXCLUSION_COST: u64 = 64;
+
+    /// The exclusion that suppresses rule `r` in this field.
+    #[cold]
+    fn suppressed<'x>(
+        &self,
+        exclusions: &'x dyn FieldExclusions,
+        r: u32,
+        kind: TargetKind,
+        path: PathKind<'_>,
+    ) -> Option<Suppressed<'x>> {
+        let rule = &self.rules[r as usize];
+        let field = match path {
+            PathKind::None => None,
+            PathKind::Index(i) => Some(Cow::Owned(i.to_string())),
+            PathKind::Name(n) => Some(String::from_utf8_lossy(n)),
+        };
+        exclusions.suppressed(&FieldHit {
+            rule: &rule.id,
+            tags: &rule.tags,
+            family: rule.family.as_str(),
+            location: kind.location(),
+            field: field.as_deref(),
+        })
     }
 
     /// Replays a recorded evaluation of `value` (see [`Memo`]).
@@ -1381,6 +1568,7 @@ impl CompiledRuleSet {
         value: &[u8],
         path: PathKind<'_>,
         sel: &RuleSelection,
+        exclusions: Option<&dyn FieldExclusions>,
         state: &mut ScanState,
         at: (u32, u32),
         budget: &mut ScanBudget,
@@ -1388,6 +1576,7 @@ impl CompiledRuleSet {
     ) -> Result<(), EvalError> {
         let ScanState {
             matched,
+            suppressed,
             generation,
             chains,
             memo,
@@ -1428,7 +1617,9 @@ impl CompiledRuleSet {
                             name,
                             path,
                             sel,
+                            exclusions,
                             matched,
+                            suppressed,
                             generation,
                             budget,
                             out,

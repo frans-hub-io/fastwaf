@@ -19,10 +19,14 @@ write yourself: FastWAF then writes no `ClientTrafficPolicy` of its own for that
   On kgateway this needs a policy that targets only `GRPCRoute` objects.
 - gRPC over HTTP/2 passes through the same pipeline. `GRPCRoute` targets are supported by the policy API; see the
   [gateway pages](../gateways/index.md) for what each gateway supports.
-- gRPC message bodies are length-prefixed binary protobuf and are not decoded in 0.1. A body without a structured
-  parser is scanned only up to its first NUL or control byte, and a gRPC frame starts with one, so signatures see
-  no message fields. What applies to gRPC is the path (`/<package>.<Service>/<Method>`), the headers and metadata,
-  static rules, limits and rate limits: deny or allow methods with static rules on the path.
+- Without [gRPC inspection](../guides/grpc.md) the messages of a gRPC call are not checked against a descriptor, and on the
+  gateways named above they do not reach FastWAF. What applies then is the path (`/<package>.<Service>/<Method>`), the
+  headers and metadata, static rules, limits and rate limits: deny or allow methods with static rules on the path.
+- On an `HTTPRoute` the gRPC content types are types without a parser: with the built-in list of allowed types the
+  request gets the finding `body.contentTypeNotAllowed` (score 3), and the body is inspected as any other
+  ([pipeline](pipeline.md)): as JSON or text when it is that, and string by string when it is a Protocol Buffers message.
+  If clients call gRPC services through an `HTTPRoute`, use a `GRPCRoute`, or list the types in
+  `bodyLimits.allowedContentTypes`.
 - The gateway terminates TLS. FastWAF sees decrypted requests; the traffic between gateway and data plane is
   inside the cluster, limited by NetworkPolicy and, when enabled, protected with mutual TLS
   ([TLS between the gateway and the data plane](../operations/gateway-tls.md)).

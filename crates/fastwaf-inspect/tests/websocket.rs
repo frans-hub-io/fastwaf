@@ -118,3 +118,27 @@ fn escapes_do_not_hide_an_attack() {
         }
     }
 }
+
+#[test]
+fn an_exclusion_covers_only_its_field_of_a_message() {
+    let mut i = open(&WebSocketIr::default(), |p| {
+        p.exclusions = vec![fastwaf_ir::ExclusionIr {
+            name: "note".into(),
+            comment: "free text".into(),
+            rule_ids: vec![],
+            tags: vec!["family/sqli".into()],
+            operations: vec![],
+            paths: vec![],
+            fields: vec!["/body/message/note".into()],
+        }];
+    });
+    let v = text(&mut i, &format!(r#"{{"note":"{ATTACK}","q":"x"}}"#));
+    assert_ne!(v.action, Action::Block, "{:?}", v.findings);
+    assert!(v.findings.iter().all(|f| f.excluded_by.is_some()));
+    for m in [
+        format!(r#"{{"note":"{ATTACK}","q":"{ATTACK}"}}"#),
+        format!(r#"{{"q":"{ATTACK}","note":"{ATTACK}"}}"#),
+    ] {
+        assert_eq!(text(&mut i, &m).reason, Reason::SignatureScore, "{m}");
+    }
+}

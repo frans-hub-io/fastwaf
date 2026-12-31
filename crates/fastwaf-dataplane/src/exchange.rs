@@ -440,6 +440,7 @@ impl Exchange {
                     tx.set_capture(usize::from(pc.max_bytes).min(cap.max_bytes()));
                 }
                 tx.set_wall_ceiling(shared.limiter.wall_ceiling());
+                tx.set_route_kind(r.route_kind);
                 tx.set_client_geo(facts.client_geo);
                 tx.set_client_ja4(facts.client_ja4);
                 tx.set_challenge_keys(Arc::clone(&shared.challenge));

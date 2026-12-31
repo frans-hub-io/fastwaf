@@ -435,10 +435,10 @@ fn sqli_in_body_blocks_after_the_body() {
         &p,
         req("POST", "/other").body("application/octet-stream", "\0\x01<script>x</script>"),
     );
-    assert_ne!(
+    assert_eq!(
         o.verdict.action,
         Action::Block,
-        "binary bodies are not scanned past their leading text"
+        "control bytes do not end the scan"
     );
     let o = drive(
         &p,

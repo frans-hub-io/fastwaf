@@ -19,17 +19,20 @@
 //! `/*/error/message` covers `/0/error/message`, `/1/error/message`, ...); it does not match an
 //! object member name, and `*` elsewhere in a segment is literal.
 //!
+//! The signature rules ask for each match while they run ([`LiveExclusions`] is their
+//! [`FieldExclusions`]): a match that `fields` suppresses does not stop the rule, it goes on with
+//! the other fields. The findings of every other source are marked at step 8
+//! ([`ExclusionIndex::apply`]).
+//!
 //! Suppressed findings stay in the list with `excludedBy` = `exclusions/<name>`, so the
 //! audit event shows them and which exclusion matched; the exclusion comment is not part of the
 //! event.
 //! OpenAPI violations are never excluded (they have no rule id).
 
-use std::collections::HashSet;
-
 use fastwaf_core::path_pattern::PathPattern;
 use fastwaf_core::{Diagnostic, Finding, FindingKind, Location, diag::codes};
 use fastwaf_ir::ExclusionIr;
-use fastwaf_rules::split_base;
+use fastwaf_rules::{FieldExclusions, FieldHit, Suppressed, split_base};
 
 #[derive(Clone, Debug)]
 struct FieldSel {
@@ -154,20 +157,85 @@ fn body_pointer(field: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl FieldSel {
-    fn matches(&self, f: &Finding) -> bool {
-        let field = f.field.as_deref().unwrap_or("");
+    fn matches(&self, location: Location, field: &str) -> bool {
         match self.location {
             Some(Location::Body) => {
-                f.location == Location::Body && under_pointer(&body_pointer(field), &self.name)
+                location == Location::Body && under_pointer(&body_pointer(field), &self.name)
             }
-            Some(Location::Path) => f.location == Location::Path,
-            Some(l) => f.location == l && under(field, &self.name, l == Location::Header),
-            None => match f.location {
+            Some(Location::Path) => location == Location::Path,
+            Some(l) => location == l && under(field, &self.name, l == Location::Header),
+            None => match location {
                 Location::Body => under(&body_pointer(field), &format!("/{}", self.name), false),
                 Location::Method => false,
                 l => !field.is_empty() && under(field, &self.name, l == Location::Header),
             },
         }
+    }
+}
+
+impl Exclusion {
+    fn names_rule(&self, rule: &str, tags: &[String], family: Option<&str>) -> bool {
+        let base = split_base(rule);
+        self.rule_ids
+            .iter()
+            .any(|r| r == rule || base == Some(r.as_str()))
+            || self.tags.iter().any(|t| tags.contains(t))
+            || family.is_some_and(|f| self.families.iter().any(|x| x == f))
+    }
+}
+
+/// The exclusions whose `operations` and `paths` match one request.
+pub struct LiveExclusions<'e> {
+    entries: Vec<&'e Exclusion>,
+}
+
+impl LiveExclusions<'_> {
+    /// True when no exclusion applies to the request.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The first exclusion that suppresses a match of `rule` in this field. One without
+    /// `fields` suppresses the rule everywhere.
+    fn judge(
+        &self,
+        rule: &str,
+        tags: &[String],
+        family: Option<&str>,
+        location: Location,
+        field: &str,
+    ) -> Option<Suppressed<'_>> {
+        let mut first: Option<Suppressed<'_>> = None;
+        for e in &self.entries {
+            let everywhere = e.fields.is_empty();
+            if !everywhere
+                && (first.is_some() || !e.fields.iter().any(|s| s.matches(location, field)))
+                || !e.names_rule(rule, tags, family)
+            {
+                continue;
+            }
+            let s = first.get_or_insert(Suppressed {
+                label: &e.label,
+                everywhere,
+            });
+            s.everywhere |= everywhere;
+            if everywhere {
+                break;
+            }
+        }
+        first
+    }
+}
+
+impl FieldExclusions for LiveExclusions<'_> {
+    fn suppressed(&self, hit: &FieldHit<'_>) -> Option<Suppressed<'_>> {
+        self.judge(
+            hit.rule,
+            hit.tags,
+            Some(hit.family),
+            hit.location,
+            hit.field.unwrap_or(""),
+        )
     }
 }
 
@@ -236,6 +304,24 @@ impl ExclusionIndex {
         self.entries.len()
     }
 
+    /// The exclusions whose scope (`operations`, `paths`) matches the request.
+    pub fn live(&self, ctx: &ExclusionContext<'_>) -> LiveExclusions<'_> {
+        LiveExclusions {
+            entries: self
+                .entries
+                .iter()
+                .filter(|e| {
+                    (e.operations.is_empty()
+                        || ctx
+                            .operation_id
+                            .is_some_and(|op| e.operations.iter().any(|o| o == op)))
+                        && (e.paths.is_empty()
+                            || e.paths.iter().any(|p| p.covers(ctx.path.as_bytes())))
+                })
+                .collect(),
+        }
+    }
+
     /// Marks matching findings with `excluded_by`; returns how many were suppressed.
     pub fn apply<'f>(
         &self,
@@ -246,21 +332,10 @@ impl ExclusionIndex {
         if self.entries.is_empty() {
             return 0;
         }
-        let live: Vec<&Exclusion> = self
-            .entries
-            .iter()
-            .filter(|e| {
-                (e.operations.is_empty()
-                    || ctx
-                        .operation_id
-                        .is_some_and(|op| e.operations.iter().any(|o| o == op)))
-                    && (e.paths.is_empty() || e.paths.iter().any(|p| p.covers(ctx.path.as_bytes())))
-            })
-            .collect();
+        let live = self.live(ctx);
         if live.is_empty() {
             return 0;
         }
-        let mut seen_unknown: HashSet<String> = HashSet::new();
         let mut n = 0;
         for f in findings {
             if f.excluded_by.is_some() || f.kind == FindingKind::Openapi {
@@ -269,34 +344,18 @@ impl ExclusionIndex {
             let Some(rule) = f.rule.as_deref() else {
                 continue;
             };
-            let rule_tags = if seen_unknown.contains(rule) {
-                None
-            } else {
-                let t = tags(rule);
-                if t.is_none() {
-                    seen_unknown.insert(rule.to_owned());
-                }
-                t
-            };
-            for e in &live {
-                let base = split_base(rule);
-                let by_rule = e
-                    .rule_ids
-                    .iter()
-                    .any(|r| r == rule || base == Some(r.as_str()))
-                    || rule_tags.is_some_and(|ts| e.tags.iter().any(|t| ts.contains(t)))
-                    || f.family
-                        .as_deref()
-                        .is_some_and(|fam| e.families.iter().any(|x| x == fam));
-                if !by_rule {
-                    continue;
-                }
-                if !e.fields.is_empty() && !e.fields.iter().any(|s| s.matches(f)) {
-                    continue;
-                }
-                f.excluded_by = Some(e.label.clone());
+            let label = live
+                .judge(
+                    rule,
+                    tags(rule).unwrap_or(&[]),
+                    f.family.as_deref(),
+                    f.location,
+                    f.field.as_deref().unwrap_or(""),
+                )
+                .map(|s| s.label.to_owned());
+            if label.is_some() {
+                f.excluded_by = label;
                 n += 1;
-                break;
             }
         }
         n
