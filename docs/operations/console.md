@@ -229,6 +229,10 @@ spec:
 - Several objects are merged, so teams can keep their own. A custom role is defined in one object and usable in all.
 - A change takes effect within about 20 seconds, also for people who are signed in. A deleted binding ends their
   access.
+- The groups of a person are read from the identity provider at sign-in and stay until the session ends: after 30 minutes
+  without use (`console.session.idleMinutes`) and at the latest after 8 hours (`console.session.absoluteHours`), so that a
+  person signs in once in a working day. Somebody removed from a group at the identity provider keeps its role until then.
+  To end it at once, remove the binding.
 - An entry that is not valid, such as a binding to an unknown role, grants nothing; the other entries apply. The
   **Access** page, the console log and the metric `fastwaf_console_access_problems` name it. While the Kubernetes API
   does not answer, the last known bindings stay.
@@ -259,9 +263,12 @@ Give `console-signing.pub` to the people and pipelines that apply changes, throu
    threshold, paranoia level, exclusion, CVE pack) or the whole YAML. The preview shows the difference, the effective
    settings of every route before and after, computed with the controller's own merge code, and what these routes
    blocked in the last 24 hours. A policy the controller would refuse cannot be proposed. The change counts as
-   *weakening* unless every difference is known to be stricter.
+   *weakening* unless every difference is known to be stricter, and also when an added or removed item has the name of an
+   item of another policy, or when only the order of a list changes.
 2. **Approve or reject** (`changes:approve`): never the author, whatever their role. Tokens can neither propose nor
-   decide, because a token does not say who used it. A proposal waits for 14 days.
+   decide, because a token does not say who used it. To approve, a person must have signed in within the last 60 minutes
+   (`console.changes.approvalLoginMinutes`, `0` turns this off), so that the groups that allow it are current; the page
+   offers a new sign-in. A proposal waits for 14 days.
 3. **Apply** within `console.changes.approvalValidHours` (24): export the signed file and run
 
     ```sh
@@ -275,6 +282,8 @@ Give `console-signing.pub` to the people and pipelines that apply changes, throu
 The console then watches the policy: *applied* when the approved specification is in the cluster, *in effect* when
 every data-plane pod runs it, *superseded* when the policy changed to something else. If a proposed specification
 appears without an approval, the change is marked *applied without approval*.
+
+Whoever may propose or approve changes in the namespace may also comment, up to 200 comments for each change.
 
 Every step is a new record: proposals, comments, decisions, exports and outcomes are never edited or deleted, and the
 database refuses to. The same steps are in the console's audit log. While the license is
@@ -342,7 +351,8 @@ A report is sent every five minutes (`console.federation.intervalSeconds`) and h
 - how many route rules are enforced, monitored, pending or without a policy, and the names of those without one;
 - rule set and CVE pack versions, the license state, component versions and the number of data-plane pods;
 - decision totals per hour, each marked complete or not;
-- the newest events since the last report, at most 500, with the client address reduced to its /24 or /48 network.
+- the newest events since the last report, at most 500, with the client address reduced to its /24 or /48 network, also
+  where it is part of the host or the path.
   Set `console.federation.events: false` to keep events in the cluster. The hub keeps them for 7 days.
 
 **A cluster writes only as itself.** The hub takes the cluster from the credential and ignores anything in the report
@@ -364,6 +374,16 @@ Namespace scopes apply only to the hub's own cluster.
   Gateway of another namespace appears only with the caller's routes, without its hostnames, policies or glue. Rule hit
   counts of CVE packs and virtual patches are kept for the whole cluster, so only callers with `packs:read` in every
   namespace see them.
+- **Client addresses.** Without `events:client-ip` a client address is shown as its /24 or /48 network everywhere, also
+  where it is part of a host, a path or another text of the event. In the breakdown by host every address is shown that
+  way, and *Discovery* leaves addresses out. With `console.events.clientIp: truncated` the full address is not stored in
+  any of these texts.
+- **Data from the pods.** What the console reads from one data-plane pod is bounded in size and in rate. An event above
+  512 KiB is left out. A pod that sends far more than its share is read more slowly; when its data goes over a hard
+  limit, the console closes the connection to this pod, tries again after five minutes and says so in the log and in
+  `fastwaf_console_ingest_over_limit_total`. Other pods are not affected.
+- **Sign-in.** One address may start 30 sign-ins at once and one more each second; above that it gets `429`. Behind a
+  Gateway the address is the last one in `X-Forwarded-For`.
 - **Live traffic.** The page *Live traffic* shows every request as it is decided, allowed ones included, like
   [`fastwaf watch`](watch.md), and needs `events:read`. Client addresses are masked without `events:client-ip`. Nothing
   is stored. While somebody watches, each console replica with viewers keeps one stream to every data-plane pod; the page
