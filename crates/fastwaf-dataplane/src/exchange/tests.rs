@@ -1008,3 +1008,136 @@ async fn a_scan_may_take_longer_than_the_message_deadline() {
         assert_eq!(v.reason, Reason::Allowed);
     }
 }
+
+/// A policy whose only rule takes many seconds on [`slow_body`], with a CPU budget that would
+/// allow it, so that only the message deadline ends its evaluations.
+fn slow_snapshot() -> (
+    fastwaf_snapshot::EngineSnapshot,
+    crate::testutil::TestPolicies,
+) {
+    let rules = "apiVersion: rules.fastwaf.franshub.io/v1\nkind: RuleSet\nmetadata: {name: slow, version: \"1\"}\nrules:\n  - id: wide\n    family: custom\n    severity: critical\n    targets: [body.freeText]\n    transforms: []\n    match: {rx: \"[ab][a-z]{3000}[0-9]\"}\n";
+    let rules =
+        fastwaf_rules::load_rule_set_yaml(rules.as_bytes(), &fastwaf_rules::LoadLimits::default())
+            .expect("rules")
+            .rule_set;
+    crate::testutil::snapshot_plugins(
+        UnmappedAction::Baseline,
+        FailureMode::FailClosed,
+        &fastwaf_core::PluginRegistry::new(),
+        |b, ir| {
+            ir.signatures.rule_set = b.add_rule_set(&rules).expect("rules");
+            ir.timeouts.request_cpu_budget_ms = 600_000;
+        },
+    )
+}
+
+/// Text of `a` and `z` without a pattern in it, on which a wide regex keeps a different set of
+/// positions alive at every byte. The digit is where the pattern cannot use it.
+fn mixed(len: usize) -> String {
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    let letter = |_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        if x & 1 == 0 { 'a' } else { 'z' }
+    };
+    std::iter::once('9').chain((1..len).map(letter)).collect()
+}
+
+fn slow_body() -> Vec<u8> {
+    format!("{{\"c\":\"{}\"}}", mixed(1000 * 1024)).into_bytes()
+}
+
+fn real_on(shared: &Arc<Shared>, policy: Option<Arc<CompiledPolicy>>) -> Exchange {
+    let mut tx = Transaction::new(
+        Arc::clone(policy.as_ref().expect("policy")),
+        TxMeta {
+            request_id: RequestId::generate(),
+            adapter: AdapterKind::ExtProc,
+            gateway: GatewayKind::EnvoyGateway,
+            started: Instant::now(),
+        },
+    );
+    tx.set_wall_ceiling(Duration::from_secs(600));
+    Exchange::with_phases(
+        Arc::clone(shared),
+        AdapterKind::ExtProc,
+        GatewayKind::EnvoyGateway,
+        RequestId::generate(),
+        shared.snapshot(),
+        policy,
+        Box::new(tx),
+        Facts::default(),
+    )
+}
+
+fn json_headers() -> HeaderList {
+    let mut h = HeaderList::new();
+    h.push(b"content-type".to_vec(), b"application/json".to_vec());
+    h
+}
+
+/// Slow requests use every slot again and again; each gives its slot back soon after its
+/// deadline, and clean requests are answered in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn slow_evaluations_leave_room_for_a_clean_request() {
+    let (snap, p) = slow_snapshot();
+    let slow = snap.policy(&p.policy).cloned();
+    let clean = snap.policy(&p.specific).cloned();
+    let (shared, _capture) = shared(evaluation_cfg(2, 64, 10_000), Some(snap));
+    let mut slow_tasks = Vec::new();
+    for _ in 0..6 {
+        let mut ex = real_on(&shared, slow.clone());
+        slow_tasks.push(tokio::spawn(async move {
+            let h = json_headers();
+            let step = ex.headers(&head(&h, b"/", false), far()).await;
+            assert!(matches!(step, Step::NeedBody));
+            let deadline = Instant::now() + Duration::from_millis(150);
+            let step = ex.body(slow_body(), true, true, deadline).await;
+            ex.finish(StreamEnd::Completed);
+            step
+        }));
+    }
+    until_metric(&shared, "fastwaf_eval_in_flight 2").await;
+    for _ in 0..5 {
+        let mut ex = real_on(&shared, clean.clone());
+        let h = json_headers();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        ex.headers(&head(&h, b"/", false), deadline).await;
+        let step = ex
+            .body(b"{\"a\":\"hello\"}".to_vec(), true, true, deadline)
+            .await;
+        let Step::Done(v) = step else {
+            panic!("no verdict");
+        };
+        assert_eq!(v.action, Action::Allow, "{v:?}");
+        ex.finish(StreamEnd::Completed);
+    }
+    for t in slow_tasks {
+        let Step::Done(v) = t.await.expect("join") else {
+            panic!("no verdict");
+        };
+        assert_eq!(v.action, Action::Block, "{v:?}");
+    }
+    until_metric(&shared, "fastwaf_eval_in_flight 0").await;
+}
+
+/// The slot comes back also when the gateway drops the request while it is evaluated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_request_ends_its_evaluation() {
+    let (snap, p) = slow_snapshot();
+    let slow = snap.policy(&p.policy).cloned();
+    let (shared, _capture) = shared(evaluation_cfg(1, 4, 1_000), Some(snap));
+    let mut ex = real_on(&shared, slow);
+    let task = tokio::spawn(async move {
+        let h = json_headers();
+        ex.headers(&head(&h, b"/", false), far()).await;
+        let deadline = Instant::now() + Duration::from_secs(600);
+        ex.body(slow_body(), true, true, deadline).await
+    });
+    until_metric(&shared, "fastwaf_eval_in_flight 1").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(shared.metrics.encode().contains("fastwaf_eval_in_flight 1"));
+    task.abort();
+    until_metric(&shared, "fastwaf_eval_in_flight 0").await;
+}

@@ -9,6 +9,8 @@
 
 use core::fmt;
 
+use crate::stop::{Stop, StopFn};
+
 const CHAR_NULL: u8 = 0;
 const CHAR_BANG: u8 = b'!';
 const CHAR_DOUBLE: u8 = b'"';
@@ -139,6 +141,7 @@ pub struct Html5State<'a> {
     token_start: usize,
     token_len: usize,
     token_type: Html5TokenType,
+    stop: Stop<'a>,
 }
 
 /// `h5_is_white`: `strchr(" \t\n\v\f\r", ch)`, which also matches NUL.
@@ -164,7 +167,19 @@ impl<'a> Html5State<'a> {
             token_start: 0,
             token_len: 0,
             token_type: Html5TokenType::DataText,
+            stop: Stop::NEVER,
         }
+    }
+
+    /// Asks `stop` during the scan ([`crate::STOP_CHECK_BYTES`]); once it returns true the
+    /// input ends there.
+    pub(crate) fn with_stop(mut self, stop: StopFn<'a>) -> Html5State<'a> {
+        self.stop = Stop::new(stop);
+        self
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.stopped()
     }
 
     /// Advances to the next token: `Ok(true)` if one was produced,
@@ -172,6 +187,9 @@ impl<'a> Html5State<'a> {
     pub fn next_token(&mut self) -> Result<bool, Html5Error> {
         let mut state = self.state;
         loop {
+            if self.stop.at(self.pos) {
+                return Ok(false);
+            }
             let step = match state {
                 State::Eof => Step::End,
                 State::Data => self.state_data(),

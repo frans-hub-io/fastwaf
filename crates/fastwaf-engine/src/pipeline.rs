@@ -54,6 +54,7 @@
 
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
@@ -90,12 +91,12 @@ use crate::normalize::{
 use crate::policy::CompiledPolicy;
 use crate::ratelimit::retry_after_seconds;
 use crate::schema::{
-    CompiledSchemas, FreeTextField, FreeTextSet, PVal, ValidatorConfig, ValidatorState, Violation,
-    emit_pval,
+    CompiledSchemas, FreeTextField, FreeTextSet, PVal, PointerWriter, ValidatorConfig,
+    ValidatorState, Violation, emit_pval,
 };
 use crate::statics::{StaticOutcome, StaticRequest};
 use crate::vendor_cookies::skips_value;
-use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml};
+use crate::xml::{XmlBody, XmlError, XmlLimits, decode_xml_body, is_xml_media, parse_xml_until};
 
 mod decoders;
 mod detail;
@@ -375,10 +376,11 @@ impl FlatBody {
     fn push_pointer<'v>(
         &self,
         field: FreeTextField<'v>,
+        pointers: &mut PointerWriter,
         buf: &mut String,
     ) -> (usize, usize, &'v str) {
         let start = buf.len();
-        field.push_pointer(buf);
+        pointers.push(field, buf);
         let keep = self.visible_len(&buf[start..]);
         buf.truncate(start + keep);
         (start, buf.len(), field.value())
@@ -540,6 +542,7 @@ fn scope_selection(
     policy: &CompiledPolicy,
     head: &RequestHead<'_>,
     path: Option<&NormalizedPath>,
+    budget: &ScanBudget,
 ) -> Option<RuleSelection> {
     let mut methods: Vec<&[u8]> = vec![head.method];
     for name in METHOD_OVERRIDE_HEADERS {
@@ -549,7 +552,9 @@ fn scope_selection(
     let others = path.map(other_paths).unwrap_or_default();
     let mut paths: Vec<&str> = vec![canonical];
     paths.extend(others.iter().map(String::as_str));
-    policy.patches.scoped_selection(&methods, &paths)
+    policy
+        .patches
+        .scoped_selection(&methods, &paths, &|| budget.is_over())
 }
 
 /// Runs one rule set over `fields` into a fresh findings list.
@@ -665,6 +670,7 @@ pub struct Transaction {
     oversize_allowed: bool,
     uninspected_body: bool,
     budget: ScanBudget,
+    cancel: Option<Arc<AtomicBool>>,
     cpu_budget: Duration,
     cpu_spent: Duration,
     wall_ceiling: Duration,
@@ -780,6 +786,7 @@ impl Transaction {
             scanning: false,
             challenge: None,
             budget: ScanBudget::unlimited(),
+            cancel: None,
             cpu_budget: Duration::MAX,
             cpu_spent: Duration::ZERO,
             wall_ceiling: Duration::MAX,
@@ -867,6 +874,14 @@ impl Transaction {
         if self.policy.is_some() {
             self.wall_ceiling = ceiling.max(self.cpu_budget);
         }
+    }
+
+    /// Sets a flag that ends the evaluation once it is set, within milliseconds: the caller has
+    /// answered without it.
+    pub fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.budget = std::mem::replace(&mut self.budget, ScanBudget::unlimited())
+            .with_cancel(Some(Arc::clone(&cancel)));
+        self.cancel = Some(cancel);
     }
 
     /// Sets the country and network of the client address, for guards. Before the head.
@@ -1095,6 +1110,15 @@ impl Transaction {
         true
     }
 
+    /// True when the time of the request is over; the reason is then set.
+    fn out_of_time(&mut self) -> bool {
+        let over = self.budget.check_time().is_err();
+        if over {
+            self.set_failure(Reason::BudgetExceeded, self.budget_detail());
+        }
+        over
+    }
+
     /// Starts a phase call: a synchronous segment on the calling thread, charged by that
     /// thread's CPU time (see [`ScanBudget::with_segment`]) and bounded in wall time by what is
     /// left of the ceiling.
@@ -1116,10 +1140,13 @@ impl Transaction {
         }
     }
 
-    /// The audit detail of a budget stop: `budget.wallClock` when the wall-clock ceiling
-    /// stopped it, else `budget.exceeded` (CPU time, bytes or regex calls).
+    /// The audit detail of a budget stop: `budget.wallClock` when the wall-clock ceiling or the
+    /// caller's deadline stopped it, else `budget.exceeded` (CPU time, bytes or regex calls).
     fn budget_detail(&self) -> &'static str {
-        if self.budget.exhausted_by() == Some(BudgetLimit::WallClock) {
+        if matches!(
+            self.budget.exhausted_by(),
+            Some(BudgetLimit::WallClock | BudgetLimit::Cancelled)
+        ) {
             "budget.wallClock"
         } else {
             "budget.exceeded"
@@ -1425,9 +1452,18 @@ impl Transaction {
                 .is_none_or(|p| !p.issues.intersects(PathIssues::UNRESOLVED)),
             headers: head.headers,
         };
-        let outcome = policy.statics.evaluate(&req);
+        let stop = || self.budget.is_over();
+        let outcome = policy.statics.evaluate_until(&req, &stop);
+        let tags = match &outcome {
+            Ok(StaticOutcome::Deny(_)) => Ok(Vec::new()),
+            _ => policy.statics.tags_until(&req, &stop),
+        };
+        let (Ok(outcome), Ok(tags)) = (outcome, tags) else {
+            self.out_of_time();
+            return true;
+        };
         if !matches!(outcome, StaticOutcome::Deny(_)) {
-            self.tags = policy.statics.tags(&req);
+            self.tags = tags;
         }
         match outcome {
             StaticOutcome::None => false,
@@ -1472,7 +1508,7 @@ impl Transaction {
             return false;
         };
         if policy.patches.has_scopes() {
-            self.patch_selection = scope_selection(policy, head, self.path.as_ref());
+            self.patch_selection = scope_selection(policy, head, self.path.as_ref(), &self.budget);
         }
         let sel = self.patch_selection.as_ref().unwrap_or(sel);
         let (found, r) = {
@@ -1559,11 +1595,19 @@ impl Transaction {
             return;
         }
         let mut pointers = String::new();
+        let mut writer = PointerWriter::default();
+        let mut count = 0u32;
+        let budget = &self.budget;
+        let mut in_time = || {
+            count = count.wrapping_add(1);
+            !count.is_multiple_of(1024) || !budget.is_over()
+        };
         let free: Vec<(usize, usize, &str, bool)> = self
             .body_free
             .iter()
+            .take_while(|_| in_time())
             .map(|f| {
-                let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
+                let (s, e, v) = self.flat_body.push_pointer(f, &mut writer, &mut pointers);
                 (s, e, v, f.skips_signatures() && self.op_relaxed)
             })
             .collect();
@@ -1572,12 +1616,17 @@ impl Transaction {
         } else {
             self.body_free
                 .names()
+                .take_while(|_| in_time())
                 .map(|f| {
-                    let (s, e, v) = self.flat_body.push_pointer(f, &mut pointers);
+                    let (s, e, v) = self.flat_body.push_pointer(f, &mut writer, &mut pointers);
                     (s, e, v, f.skips_signatures() && self.op_relaxed)
                 })
                 .collect()
         };
+        if self.budget.check_time().is_err() {
+            self.set_failure(Reason::BudgetExceeded, self.budget_detail());
+            return;
+        }
         let partial = free.iter().chain(&names).any(|x| x.3);
         for (f, &(s, e, _, _)) in self.body_free.iter().zip(&free) {
             if f.is_sensitive() {
@@ -2541,7 +2590,11 @@ impl Transaction {
             Some(Ok(v)) => {
                 let skip = op.skip_signatures && self.op_relaxed;
                 let mut state = ValidatorState::new(Some(p.node), self.validator_cfg(!skip));
-                let stopped = emit_pval(&v, &mut state.sink(schemas)).is_err();
+                let stopped =
+                    emit_pval(&v, &mut state.sink(schemas).with_budget(&self.budget)).is_err();
+                if stopped && self.out_of_time() {
+                    return;
+                }
                 if stopped || state.limit().is_some() {
                     self.set_hard(
                         Reason::LimitExceeded,
@@ -2585,6 +2638,9 @@ impl Transaction {
     }
 
     fn body_error(&mut self, kind: JsonErrorKind, limit: Option<&'static str>) {
+        if kind == JsonErrorKind::Stopped && self.out_of_time() {
+            return;
+        }
         if kind == JsonErrorKind::Stopped {
             self.set_hard(Reason::LimitExceeded, 400, limit.unwrap_or("schema.limit"));
         } else if kind == JsonErrorKind::TooLarge {
@@ -2639,9 +2695,11 @@ impl Transaction {
                 let schemas = spec
                     .and_then(|s| policy.api.as_ref().and_then(|a| a.specs.get(s)))
                     .unwrap_or(&empty);
-                if let Err(e) = with_shape(self.shape.as_mut(), &mut val.sink(schemas), |s| {
-                    tok.feed(data, s)
-                }) {
+                if let Err(e) = with_shape(
+                    self.shape.as_mut(),
+                    &mut val.sink(schemas).with_budget(&self.budget),
+                    |s| tok.feed(data, s),
+                ) {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
                     return false;
@@ -2734,8 +2792,8 @@ impl Transaction {
         let mut val = ValidatorState::new(None, nd.cfg);
         let empty = CompiledSchemas::default();
         let parsed = tok
-            .feed(line, &mut val.sink(&empty))
-            .and_then(|()| tok.finish(&mut val.sink(&empty)));
+            .feed(line, &mut val.sink(&empty).with_budget(&self.budget))
+            .and_then(|()| tok.finish(&mut val.sink(&empty).with_budget(&self.budget)));
         match parsed {
             Ok(()) => {
                 if tok.case_variant_key().is_some() {
@@ -2883,9 +2941,11 @@ impl Transaction {
                     return self.empty_body();
                 }
                 if !truncated
-                    && let Err(e) = with_shape(self.shape.as_mut(), &mut val.sink(schemas), |s| {
-                        tok.finish(s)
-                    })
+                    && let Err(e) = with_shape(
+                        self.shape.as_mut(),
+                        &mut val.sink(schemas).with_budget(&self.budget),
+                        |s| tok.finish(s),
+                    )
                 {
                     let limit = val.limit().map(|l| l.code());
                     self.body_error(e.kind, limit);
@@ -3108,8 +3168,10 @@ impl Transaction {
         let collect = self.collect_body(self.op_skips_signatures());
         let mut val = ValidatorState::new(None, self.validator_cfg(collect));
         let empty = CompiledSchemas::default();
-        tok.feed(buf, &mut val.sink(&empty)).ok()?;
-        tok.finish(&mut val.sink(&empty)).ok()?;
+        tok.feed(buf, &mut val.sink(&empty).with_budget(&self.budget))
+            .ok()?;
+        tok.finish(&mut val.sink(&empty).with_budget(&self.budget))
+            .ok()?;
         if tok.case_variant_key().is_some() || val.limit().is_some() {
             return None;
         }
@@ -3168,10 +3230,13 @@ impl Transaction {
             }
             return;
         }
-        match parse_xml(&text, &limits) {
+        match parse_xml_until(&text, &limits, &|| self.budget.is_over()) {
             Ok(set) => {
                 self.body_free = set;
                 self.xml_body = true;
+            }
+            Err(XmlError::Stopped) => {
+                self.out_of_time();
             }
             Err(e) if e.is_limit() => self.set_hard(Reason::LimitExceeded, 400, e.code()),
             Err(e) if e.is_ill_formed() => {
@@ -3309,7 +3374,15 @@ impl Transaction {
         let collect = self.collect_body(self.op_skips_signatures());
         self.flat_body = FlatBody::All;
         let mut val = ValidatorState::new(root, self.validator_cfg(collect));
-        if emit_pval(&PVal::Obj(props), &mut val.sink(schemas)).is_err() {
+        if emit_pval(
+            &PVal::Obj(props),
+            &mut val.sink(schemas).with_budget(&self.budget),
+        )
+        .is_err()
+        {
+            if self.out_of_time() {
+                return;
+            }
             self.set_hard(
                 Reason::LimitExceeded,
                 400,
@@ -3467,7 +3540,7 @@ impl Transaction {
         let case_fold = self.case_variant_keys() != CaseVariantKeys::Ignore;
         let mut case_variant = false;
         {
-            let mut sink = val.sink(schemas);
+            let mut sink = val.sink(schemas).with_budget(&self.budget);
             let mut emit = |sink: &mut dyn JsonSink| -> Result<(), JsonErrorKind> {
                 sink.event(Event::StartObject)
                     .map_err(|_| JsonErrorKind::Stopped)?;

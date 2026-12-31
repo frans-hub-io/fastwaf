@@ -43,6 +43,8 @@ use regex_automata::util::syntax;
 use regex_automata::{MatchKind, nfa::thompson::WhichCaptures};
 
 use crate::backtrack::BacktrackRegex;
+use crate::bounded::BoundedRegex;
+use crate::eval::{EvalError, ScanBudget};
 use crate::limits::CompileLimits;
 use crate::loader::{MAX_ALL_OF_ITEMS, check_chain, parse_net, valid_rule_id};
 use crate::prefilter;
@@ -74,7 +76,7 @@ pub struct CompiledRuleSet {
     memory: usize,
     /// Single-pattern regexes of set-only `rx` rules, built when a rule fires and its match
     /// metadata is wanted (bounded by [`CompiledRuleSet::MAX_EXPLAIN_REGEXES`]).
-    pub(crate) explain_rx: std::sync::Mutex<HashMap<u32, Option<std::sync::Arc<meta::Regex>>>>,
+    pub(crate) explain_rx: std::sync::Mutex<HashMap<u32, Option<std::sync::Arc<BoundedRegex>>>>,
 }
 
 /// The multi-byte prefilter literals and the phrases of the `pm` rules of every group of one
@@ -281,23 +283,22 @@ pub(crate) struct CompiledRule {
 /// A compiled field-name selector (`kind:<name>` or `kind:/regex/`).
 pub(crate) enum NameSel {
     Exact { name: Vec<u8>, ci: bool },
-    Regex(meta::Regex),
+    Regex(BoundedRegex),
 }
 
 impl NameSel {
-    /// Bytes and regex calls one test of `name` costs.
-    pub(crate) fn cost(&self, name: &[u8]) -> (u64, u64) {
+    /// Tests `name` and charges the bytes and the regex call that costs.
+    pub(crate) fn matches(&self, name: &[u8], budget: &mut ScanBudget) -> Result<bool, EvalError> {
         match self {
-            NameSel::Exact { name: n, .. } => (n.len().min(name.len()) as u64, 0),
-            NameSel::Regex(_) => (name.len() as u64, 1),
-        }
-    }
-
-    pub(crate) fn matches(&self, name: &[u8]) -> bool {
-        match self {
-            NameSel::Exact { name: n, ci: true } => name.eq_ignore_ascii_case(n),
-            NameSel::Exact { name: n, ci: false } => name == n.as_slice(),
-            NameSel::Regex(re) => re.is_match(regex_automata::Input::new(name)),
+            NameSel::Exact { name: n, ci } => {
+                budget.charge(n.len().min(name.len()) as u64, 0)?;
+                Ok(if *ci {
+                    name.eq_ignore_ascii_case(n)
+                } else {
+                    name == n.as_slice()
+                })
+            }
+            NameSel::Regex(re) => budget.regex(re, name),
         }
     }
 
@@ -332,11 +333,12 @@ impl SelectorTable {
             return Ok(Some(*id));
         }
         let compiled = if t.selector_is_regex {
-            let re = meta::Builder::new()
-                .configure(meta_config(limits, 1, false))
-                .syntax(syn.case_insensitive(true))
-                .build(sel)
-                .map_err(|e| regex_diag(&e).1)?;
+            let re = BoundedRegex::new(
+                &[sel],
+                syn.case_insensitive(true),
+                meta_config(limits, 1, false),
+            )
+            .map_err(|e| regex_diag(&e).1)?;
             NameSel::Regex(re)
         } else {
             NameSel::Exact {
@@ -352,7 +354,7 @@ impl SelectorTable {
 }
 
 pub(crate) enum Op {
-    Rx(Option<meta::Regex>),
+    Rx(Option<BoundedRegex>),
     Backtrack(BacktrackRegex),
     Pm,
     Contains(memchr::memmem::Finder<'static>),
@@ -376,7 +378,7 @@ pub(crate) struct AllOfPart {
 }
 
 pub(crate) enum PartMatcher {
-    Rx(meta::Regex),
+    Rx(BoundedRegex),
     Pm(AhoCorasick),
 }
 
@@ -412,7 +414,7 @@ pub(crate) struct GroupMatcher {
 }
 
 pub(crate) struct SetPart {
-    pub(crate) re: meta::Regex,
+    pub(crate) re: BoundedRegex,
     pub(crate) rules: Vec<u32>,
 }
 
@@ -913,12 +915,14 @@ fn compile_rule(
                     }
                 }
             } else {
-                let re = meta::Builder::new()
-                    .configure(meta_config(limits, 1, false))
-                    .syntax(*syn)
-                    .build(p)
-                    .map_err(|e| {
-                        let (code, m) = regex_diag(&e);
+                let re =
+                    BoundedRegex::new(&[p], *syn, meta_config(limits, 1, false)).map_err(|e| {
+                        let (code, mut m) = regex_diag(&e);
+                        if e.size_limit().is_none() && BacktrackRegex::compile(p, limits).is_ok() {
+                            m = "the pattern uses look-around or back-references, which need the \
+                                 backtracking engine (engine: backtrack); rule rejected"
+                                .to_owned();
+                        }
                         vec![(code, op_at("rx"), m)]
                     })?;
                 if limits.prefilter {
@@ -1115,11 +1119,8 @@ fn compile_all_of(
                         "pattern too long; rule rejected".into(),
                     )]);
                 }
-                let re = meta::Builder::new()
-                    .configure(meta_config(limits, 1, false))
-                    .syntax(*syn)
-                    .build(p)
-                    .map_err(|e| {
+                let re =
+                    BoundedRegex::new(&[p], *syn, meta_config(limits, 1, false)).map_err(|e| {
                         let (code, m) = regex_diag(&e);
                         vec![(code, format!("{here}/rx"), m)]
                     })?;
@@ -1272,11 +1273,12 @@ fn build_matcher(
     let set = if set_rules.is_empty() {
         None
     } else {
-        let re = meta::Builder::new()
-            .configure(meta_config(limits, set_rules.len(), true))
-            .syntax(syntax_config(limits))
-            .build_many(&set_patterns)
-            .map_err(|e| format!("RegexSet does not compile: {}", regex_diag(&e).1))?;
+        let re = BoundedRegex::new(
+            &set_patterns,
+            syntax_config(limits),
+            meta_config(limits, set_rules.len(), true),
+        )
+        .map_err(|e| format!("RegexSet does not compile: {}", regex_diag(&e).1))?;
         Some(SetPart {
             re,
             rules: set_rules,

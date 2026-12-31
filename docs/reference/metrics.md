@@ -38,7 +38,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_eval_in_flight` | gauge | evaluations running |
 | `fastwaf_eval_queued` | gauge | evaluations waiting for a slot |
 | `fastwaf_eval_queue_wait_seconds` | histogram | time an evaluation waited for a slot (only evaluations that had to wait) |
-| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`, `deadline`: the message deadline passed while an admitted evaluation was still running; it finishes in the background) |
+| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`, `deadline`: the message deadline passed while an admitted evaluation was still running; it ends within milliseconds and then gives its slot back) |
 | `fastwaf_admission_delay_seconds` | histogram | time a request arriving now would wait before its evaluation starts: runtime scheduling plus the evaluation-slot queue, sampled by a probe every 100 ms (buckets 0.05 ms to 1 s). Covers one-CPU pods, where overload never queues for a slot and shows only as runtime delay. Autoscaling signal, see [Sizing](../operations/sizing.md#autoscaling) |
 | `fastwaf_busy_seconds_total` | counter | pool (`runtime`: wall time the runtime workers ran tasks, `blocking`: wall time large-body evaluations ran on the blocking pool). `sum(rate(...)) / fastwaf_cpus` is the saturation ratio, the recommended autoscaling signal |
 | `fastwaf_cpus` | gauge | CPUs available to the data plane: the cgroup CPU quota as a fraction (`0.5` for a 500m limit), else the CPUs it may run on |

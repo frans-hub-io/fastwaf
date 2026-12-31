@@ -16,10 +16,12 @@
 //! Regular expressions use the same linear engine (`regex-automata` meta regex) and compile
 //! limits as rule patterns; there is no backtracking engine here.
 
+use std::sync::Arc;
+
 use fastwaf_core::diag::codes;
 use fastwaf_ir::{PatchScopeIr, PathMatchType};
-use regex_automata::meta;
 
+use crate::bounded::{BoundedRegex, StopFn};
 use crate::compile::{meta_config, regex_diag, syntax_config};
 use crate::limits::CompileLimits;
 
@@ -34,7 +36,7 @@ pub const METHOD_OVERRIDE_HEADERS: [&str; 3] = [
 enum ScopePath {
     Exact(String),
     Prefix(String),
-    Regex(meta::Regex),
+    Regex(Arc<BoundedRegex>),
 }
 
 /// A compiled [`PatchScopeIr`].
@@ -85,12 +87,13 @@ impl CompiledScope {
                     if p.value.len() > limits.max_pattern_bytes {
                         continue;
                     }
-                    let built = meta::Builder::new()
-                        .syntax(syntax_config(limits).case_insensitive(true))
-                        .configure(meta_config(limits, 1, false))
-                        .build(&format!("^(?:{})$", p.value));
+                    let built = BoundedRegex::new(
+                        &[format!("^(?:{})$", p.value)],
+                        syntax_config(limits).case_insensitive(true),
+                        meta_config(limits, 1, false),
+                    );
                     match built {
-                        Ok(re) => paths.push(ScopePath::Regex(re)),
+                        Ok(re) => paths.push(ScopePath::Regex(Arc::new(re))),
                         Err(e) => {
                             let (code, msg) = regex_diag(&e);
                             errs.push((code, format!("/paths/{i}/value"), msg));
@@ -113,6 +116,12 @@ impl CompiledScope {
     /// one of `paths` (the normalized path, then its alternate form) matches a listed path,
     /// when paths are listed.
     pub fn matches(&self, methods: &[&[u8]], paths: &[&str]) -> bool {
+        self.matches_until(methods, paths, &|| false)
+    }
+
+    /// [`CompiledScope::matches`] that ends once `stop` returns true. It then answers that the
+    /// request matches: the rule runs, and the budget of the request decides.
+    pub fn matches_until(&self, methods: &[&[u8]], paths: &[&str], stop: StopFn<'_>) -> bool {
         let method_ok = self.methods.is_empty()
             || methods.iter().any(|m| {
                 let m = m.trim_ascii();
@@ -129,7 +138,7 @@ impl CompiledScope {
                 self.paths.iter().any(|s| match s {
                     ScopePath::Exact(v) => trim_slash(path).eq_ignore_ascii_case(v),
                     ScopePath::Prefix(v) => prefix_ci(path, v),
-                    ScopePath::Regex(re) => re.is_match(path.as_bytes()),
+                    ScopePath::Regex(re) => re.is_match(path.as_bytes(), stop).unwrap_or(true),
                 })
             })
     }

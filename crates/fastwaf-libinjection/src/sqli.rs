@@ -11,6 +11,7 @@
 //! [`SqliState::is_sqli`] is linear in the input length.
 
 use crate::sqli_data::{CHAR_PARSE_MAP, SQL_KEYWORDS};
+use crate::stop::{Stop, StopFn};
 
 /// Size of [`Token::val`], including the terminating NUL (`LIBINJECTION_SQLI_TOKEN_SIZE`).
 pub const TOKEN_SIZE: usize = 32;
@@ -531,6 +532,7 @@ pub struct SqliState<'a> {
     stats_comment_hash: u32,
     stats_folds: u32,
     stats_tokens: u32,
+    stop: Stop<'a>,
 }
 
 impl<'a> SqliState<'a> {
@@ -555,12 +557,26 @@ impl<'a> SqliState<'a> {
             stats_comment_hash: 0,
             stats_folds: 0,
             stats_tokens: 0,
+            stop: Stop::NEVER,
         }
+    }
+
+    /// Asks `stop` during the scan ([`crate::STOP_CHECK_BYTES`]); once it returns true the
+    /// input ends there and [`SqliState::is_sqli`] is false.
+    pub(crate) fn with_stop(mut self, stop: StopFn<'a>) -> SqliState<'a> {
+        self.stop = Stop::new(stop);
+        self
+    }
+
+    pub(crate) fn stopped(&self) -> bool {
+        self.stop.stopped()
     }
 
     /// `libinjection_sqli_reset`
     fn reset(&mut self, flags: Flags) {
+        let stop = self.stop.again();
         *self = SqliState::new(self.s, flags);
+        self.stop = stop;
     }
 
     /// The input being analysed.
@@ -913,14 +929,19 @@ impl<'a> SqliState<'a> {
         let s = self.s;
         let pos = self.pos;
         let rest = s.get(pos..).unwrap_or(&[]);
-        let wlen = strlencspn(rest, &WORD_DELIMS);
-        st_assign(self.cur(), TYPE_BAREWORD, pos, wlen, rest);
 
-        let cur = self.current;
-        for i in 0..self.tokenvec[cur].len {
-            let delim = self.tokenvec[cur].val[i];
+        // Upstream measures the whole word first. A keyword before a `.` or a backtick ends the
+        // token there, so the rest of the word is read again as the next token; looking at the
+        // stored part of the word first reads every byte a bounded number of times.
+        let head = &rest[..rest.len().min(TOKEN_SIZE - 1)];
+        let mut wlen = head.len();
+        for (i, &delim) in head.iter().enumerate() {
+            if WORD_DELIMS.contains(delim) {
+                wlen = i;
+                break;
+            }
             if delim == b'.' || delim == b'`' {
-                let ch = bsearch_keyword_type(&self.tokenvec[cur].val, i);
+                let ch = bsearch_keyword_type(head, i);
                 if ch != CHAR_NULL && ch != TYPE_BAREWORD {
                     let cur = self.cur();
                     *cur = Token::default();
@@ -930,6 +951,11 @@ impl<'a> SqliState<'a> {
             }
         }
 
+        if wlen == TOKEN_SIZE - 1 {
+            wlen += strlencspn(&rest[wlen..], &WORD_DELIMS);
+        }
+        st_assign(self.cur(), TYPE_BAREWORD, pos, wlen, rest);
+        let cur = self.current;
         if wlen < TOKEN_SIZE {
             let ch = bsearch_keyword_type(&self.tokenvec[cur].val, wlen);
             self.cur().token_type = if ch == CHAR_NULL { TYPE_BAREWORD } else { ch };
@@ -1142,6 +1168,9 @@ impl<'a> SqliState<'a> {
         }
 
         while self.pos < slen {
+            if self.stop.at(self.pos) {
+                return false;
+            }
             let ch = s[self.pos];
             self.pos = match CHAR_PARSE_MAP[ch as usize] {
                 CharClass::Word => self.parse_word(),
@@ -1629,7 +1658,7 @@ impl<'a> SqliState<'a> {
     /// True if the current fingerprint is a known SQLi pattern and survives
     /// the false-positive filter (`libinjection_sqli_check_fingerprint`).
     pub fn check_fingerprint(&self) -> bool {
-        self.blacklist() && self.not_whitelist()
+        !self.stop.stopped() && self.blacklist() && self.not_whitelist()
     }
 
     /// `libinjection_sqli_blacklist`
@@ -1712,7 +1741,7 @@ impl<'a> SqliState<'a> {
 
     /// `reparse_as_mysql`
     fn reparse_as_mysql(&self) -> bool {
-        self.stats_comment_ddx != 0 || self.stats_comment_hash != 0
+        !self.stop.stopped() && (self.stats_comment_ddx != 0 || self.stats_comment_hash != 0)
     }
 
     /// Full detection: tries the input as-is and, when it contains quotes,
@@ -1735,7 +1764,7 @@ impl<'a> SqliState<'a> {
             }
         }
 
-        if s.contains(&CHAR_SINGLE) {
+        if !self.stop.stopped() && s.contains(&CHAR_SINGLE) {
             self.fingerprint(Flags::QUOTE_SINGLE | Flags::SQL_ANSI);
             if self.check_fingerprint() {
                 return true;
@@ -1747,7 +1776,7 @@ impl<'a> SqliState<'a> {
             }
         }
 
-        if s.contains(&CHAR_DOUBLE) {
+        if !self.stop.stopped() && s.contains(&CHAR_DOUBLE) {
             self.fingerprint(Flags::QUOTE_DOUBLE | Flags::SQL_MYSQL);
             if self.check_fingerprint() {
                 return true;

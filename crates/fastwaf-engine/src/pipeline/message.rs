@@ -5,16 +5,17 @@
 //! not add up findings until it is closed.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fastwaf_core::{
     Action, Decoded, Enforcement, Finding, Findings, InspectError, Message, MessageDirection,
     MessageSession, Mode, Reason, TxView,
 };
 use fastwaf_ir::FailureMode;
+use fastwaf_rules::clock::thread_cpu_time;
 use fastwaf_rules::{Pair, RequestFields, RuleSelection, ScanBudget, ScanState};
 
-use super::{Transaction, eval_rules, patch_findings};
+use super::{DEFAULT_WALL_CEILING, Transaction, eval_rules, patch_findings};
 use crate::exclusions::ExclusionContext;
 use crate::policy::CompiledPolicy;
 
@@ -240,7 +241,14 @@ impl MessageInspection {
             return self.too_large();
         }
         let policy = Arc::clone(&self.policy);
-        let mut budget = ScanBudget::from_cpu_budget_ms(policy.ir.timeouts.request_cpu_budget_ms);
+        let ms = policy.ir.timeouts.request_cpu_budget_ms;
+        let cpu = Duration::from_millis(ms);
+        let mut budget = ScanBudget::from_cpu_budget_ms(ms).with_segment(
+            Instant::now(),
+            thread_cpu_time(),
+            cpu,
+            DEFAULT_WALL_CEILING.max(cpu),
+        );
         let mut findings = Findings::new();
         let mut fields: Vec<(String, Vec<u8>)> = Vec::new();
         for s in &mut self.sessions {

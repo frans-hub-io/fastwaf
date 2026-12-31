@@ -26,6 +26,9 @@ use std::fmt::Write as _;
 
 use smallvec::SmallVec;
 
+use fastwaf_rules::ScanBudget;
+use fastwaf_rules::bounded::BoundedRegex;
+
 use super::compile::{CAdditional, CNode, Canon, CompiledSchemas, NodeKind, tbits};
 use super::format::{FormatCheck, check_number, check_string};
 use crate::decimal::Decimal;
@@ -77,6 +80,8 @@ pub enum ValidatorLimit {
     Instances,
     /// The `uniqueItems` capture budget ran out.
     UniqueBudget,
+    /// The request ran out of time ([`ValidatorSink::with_budget`]).
+    Time,
 }
 
 impl ValidatorLimit {
@@ -85,6 +90,7 @@ impl ValidatorLimit {
         match self {
             ValidatorLimit::Instances => "schema.instances",
             ValidatorLimit::UniqueBudget => "schema.uniqueBudget",
+            ValidatorLimit::Time => "schema.time",
         }
     }
 }
@@ -162,9 +168,14 @@ impl<'a> FreeTextField<'a> {
         out
     }
 
-    /// Appends [`FreeTextField::pointer`] to `out` without allocating anything else (the
-    /// evaluator builds the pointers of all fields into one buffer).
+    /// Appends [`FreeTextField::pointer`] to `out` without allocating anything else.
     pub fn push_pointer(&self, out: &mut String) {
+        self.push_pointer_within(out, usize::MAX);
+    }
+
+    /// Appends the pointer to `out`; one longer than `max` bytes as about `max` bytes of its
+    /// start and end with `…` between them. Returns the bytes of the whole pointer.
+    pub(crate) fn push_pointer_within(&self, out: &mut String, max: usize) -> usize {
         let (leaf, _, _) = self.entry();
         let mut segs: SmallVec<[(u32, u32); 16]> = SmallVec::new();
         let mut node = leaf;
@@ -175,10 +186,70 @@ impl<'a> FreeTextField<'a> {
             segs.push((s, e));
             node = parent;
         }
-        for &(s, e) in segs.iter().rev() {
+        let seg = |&(s, e): &(u32, u32)| self.set.segs.get(s as usize..e as usize).unwrap_or("");
+        let whole = segs.iter().map(|x| seg(x).len() + 1).sum();
+        let mut room = if whole > max { max / 2 } else { whole };
+        for x in segs.iter().rev() {
+            if room == 0 {
+                break;
+            }
+            let part = &seg(x)[..seg(x).floor_char_boundary(room - 1)];
             out.push('/');
-            out.push_str(self.set.segs.get(s as usize..e as usize).unwrap_or(""));
+            out.push_str(part);
+            room = if part.len() < seg(x).len() {
+                0
+            } else {
+                room - 1 - part.len()
+            };
         }
+        if whole <= max {
+            return whole;
+        }
+        let mut tail: SmallVec<[&str; 16]> = SmallVec::new();
+        let mut room = max / 2;
+        for x in &segs {
+            let part = seg(x);
+            if part.len() >= room {
+                tail.push(&part[part.ceil_char_boundary(part.len() - room)..]);
+                break;
+            }
+            tail.extend([part, "/"]);
+            room -= part.len() + 1;
+        }
+        out.push('…');
+        out.extend(tail.iter().rev().copied());
+        whole
+    }
+}
+
+/// Writes the pointers of the fields of one request. Every field below a long key repeats that
+/// key, so the pointers of a document can be many times larger than the document: once
+/// [`PointerWriter::FULL_BYTES`] are written, a pointer over [`PointerWriter::SHORT`] bytes is
+/// written as its start and its end with `…` between them.
+#[derive(Clone, Debug)]
+pub struct PointerWriter {
+    left: usize,
+}
+
+impl Default for PointerWriter {
+    fn default() -> Self {
+        PointerWriter {
+            left: Self::FULL_BYTES,
+        }
+    }
+}
+
+impl PointerWriter {
+    /// Bytes of pointers written in full.
+    pub const FULL_BYTES: usize = 16 * 1024 * 1024;
+    /// Pointers up to this length are always written in full.
+    pub const SHORT: usize = 256;
+
+    /// Appends the pointer of `field` to `out`.
+    pub fn push(&mut self, field: FreeTextField<'_>, out: &mut String) {
+        let max = self.left.max(Self::SHORT);
+        let whole = field.push_pointer_within(out, max);
+        self.left = self.left.saturating_sub(whole);
     }
 }
 
@@ -543,12 +614,56 @@ pub struct ValidatorState {
     unique_used: usize,
     len_cache: Option<u64>,
     value_forced: bool,
+    work: usize,
 }
 
 /// A [`ValidatorState`] paired with its schemas; implements [`JsonSink`].
 pub struct ValidatorSink<'a> {
     state: &'a mut ValidatorState,
+    ctx: Ctx<'a>,
+}
+
+impl<'a> ValidatorSink<'a> {
+    /// Ends the pass with [`ValidatorLimit::Time`] once the time of `budget` is over.
+    pub fn with_budget(mut self, budget: &'a ScanBudget) -> Self {
+        self.ctx.budget = Some(budget);
+        self
+    }
+}
+
+/// The schemas of a pass and the time it may take.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
     schemas: &'a CompiledSchemas,
+    budget: Option<&'a ScanBudget>,
+}
+
+impl std::ops::Deref for Ctx<'_> {
+    type Target = CompiledSchemas;
+
+    fn deref(&self) -> &CompiledSchemas {
+        self.schemas
+    }
+}
+
+impl Ctx<'_> {
+    /// Live schema instances visited between two looks at the time.
+    const WORK_PER_LOOK: usize = 4096;
+
+    fn is_over(&self) -> bool {
+        self.budget.is_some_and(ScanBudget::is_over)
+    }
+
+    /// Whether pattern `re` matches `text`; a search that runs out of time sets `limit`.
+    fn is_match(&self, re: &BoundedRegex, text: &str, limit: &mut Option<ValidatorLimit>) -> bool {
+        match re.is_match(text.as_bytes(), &|| self.is_over()) {
+            Ok(found) => found,
+            Err(_) => {
+                *limit = Some(ValidatorLimit::Time);
+                true
+            }
+        }
+    }
 }
 
 fn type_matches(types: u8, vt: VType) -> bool {
@@ -575,18 +690,19 @@ const NAME_STEPS: u32 = 256;
 /// (`allOf`, `anyOf`, `oneOf`, `not`). Keywords for other types do not apply to a string. A
 /// schema graph that needs more than [`NAME_STEPS`] evaluations or nests deeper than 32 levels
 /// is not decided and accepts the name.
-fn name_valid(s: &CompiledSchemas, node: u32, name: &str) -> bool {
+fn name_valid(s: Ctx<'_>, node: u32, name: &str, limit: &mut Option<ValidatorLimit>) -> bool {
     let mut steps = NAME_STEPS;
     let mut chars: Option<u64> = None;
-    name_ok(s, node, name, &mut chars, &mut steps, 0)
+    name_ok(s, node, name, &mut chars, &mut steps, limit, 0)
 }
 
 fn name_ok(
-    s: &CompiledSchemas,
+    s: Ctx<'_>,
     id: u32,
     name: &str,
     chars: &mut Option<u64>,
     steps: &mut u32,
+    limit: &mut Option<ValidatorLimit>,
     depth: u32,
 ) -> bool {
     if depth > 32 || *steps == 0 {
@@ -612,7 +728,7 @@ fn name_ok(
     }
     if let Some(p) = node.pattern
         && let Some(Some(re)) = s.regexes.get(p as usize)
-        && !re.is_match(name)
+        && !s.is_match(re, name, limit)
     {
         return false;
     }
@@ -638,7 +754,7 @@ fn name_ok(
     if !node
         .all_of
         .iter()
-        .all(|c| name_ok(s, *c, name, chars, steps, depth + 1))
+        .all(|c| name_ok(s, *c, name, chars, steps, limit, depth + 1))
     {
         return false;
     }
@@ -646,14 +762,14 @@ fn name_ok(
         && !node
             .any_of
             .iter()
-            .any(|c| name_ok(s, *c, name, chars, steps, depth + 1))
+            .any(|c| name_ok(s, *c, name, chars, steps, limit, depth + 1))
     {
         return false;
     }
     if !node.one_of.is_empty() {
         let mut hits = 0;
         for c in &node.one_of {
-            if name_ok(s, *c, name, chars, steps, depth + 1) {
+            if name_ok(s, *c, name, chars, steps, limit, depth + 1) {
                 hits += 1;
                 if hits > 1 {
                     break;
@@ -665,7 +781,7 @@ fn name_ok(
         }
     }
     if let Some(c) = node.not
-        && name_ok(s, c, name, chars, steps, depth + 1)
+        && name_ok(s, c, name, chars, steps, limit, depth + 1)
     {
         return false;
     }
@@ -732,6 +848,7 @@ impl ValidatorState {
             unique_used: 0,
             len_cache: None,
             value_forced: false,
+            work: 0,
         }
     }
 
@@ -739,7 +856,10 @@ impl ValidatorState {
     pub fn sink<'a>(&'a mut self, schemas: &'a CompiledSchemas) -> ValidatorSink<'a> {
         ValidatorSink {
             state: self,
-            schemas,
+            ctx: Ctx {
+                schemas,
+                budget: None,
+            },
         }
     }
 
@@ -942,7 +1062,7 @@ impl ValidatorState {
         }
     }
 
-    fn on_key(&mut self, s: &CompiledSchemas, k: &str) {
+    fn on_key(&mut self, s: Ctx<'_>, k: &str) {
         let Some(f) = self.frames.last_mut() else {
             return;
         };
@@ -973,7 +1093,7 @@ impl ValidatorState {
                 *word |= 1 << (bit % 64);
             }
             if let Some(pn) = node.property_names
-                && !name_valid(s, pn, k)
+                && !name_valid(s, pn, k, &mut self.limit)
             {
                 self.fail(i, "propertyNames");
             }
@@ -992,7 +1112,7 @@ impl ValidatorState {
                 if s.regexes
                     .get(*re as usize)
                     .and_then(Option::as_ref)
-                    .is_some_and(|r| r.is_match(k))
+                    .is_some_and(|r| s.is_match(r, k, &mut self.limit))
                 {
                     self.pending.push(Pend {
                         node: *child,
@@ -1048,7 +1168,7 @@ impl ValidatorState {
     /// the pending requests through combinators gets at most one instance per value, shared by
     /// all requesters, so the instance count per value is bounded by the schema, not by the
     /// branching of `anyOf`/`oneOf` across nesting levels.
-    fn expand(&mut self, s: &CompiledSchemas, vt: VType, scalar: Option<&Scalar<'_>>) {
+    fn expand(&mut self, s: Ctx<'_>, vt: VType, scalar: Option<&Scalar<'_>>) {
         self.len_cache = None;
         self.value_forced = false;
         if self.pending.is_empty() {
@@ -1233,13 +1353,7 @@ impl ValidatorState {
         self.order = order;
     }
 
-    fn eval_start(
-        &mut self,
-        s: &CompiledSchemas,
-        i: usize,
-        vt: VType,
-        scalar: Option<&Scalar<'_>>,
-    ) {
+    fn eval_start(&mut self, s: Ctx<'_>, i: usize, vt: VType, scalar: Option<&Scalar<'_>>) {
         let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
             return;
         };
@@ -1262,7 +1376,7 @@ impl ValidatorState {
                 }
                 if let Some(p) = node.pattern
                     && let Some(Some(re)) = s.regexes.get(p as usize)
-                    && !re.is_match(v)
+                    && !s.is_match(re, v, &mut self.limit)
                 {
                     self.fail(i, "pattern");
                 }
@@ -1325,7 +1439,7 @@ impl ValidatorState {
         }
     }
 
-    fn check_literals(&mut self, s: &CompiledSchemas, i: usize, scalar: Option<&Scalar<'_>>) {
+    fn check_literals(&mut self, s: Ctx<'_>, i: usize, scalar: Option<&Scalar<'_>>) {
         let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
             return;
         };
@@ -1345,7 +1459,7 @@ impl ValidatorState {
         }
     }
 
-    fn start_value(&mut self, s: &CompiledSchemas, vt: VType, scalar: Option<Scalar<'_>>) {
+    fn start_value(&mut self, s: Ctx<'_>, vt: VType, scalar: Option<Scalar<'_>>) {
         if self.complete {
             return;
         }
@@ -1460,7 +1574,7 @@ impl ValidatorState {
         }
     }
 
-    fn end_container(&mut self, s: &CompiledSchemas) {
+    fn end_container(&mut self, s: Ctx<'_>) {
         let Some(f) = self.frames.pop() else {
             return;
         };
@@ -1569,7 +1683,7 @@ impl ValidatorState {
         }
     }
 
-    fn finish_value(&mut self, s: &CompiledSchemas, start: usize, canon: Option<Canon>) {
+    fn finish_value(&mut self, s: Ctx<'_>, start: usize, canon: Option<Canon>) {
         if let Some(pf) = self.frames.last()
             && !pf.object
         {
@@ -1665,9 +1779,20 @@ impl ValidatorState {
 impl JsonSink for ValidatorSink<'_> {
     fn event(&mut self, ev: Event<'_>) -> Result<(), SinkStop> {
         let st = &mut *self.state;
-        let s = self.schemas;
+        let s = self.ctx;
         if st.limit.is_some() {
             return Err(SinkStop);
+        }
+        st.work += 1 + st.insts.len();
+        if let Event::Key(v) | Event::String(v) = ev {
+            st.work += v.len() / 16;
+        }
+        if st.work >= Ctx::WORK_PER_LOOK {
+            st.work = 0;
+            if s.is_over() {
+                st.limit = Some(ValidatorLimit::Time);
+                return Err(SinkStop);
+            }
         }
         for c in st.caps.iter_mut() {
             c.event(&ev);

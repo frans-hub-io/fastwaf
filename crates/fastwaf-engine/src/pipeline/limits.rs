@@ -13,6 +13,7 @@ use fastwaf_core::{
 use super::{RateLimitHit, Transaction};
 use crate::normalize::PathIssues;
 use crate::policy::CompiledPolicy;
+use crate::schema::PointerWriter;
 
 /// Where step 3 stands.
 #[derive(Default)]
@@ -180,12 +181,13 @@ impl Transaction {
         }
         let mut visits = std::mem::take(&mut self.visits);
         let mut pointers = String::new();
+        let mut writer = PointerWriter::default();
         let free: Vec<_> = self
             .body_free
             .iter()
             .map(|f| {
                 let start = pointers.len();
-                f.push_pointer(&mut pointers);
+                writer.push(f, &mut pointers);
                 (start..pointers.len(), f.value())
             })
             .collect();

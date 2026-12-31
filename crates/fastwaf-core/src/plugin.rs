@@ -223,6 +223,20 @@ pub trait CompiledDetector: Send + Sync {
     fn media_types(&self) -> &[MediaRange];
     /// Field-level: called for each scanned field after transforms (rule op `detect: <id>`).
     fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings);
+    /// [`Self::inspect_field`] with a function that returns true once the request is out of
+    /// time. A detector whose work on a large field takes more than a millisecond asks it now
+    /// and then and gives up with `false`; findings added before count for nothing. The default
+    /// runs [`Self::inspect_field`] to its end.
+    fn inspect_field_until(
+        &self,
+        field: &FieldRef<'_>,
+        stop: &(dyn Fn() -> bool + Sync),
+        out: &mut Findings,
+    ) -> bool {
+        let _ = stop;
+        self.inspect_field(field, out);
+        true
+    }
     /// True when [`Self::inspect_field`] depends only on the field's location and value, not
     /// on its name, so the evaluator may reuse its outcome for a repeated value of the same
     /// kind instead of calling it again. The default is `false`.

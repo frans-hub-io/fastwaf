@@ -16,11 +16,12 @@
 //! slashes ([`crate::normalize::PathIssues::UNRESOLVED`]).
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
 use fastwaf_core::{Diagnostic, HeaderList, diag::codes};
 use fastwaf_ir::{HeaderMatchType, PathMatchType, StaticAction, StaticRuleIr};
+use fastwaf_rules::bounded::{BoundedRegex, StopFn, Stopped};
 use ipnet::IpNet;
-use regex::{Regex, RegexBuilder};
 
 use crate::schema::PatternLimits;
 
@@ -28,13 +29,13 @@ use crate::schema::PatternLimits;
 enum PathCond {
     Exact(String),
     Prefix(String),
-    Regex(Regex),
+    Regex(Arc<BoundedRegex>),
 }
 
 #[derive(Clone, Debug)]
 enum ValueCond {
     Exact(Vec<u8>),
-    Regex(Regex),
+    Regex(Arc<BoundedRegex>),
 }
 
 #[derive(Clone, Debug)]
@@ -91,11 +92,11 @@ pub struct StaticMatcher {
     rules: Vec<StaticRule>,
 }
 
-fn full_regex(pattern: &str, limits: PatternLimits) -> Result<Regex, regex::Error> {
-    RegexBuilder::new(&format!("^(?:{pattern})$"))
-        .size_limit(limits.size_limit)
-        .dfa_size_limit(limits.dfa_size_limit)
-        .build()
+fn full_regex(pattern: &str, limits: PatternLimits) -> Option<Arc<BoundedRegex>> {
+    let full = format!("^(?:{pattern})$");
+    BoundedRegex::for_text(&full, limits.size_limit, limits.dfa_size_limit)
+        .ok()
+        .map(Arc::new)
 }
 
 fn segment_prefix(path: &str, prefix: &str) -> bool {
@@ -135,8 +136,8 @@ impl StaticMatcher {
                         paths.push(PathCond::Prefix(v.to_owned()));
                     }
                     PathMatchType::RegularExpression => match full_regex(&p.value, limits) {
-                        Ok(re) => paths.push(PathCond::Regex(re)),
-                        Err(_) => {
+                        Some(re) => paths.push(PathCond::Regex(re)),
+                        None => {
                             ok = false;
                             diags.push(
                                 Diagnostic::error(
@@ -155,8 +156,8 @@ impl StaticMatcher {
                 let value = match h.r#type {
                     HeaderMatchType::Exact => ValueCond::Exact(h.value.as_bytes().to_vec()),
                     HeaderMatchType::RegularExpression => match full_regex(&h.value, limits) {
-                        Ok(re) => ValueCond::Regex(re),
-                        Err(_) => {
+                        Some(re) => ValueCond::Regex(re),
+                        None => {
                             ok = false;
                             diags.push(
                                 Diagnostic::error(
@@ -208,35 +209,55 @@ impl StaticMatcher {
 
     /// Step 1 for one request.
     pub fn evaluate(&self, req: &StaticRequest<'_>) -> StaticOutcome<'_> {
+        self.evaluate_until(req, &|| false)
+            .unwrap_or(StaticOutcome::None)
+    }
+
+    /// [`StaticMatcher::evaluate`] that gives up once `stop` returns true.
+    pub fn evaluate_until(
+        &self,
+        req: &StaticRequest<'_>,
+        stop: StopFn<'_>,
+    ) -> Result<StaticOutcome<'_>, Stopped> {
         let mut allow: Option<&str> = None;
         for r in &self.rules {
             match r.action {
                 StaticAction::Deny => {
-                    let alt = req.other_paths.iter().any(|p| r.matches(req, p));
-                    if alt || r.matches(req, req.path) {
-                        return StaticOutcome::Deny(&r.name);
+                    for path in req.other_paths.iter().map(String::as_str).chain([req.path]) {
+                        if r.matches(req, path, stop)? {
+                            return Ok(StaticOutcome::Deny(&r.name));
+                        }
                     }
                 }
                 StaticAction::Allow => {
-                    if req.resolved && r.matches(req, req.path) {
+                    if req.resolved && r.matches(req, req.path, stop)? {
                         allow.get_or_insert(&r.name);
                     }
                 }
                 StaticAction::Tag => {}
             }
         }
-        allow.map_or(StaticOutcome::None, StaticOutcome::Allow)
+        Ok(allow.map_or(StaticOutcome::None, StaticOutcome::Allow))
     }
 
     /// The tags of every matching `tag` rule, in rule order, without duplicates; none when the
     /// path resolves differently on some servers.
     pub fn tags(&self, req: &StaticRequest<'_>) -> Vec<String> {
+        self.tags_until(req, &|| false).unwrap_or_default()
+    }
+
+    /// [`StaticMatcher::tags`] that gives up once `stop` returns true.
+    pub fn tags_until(
+        &self,
+        req: &StaticRequest<'_>,
+        stop: StopFn<'_>,
+    ) -> Result<Vec<String>, Stopped> {
         let mut out: Vec<String> = Vec::new();
         if !req.resolved {
-            return out;
+            return Ok(out);
         }
         for r in &self.rules {
-            if r.action == StaticAction::Tag && r.matches(req, req.path) {
+            if r.action == StaticAction::Tag && r.matches(req, req.path, stop)? {
                 for t in &r.tags {
                     if !out.contains(t) {
                         out.push(t.clone());
@@ -244,37 +265,61 @@ impl StaticMatcher {
                 }
             }
         }
-        out
+        Ok(out)
     }
 }
 
 impl StaticRule {
-    fn matches(&self, req: &StaticRequest<'_>, path: &str) -> bool {
+    fn matches(
+        &self,
+        req: &StaticRequest<'_>,
+        path: &str,
+        stop: StopFn<'_>,
+    ) -> Result<bool, Stopped> {
         if !self.cidrs.is_empty() {
             let Some(ip) = req.client_ip.map(unmap) else {
-                return false;
+                return Ok(false);
             };
             if !self.cidrs.iter().any(|n| n.contains(&ip)) {
-                return false;
+                return Ok(false);
             }
         }
         if !self.methods.is_empty() && !self.methods.iter().any(|m| m.as_slice() == req.method) {
-            return false;
+            return Ok(false);
         }
-        if !self.paths.is_empty()
-            && !self.paths.iter().any(|p| match p {
-                PathCond::Exact(v) => path == v,
-                PathCond::Prefix(v) => segment_prefix(path, v),
-                PathCond::Regex(re) => re.is_match(path),
-            })
-        {
-            return false;
+        if !self.paths.is_empty() {
+            let mut any = false;
+            for p in &self.paths {
+                any = match p {
+                    PathCond::Exact(v) => path == v,
+                    PathCond::Prefix(v) => segment_prefix(path, v),
+                    PathCond::Regex(re) => re.is_match(path.as_bytes(), stop)?,
+                };
+                if any {
+                    break;
+                }
+            }
+            if !any {
+                return Ok(false);
+            }
         }
-        self.headers.iter().all(|h| {
-            req.headers.get_all(&h.name).any(|v| match &h.value {
-                ValueCond::Exact(e) => v == e.as_slice(),
-                ValueCond::Regex(re) => std::str::from_utf8(v).is_ok_and(|s| re.is_match(s)),
-            })
-        })
+        for h in &self.headers {
+            let mut any = false;
+            for v in req.headers.get_all(&h.name) {
+                any = match &h.value {
+                    ValueCond::Exact(e) => v == e.as_slice(),
+                    ValueCond::Regex(re) => {
+                        std::str::from_utf8(v).is_ok() && re.is_match(v, stop)?
+                    }
+                };
+                if any {
+                    break;
+                }
+            }
+            if !any {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }

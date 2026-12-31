@@ -44,12 +44,15 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use fastwaf_core::{FieldRef, Finding, FindingKind, Findings, InspectError, MatchMeta, Reason};
 use fastwaf_ir::{Family, SignatureIr};
-use regex_automata::{Input, PatternSet, meta};
+use fastwaf_libinjection::{detect_sqli_span_until, detect_xss_reason_until};
+use regex_automata::{PatternSet, meta};
 
 use crate::backtrack::BacktrackOutcome;
+use crate::bounded::{BoundedRegex, DIRECT_STEPS};
 use crate::compile::{
     AllOfMatcher, CompiledRuleSet, GroupMatcher, MergedPrefilter, Op, PartMatcher,
 };
@@ -287,6 +290,8 @@ pub enum BudgetLimit {
     RegexCalls,
     /// CPU time of the evaluating thread ([`ScanBudget::with_segment`]).
     CpuTime,
+    /// The caller gave up ([`ScanBudget::with_cancel`]).
+    Cancelled,
     /// Wall-clock deadline or ceiling ([`ScanBudget::with_deadline`],
     /// [`ScanBudget::with_segment`]).
     WallClock,
@@ -314,8 +319,15 @@ impl Segment {
 }
 
 /// Per-request matching budget: bytes read by transforms and scanned by matchers, regex calls,
-/// and optionally time, checked every [`Self::TIME_CHECK_EVERY`] charges. Share one budget between steps 5 and 7
-/// (and the virtual patch step) so the limit is per request.
+/// and optionally time. Share one budget between steps 5 and 7 (and the virtual patch step) so
+/// the limit is per request.
+///
+/// The time is looked at before the next piece of work once [`Self::TIME_CHECK_EVERY`] charges
+/// or [`Self::WORK_PER_LOOK`] of work passed since the last look, after every call of a detector
+/// that is not built in or reads [`Self::WORK_PER_LOOK`] or more, and inside every scan that can
+/// take longer than a few milliseconds: the built-in detectors, the regex engines and phrase
+/// searches with many matches. An evaluation therefore ends within milliseconds after its time.
+/// A look reads the monotonic clock (tens of nanoseconds) and the cancel flag.
 ///
 /// Time is bounded either by a plain wall-clock deadline ([`Self::with_deadline`]) or per
 /// synchronous segment ([`Self::with_segment`]): the CPU time the evaluating thread consumes
@@ -333,7 +345,9 @@ pub struct ScanBudget {
     regex_calls: u64,
     deadline: Option<Instant>,
     segment: Option<Segment>,
+    cancel: Option<Arc<AtomicBool>>,
     ticks: u32,
+    unlooked: u64,
     exhausted: Option<BudgetLimit>,
 }
 
@@ -345,6 +359,11 @@ impl ScanBudget {
     /// Charges between two time checks (a clock read each); one charge is one scan or regex
     /// call of one field, so this is microseconds of work.
     pub const TIME_CHECK_EVERY: u32 = 64;
+    /// Work between two time checks: bytes read, or automaton steps divided by
+    /// [`Self::STEPS_PER_WORK`].
+    pub const WORK_PER_LOOK: u64 = 32 * 1024;
+    /// Automaton steps that count as one byte of work.
+    pub const STEPS_PER_WORK: u64 = 64;
     /// Segment wall time from which [`Self::segment_cpu`] reads the thread CPU clock.
     pub const CPU_CLOCK_AFTER: Duration = Duration::from_millis(1);
 
@@ -357,7 +376,9 @@ impl ScanBudget {
             regex_calls: 0,
             deadline: None,
             segment: None,
+            cancel: None,
             ticks: 0,
+            unlooked: 0,
             exhausted: None,
         }
     }
@@ -380,6 +401,12 @@ impl ScanBudget {
     /// Adds a wall-clock deadline.
     pub fn with_deadline(mut self, deadline: Instant) -> Self {
         self.deadline = Some(deadline);
+        self
+    }
+
+    /// Adds a flag that ends the evaluation once it is set: the caller no longer waits.
+    pub fn with_cancel(mut self, cancel: Option<Arc<AtomicBool>>) -> Self {
+        self.cancel = cancel;
         self
     }
 
@@ -417,6 +444,16 @@ impl ScanBudget {
     }
 
     fn time_exhausted(&self) -> Option<BudgetLimit> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(AtomicOrdering::Relaxed))
+        {
+            return Some(BudgetLimit::Cancelled);
+        }
+        if self.deadline.is_none() && self.segment.is_none() {
+            return None;
+        }
         let now = Instant::now();
         if self.deadline.is_some_and(|d| now >= d) {
             return Some(BudgetLimit::WallClock);
@@ -448,16 +485,68 @@ impl ScanBudget {
             self.exhausted = Some(BudgetLimit::RegexCalls);
             return Err(EvalError::BudgetExceeded);
         }
-        if self.deadline.is_some() || self.segment.is_some() {
-            self.ticks = self.ticks.wrapping_add(1);
-            if self.ticks.is_multiple_of(Self::TIME_CHECK_EVERY)
-                && let Some(limit) = self.time_exhausted()
-            {
-                self.exhausted = Some(limit);
-                return Err(EvalError::BudgetExceeded);
-            }
+        self.ticks = self.ticks.wrapping_add(1);
+        let due = self.unlooked >= Self::WORK_PER_LOOK
+            || self.ticks.is_multiple_of(Self::TIME_CHECK_EVERY);
+        if due {
+            self.check_time()?;
+        }
+        self.unlooked = self.unlooked.saturating_add(bytes);
+        Ok(())
+    }
+
+    /// Counts work that is not charged, such as matches of a phrase search; the time is looked
+    /// at once enough of it passed.
+    pub(crate) fn work(&mut self, n: u64) -> Result<(), EvalError> {
+        self.unlooked = self.unlooked.saturating_add(n);
+        if self.unlooked >= Self::WORK_PER_LOOK {
+            return self.check_time();
         }
         Ok(())
+    }
+
+    /// True once the evaluation has to end: the question of a scan that runs.
+    pub fn is_over(&self) -> bool {
+        self.exhausted.is_some() || self.time_exhausted().is_some()
+    }
+
+    /// The error of a scan that ended because [`Self::is_over`] was true.
+    pub(crate) fn over(&mut self) -> EvalError {
+        if self.check_time().is_ok() {
+            self.exhausted = Some(BudgetLimit::WallClock);
+        }
+        EvalError::BudgetExceeded
+    }
+
+    /// Runs `re` on `v`, charged as one regex call over `v`.
+    pub fn regex(&mut self, re: &BoundedRegex, v: &[u8]) -> Result<bool, EvalError> {
+        self.charge(v.len() as u64, 1)?;
+        self.steps(re.steps(v.len()));
+        match re.is_match(v, &|| self.is_over()) {
+            Ok(found) => Ok(found),
+            Err(_) => Err(self.over()),
+        }
+    }
+
+    /// Runs the set `re` on `v`, charged as one regex call over `v`.
+    pub(crate) fn regex_set(
+        &mut self,
+        re: &BoundedRegex,
+        v: &[u8],
+        set: &mut PatternSet,
+    ) -> Result<(), EvalError> {
+        self.charge(v.len() as u64, 1)?;
+        self.steps(re.steps(v.len()));
+        match re.which(v, set, &|| self.is_over()) {
+            Ok(()) => Ok(()),
+            Err(_) => Err(self.over()),
+        }
+    }
+
+    fn steps(&mut self, n: u64) {
+        self.unlooked = self
+            .unlooked
+            .saturating_add(n.min(DIRECT_STEPS) / Self::STEPS_PER_WORK);
     }
 
     /// Checks the time limits now, regardless of the charge count; for work that charges
@@ -466,6 +555,7 @@ impl ScanBudget {
         if self.exhausted.is_some() {
             return Err(EvalError::BudgetExceeded);
         }
+        self.unlooked = 0;
         if let Some(limit) = self.time_exhausted() {
             self.exhausted = Some(limit);
             return Err(EvalError::BudgetExceeded);
@@ -567,6 +657,23 @@ impl LiveCounts {
     }
 }
 
+/// Counts the matches of a phrase search for the budget: phrases that contain each other give
+/// many matches for one byte.
+#[derive(Default)]
+struct Matches(u64);
+
+impl Matches {
+    const PER_WORK: u64 = 1024;
+
+    fn count(&mut self, n: usize, budget: &mut ScanBudget) -> Result<(), EvalError> {
+        self.0 += 1 + n as u64;
+        if self.0 < Self::PER_WORK {
+            return Ok(());
+        }
+        budget.work(std::mem::take(&mut self.0))
+    }
+}
+
 /// Candidates of one merged prefilter scan of a field value: sorted, distinct slots.
 #[derive(Debug, Default)]
 struct MergedScan {
@@ -575,14 +682,26 @@ struct MergedScan {
 }
 
 impl MergedScan {
-    fn scan(&mut self, mp: &MergedPrefilter, v: &[u8]) {
+    fn scan(
+        &mut self,
+        mp: &MergedPrefilter,
+        v: &[u8],
+        budget: &mut ScanBudget,
+    ) -> Result<(), EvalError> {
         let total = mp.offsets.last().copied().unwrap_or(0) as usize;
         if self.seen.len() < total {
             self.seen.resize(total, false);
         }
         self.hits.clear();
+        let mut matches = Matches::default();
+        let mut result = Ok(());
         for mat in mp.ac.find_overlapping_iter(v) {
-            for &slot in mp.pattern_slots(mat.pattern().as_usize()) {
+            let slots = mp.pattern_slots(mat.pattern().as_usize());
+            result = matches.count(slots.len(), budget);
+            if result.is_err() {
+                break;
+            }
+            for &slot in slots {
                 let seen = &mut self.seen[slot as usize];
                 if !*seen {
                     *seen = true;
@@ -594,6 +713,7 @@ impl MergedScan {
             self.seen[h as usize] = false;
         }
         self.hits.sort_unstable();
+        result
     }
 
     /// The candidates of the group whose slots are `lo..hi`.
@@ -1216,7 +1336,7 @@ impl CompiledRuleSet {
                             || m.prefilter.as_ref().is_some_and(|p| p.ac.is_some())) =>
                 {
                     if !merged_ready {
-                        merged.scan(mp, value);
+                        merged.scan(mp, value, budget)?;
                         merged_ready = true;
                     }
                     let (lo, hi) = (mp.offsets[gpos], mp.offsets[gpos + 1]);
@@ -1338,7 +1458,11 @@ impl CompiledRuleSet {
                 .position(|(x, _)| *x == r)
                 .map(|i| explain.detected.swap_remove(i).1);
             let match_meta = match fired {
-                Some(f) if !explain.off && explain.count < Explain::MAX => {
+                Some(f)
+                    if !explain.off
+                        && explain.count < Explain::MAX
+                        && budget.work(f.val.len() as u64).is_ok() =>
+                {
                     explain.count += 1;
                     Some(Box::new(self.explain(
                         r,
@@ -1347,6 +1471,7 @@ impl CompiledRuleSet {
                         f,
                         explain.capture,
                         detected.as_deref(),
+                        budget,
                     )))
                 }
                 _ => None,
@@ -1415,7 +1540,9 @@ impl CompiledRuleSet {
                     let g = &self.targets[kind.index()][gpos as usize];
                     let (st, _) = chains.apply(&self.chains[g.chain as usize], value);
                     if let Op::Detect(d) = &self.rules[rule as usize].op
-                        && self.detect(*d, kind, path, chains.value(st, value))
+                        && self
+                            .detect_meta(*d, kind, path, chains.value(st, value), budget)?
+                            .is_some()
                     {
                         hits.push(rule);
                     }
@@ -1445,7 +1572,7 @@ impl CompiledRuleSet {
 
     /// A find-capable regex of a linear `rx` rule, built on first use and cached (bounded).
     #[cold]
-    fn explain_regex(&self, r: u32) -> Option<Arc<meta::Regex>> {
+    fn explain_regex(&self, r: u32) -> Option<Arc<BoundedRegex>> {
         let src = self.rules[r as usize].rx_source.as_deref()?;
         let mut cache = self.explain_rx.lock().ok()?;
         if let Some(re) = cache.get(&r) {
@@ -1454,9 +1581,8 @@ impl CompiledRuleSet {
         if cache.len() >= Self::MAX_EXPLAIN_REGEXES {
             cache.clear();
         }
-        let re = meta::Builder::new()
-            .syntax(regex_automata::util::syntax::Config::new().utf8(false))
-            .build(src)
+        let syntax = regex_automata::util::syntax::Config::new().utf8(false);
+        let re = BoundedRegex::new(&[src], syntax, meta::Config::new())
             .ok()
             .map(Arc::new);
         cache.insert(r, re.clone());
@@ -1465,9 +1591,11 @@ impl CompiledRuleSet {
 
     /// Match metadata of rule `r` that fired on `fired` (contract §15.12.3): the operator, the
     /// rule's own phrase, the libinjection fingerprint or XSS reason, the match position in
-    /// the inspected value, which transforms changed the value, and the capture snippet.
+    /// the inspected value, which transforms changed the value, and the capture snippet. Parts
+    /// that would take longer than the request's time stay out.
     #[cold]
     #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
     fn explain(
         &self,
         r: u32,
@@ -1476,6 +1604,7 @@ impl CompiledRuleSet {
         fired: Fired<'_>,
         capture: usize,
         detected: Option<&MatchMeta>,
+        budget: &mut ScanBudget,
     ) -> MatchMeta {
         use fastwaf_core::{MatchOperator as O, XssMeta};
         let rule = &self.rules[r as usize];
@@ -1497,15 +1626,18 @@ impl CompiledRuleSet {
                 meta.operator = Some(O::Rx);
                 span = self
                     .explain_regex(r)
-                    .and_then(|re| re.find(Input::new(val)))
-                    .map(|m| (m.start(), m.len()));
+                    .and_then(|re| re.find(val, &|| budget.is_over()).ok()?);
             }
             Op::Backtrack(_) => meta.operator = Some(O::Rx),
             Op::Pm => {
                 meta.operator = Some(O::Pm);
                 if let Some(pm) = fired.group.and_then(|g| g.pm.as_ref()) {
+                    let mut matches = Matches::default();
                     for mat in pm.ac.find_overlapping_iter(val) {
                         let p = mat.pattern().as_usize();
+                        if matches.count(pm.pattern_rules[p].len(), budget).is_err() {
+                            break;
+                        }
                         if pm.pattern_rules[p].contains(&r) {
                             meta.phrase = Some(lossy_cut(&pm.phrases[p], 64));
                             span = Some((mat.start(), mat.len()));
@@ -1546,13 +1678,15 @@ impl CompiledRuleSet {
                 meta.operator = Some(O::Detect);
                 match self.detectors[*d].0.as_str() {
                     "sqli" => {
-                        if let Some(s) = fastwaf_libinjection::detect_sqli_span(val) {
+                        let stop = || budget.is_over();
+                        if let Ok(Some(s)) = detect_sqli_span_until(val, &stop) {
                             meta.fingerprint = Some(s.matched.as_str().to_owned());
                             span = Some((s.offset, s.length));
                         }
                     }
                     "xss" => {
-                        if let Some(x) = fastwaf_libinjection::detect_xss_reason(val) {
+                        let stop = || budget.is_over();
+                        if let Ok(Some(x)) = detect_xss_reason_until(val, &stop) {
                             meta.xss = Some(XssMeta {
                                 context: x.context.as_str().to_owned(),
                                 trigger: x.trigger.as_str().to_owned(),
@@ -1572,6 +1706,9 @@ impl CompiledRuleSet {
         let mut cur: Vec<u8> = fired.raw.to_vec();
         let mut next: Vec<u8> = Vec::new();
         for (i, t) in rule.transforms.iter().enumerate().take(32) {
+            if budget.work(cur.len() as u64).is_err() {
+                break;
+            }
             if let Some(t) = crate::transform::Transform::from_name(t)
                 && t.apply(&cur, &mut next)
             {
@@ -1602,20 +1739,17 @@ impl CompiledRuleSet {
         meta
     }
 
-    /// Runs detector `d` on the field value `v`.
-    fn detect(&self, d: usize, kind: TargetKind, path: PathKind<'_>, v: &[u8]) -> bool {
-        self.detect_meta(d, kind, path, v).is_some()
-    }
-
     /// Runs detector `d` on `v`: `None` without a hit, else the match metadata the detector
-    /// gave with its finding (fingerprint, XSS reason, position), when it gave any.
+    /// gave with its finding (fingerprint, XSS reason, position), when it gave any. A detector
+    /// that ends early because the time is over gives the budget error.
     fn detect_meta(
         &self,
         d: usize,
         kind: TargetKind,
         path: PathKind<'_>,
         v: &[u8],
-    ) -> Option<Option<Box<MatchMeta>>> {
+        budget: &mut ScanBudget,
+    ) -> Result<Option<Option<Box<MatchMeta>>>, EvalError> {
         let name = match path {
             PathKind::Name(n) => String::from_utf8_lossy(n),
             PathKind::Index(i) => Cow::Owned(i.to_string()),
@@ -1627,9 +1761,16 @@ impl CompiledRuleSet {
             value: v,
         };
         let mut tmp = Findings::new();
-        self.detectors[d].1.inspect_field(&field, &mut tmp);
-        let first = tmp.into_vec().into_iter().next()?;
-        Some(first.match_meta)
+        let detector = &self.detectors[d].1;
+        if !detector.inspect_field_until(&field, &|| budget.is_over(), &mut tmp) {
+            return Err(budget.over());
+        }
+        if detector.value_only() {
+            budget.work(v.len() as u64)?;
+        } else {
+            budget.check_time()?;
+        }
+        Ok(tmp.into_vec().into_iter().next().map(|f| f.match_meta))
     }
 
     fn selector_matches(
@@ -1638,10 +1779,7 @@ impl CompiledRuleSet {
         name: &[u8],
         budget: &mut ScanBudget,
     ) -> Result<bool, EvalError> {
-        let s = &self.selectors[si as usize];
-        let (bytes, calls) = s.cost(name);
-        budget.charge(bytes, calls)?;
-        Ok(s.matches(name))
+        self.selectors[si as usize].matches(name, budget)
     }
 
     fn excluded(
@@ -1693,8 +1831,11 @@ impl CompiledRuleSet {
                 budget.charge(len, 0)?;
                 #[cfg(feature = "profile")]
                 let start = Instant::now();
+                let mut matches = Matches::default();
                 for mat in pm.ac.find_overlapping_iter(v) {
-                    for &r in &pm.pattern_rules[mat.pattern().as_usize()] {
+                    let rules = &pm.pattern_rules[mat.pattern().as_usize()];
+                    matches.count(rules.len(), budget)?;
+                    for &r in rules {
                         if live(r) && !scratch.hits.contains(&r) {
                             scratch.hits.push(r);
                             remaining -= 1;
@@ -1713,14 +1854,13 @@ impl CompiledRuleSet {
             && counts.set
             && let Some(patset) = scratch.patset.as_mut()
         {
-            budget.charge(len, 1)?;
             patset.clear();
             timed!(
                 "set",
                 0,
                 "regex set".to_owned(),
-                set.re.which_overlapping_matches(&Input::new(v), patset)
-            );
+                budget.regex_set(&set.re, v, patset)
+            )?;
             for pid in patset.iter() {
                 let r = set.rules[pid.as_usize()];
                 if live(r) {
@@ -1738,6 +1878,7 @@ impl CompiledRuleSet {
             let start = Instant::now();
             let Scratch { cand, locals, .. } = &mut *scratch;
             locals.clear();
+            let mut over = Ok(());
             let mut mark = |local: u32, remaining: &mut usize| {
                 let c = &mut cand[local as usize];
                 if !*c {
@@ -1772,10 +1913,14 @@ impl CompiledRuleSet {
             } else if let Some(ac) = &pf.ac
                 && remaining > 0
             {
+                let mut matches = Matches::default();
                 for mat in ac.find_overlapping_iter(v) {
-                    pf.pattern_locals[mat.pattern().as_usize()]
-                        .iter()
-                        .for_each(|&l| mark(l, &mut remaining));
+                    let rules = &pf.pattern_locals[mat.pattern().as_usize()];
+                    over = matches.count(rules.len(), budget);
+                    if over.is_err() {
+                        break;
+                    }
+                    rules.iter().for_each(|&l| mark(l, &mut remaining));
                     if remaining == 0 {
                         break;
                     }
@@ -1784,6 +1929,7 @@ impl CompiledRuleSet {
             for &local in locals.iter() {
                 cand[local as usize] = false;
             }
+            over?;
             locals.sort_unstable();
             #[cfg(feature = "profile")]
             crate::profile::record(
@@ -1805,10 +1951,7 @@ impl CompiledRuleSet {
                 }
                 let hit = timed!("rule", r as usize, format!("prefiltered {}", rule.id), {
                     match &rule.op {
-                        Op::Rx(Some(re)) => {
-                            budget.charge(len, 1)?;
-                            re.is_match(Input::new(v))
-                        }
+                        Op::Rx(Some(re)) => budget.regex(re, v)?,
                         Op::AllOf(m) => m.is_match(v, budget)?,
                         _ => false,
                     }
@@ -1861,7 +2004,7 @@ impl CompiledRuleSet {
                         rec.group_detects = true;
                     }
                     budget.charge(len, 0)?;
-                    let found = self.detect_meta(*d, kind, path, v);
+                    let found = self.detect_meta(*d, kind, path, v, budget)?;
                     let hit = found.is_some();
                     if let Some(Some(m)) = found
                         && !scratch.explain.off
@@ -1880,9 +2023,11 @@ impl CompiledRuleSet {
                 }
                 Op::Backtrack(re) => {
                     budget.charge(len, 1)?;
-                    match re.is_match(v) {
+                    budget.work(len)?;
+                    match re.is_match(v, &|| budget.is_over()) {
                         BacktrackOutcome::Match => true,
                         BacktrackOutcome::NoMatch => false,
+                        BacktrackOutcome::OutOfTime => return Err(budget.over()),
                         BacktrackOutcome::LimitExceeded => {
                             if !scratch.limited.contains(&rule.id) {
                                 scratch.limited.push(rule.id.clone());
@@ -1920,10 +2065,7 @@ impl AllOfMatcher {
         let len = v.len() as u64;
         for part in &self.parts {
             let found = match &part.matcher {
-                PartMatcher::Rx(re) => {
-                    budget.charge(len, 1)?;
-                    re.is_match(Input::new(v))
-                }
+                PartMatcher::Rx(re) => budget.regex(re, v)?,
                 PartMatcher::Pm(ac) => {
                     budget.charge(len, 0)?;
                     ac.is_match(v)

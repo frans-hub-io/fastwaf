@@ -39,7 +39,7 @@ depth limits; an unknown transform, target or operator rejects the rule with a d
 | `transforms` | applied in order before matching |
 | `match` | exactly one operator (below), with optional `prefilter` literals (`rx` only) |
 | `tags` | free tags; exclusions can select by tag |
-| `engine` | `linear` (default); `backtrack` (`rx` only) is allowed only for rules the shipped `testoverride.yaml` lists; the shipped CRS rule set lists none |
+| `engine` | `linear` (default); `backtrack` (`rx` only) for a pattern with look-around or back-references. The shipped CRS rule set does not use it |
 
 ## Targets
 
@@ -104,9 +104,13 @@ one element must not be negated.
 Per pattern: compiled size at most 1 MiB (DFA 2 MiB); whole rule set at most 64 MiB compiled; regular expressions
 are matched with a linear-time engine, so they cannot cause catastrophic backtracking. Every byte scanned and every
 regular-expression call counts against the request budget (`timeouts.requestCpuBudget`); when it runs out, the
-request gets `budget_exceeded` and the policy's failure mode.
+request gets `budget_exceeded` and the policy's failure mode. A search stops at the budget too. A pattern with a large
+counted repetition, such as `a.{2000}b`, is read many times slower than a small one: use the smallest count that works.
 
-A rule on `engine: backtrack` is bounded by a backtrack limit (10 000 steps per search). A search that hits it counts
+A pattern with look-around or back-references does not compile on the linear engine; the message of the refused rule
+says that it needs `engine: backtrack`. Such a rule is bounded by a backtrack limit (10 000 steps per search), by the
+request budget, and by the length of the field times the size of the pattern: a search too large to end in time is not
+started and gives `budget_exceeded`. A search that hits the backtrack limit counts
 as "no match" for that rule on that field: the request is not failed, the rule may still match another field,
 `fastwaf_rule_backtrack_limit_total{rule}` is incremented and the audit line carries a `rule.backtrackLimit` note
 (see [Metrics](metrics.md) and [Audit log](audit-log.md)).

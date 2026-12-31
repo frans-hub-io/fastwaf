@@ -496,6 +496,23 @@ fn compile_rejections() {
 }
 
 #[test]
+fn a_pattern_for_the_other_engine_says_so() {
+    for (pattern, says) in [("a(?=b)", true), ("(a)\\\\1", true), ("(a", false)] {
+        let y = rule(
+            "r",
+            "[query.values]",
+            "[]",
+            &format!("{{rx: \"{pattern}\"}}"),
+        );
+        let (set, diags) = compile_yaml_with(&y, &CompileLimits::default());
+        assert!(set.is_empty());
+        assert_eq!(diags[0].code, codes::RULE_REGEX_INVALID);
+        let said = diags[0].message.contains("engine: backtrack");
+        assert_eq!(said, says, "{pattern}: {}", diags[0]);
+    }
+}
+
+#[test]
 fn backtrack_allow_list() {
     let y = format!(
         "{}    engine: backtrack\n",
