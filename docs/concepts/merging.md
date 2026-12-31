@@ -27,7 +27,7 @@ force a setting (for example `failureMode: FailClosed`) that no route policy can
 | objects (`bodyLimits`, `limits`, `signatures`, `timeouts`, `audit`, `blockResponse`, `openapi.violations`, `responseInspection`, `protocols.*`, `ipReputation`, `geo`, `tlsFingerprint`, `loginProtection`, `webhooks`, `pageScripts`, `botProtection`, `apiDiscovery`, `fileScan`, `accessControl`, `csrf`, `securityHeaders`, `ddosProtection`) | merged field by field |
 | `openapi.sources` | the whole list is replaced (specifications are a unit) |
 | `exclusions`, `staticRules`, `virtualPatches`, `virtualPatchRefs`, `rateLimits`, `signatures.ruleSetRefs`, `ipReputation.ruleSetRefs`, `responseInspection.dlp.rules`, `geo.rules`, `tlsFingerprint.rules`, `loginProtection.endpoints`, `webhooks.endpoints`, `pageScripts.scripts`, `botProtection.rules`, `accessControl.rules`, `protocols.ai.mcp.toolRules`, `protocols.ai.llm.tokenBudgets` | concatenated, keyed by `name`, `id` or `pack`; a more specific level replaces an item with the same key |
-| `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say |
+| `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | each list replaced as a whole; Gateway `overrides` win; a pack in the merged `enforcedPacks` applies in full whatever the other two lists and `virtualPatchDefaults` say, and a reference of a policy below does not replace it |
 | `ipReputation.categories`, `protocols.graphql.fieldCosts` | merged key by key |
 | other lists of these blocks (`paths`, `methods`, `tools`, `models`, `contentTypes`) and `protocols.ai.promptInjection` | replaced as a whole |
 | `signatures.disabledRules`, `signatures.families` | union, and key by key (a Gateway policy cannot turn back on a signature rule that a route policy turned off) |
@@ -93,6 +93,71 @@ packs](cve-packs.md#keep-packs-on-for-every-route)). In the same way, `overrides
 policy from setting the action of a class in `openapi.violations` to `Log` or `Ignore`: to enforce the positive model on every
 route, pin `overrides.openapi.violations` for every violation class as well (see [Per-class
 actions](positive-model.md#per-class-actions)).
+
+### What a route policy can still do under `overrides`
+
+`overrides` decide a field that has one value. Lists that are concatenated take the items of every policy, and an item in
+`overrides` replaces only the item with the same name. Whatever the Gateway policy says, a policy of a route can therefore
+add:
+
+| Item | Effect on the route | What stays on |
+|---|---|---|
+| `staticRules` with action `Allow` | matching requests skip route validation, signatures and the checks of MCP and LLM traffic | protocol checks, limits, rate limits, CVE rule packs and access rules; static rules with action `Block`, which win over every `Allow` |
+| `exclusions` | signature rules do not look at the named parts of a request | the other rules and parts |
+| `signatures.disabledRules` | the named signature rules are off | the other rules |
+
+`overrides.staticRules` does not close this: a `Block` rule refuses what it names, but no rule takes the `Allow` of a route
+back. When route owners must not have these items, close them where the policies are written:
+
+- grant write access to `fastwafpolicies` in these namespaces only to the platform team, or let changes go through a
+  review; or
+- refuse the items at the API server. This policy does so in every namespace that has no label
+  `fastwaf-policies: trusted`. Only the platform team may set labels of namespaces.
+
+```yaml
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fastwaf-route-policies
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [fastwaf.franshub.io]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [fastwafpolicies]
+  variables:
+    - name: settings
+      expression: >-
+        (has(object.spec.defaults) ? [object.spec.defaults] : []) +
+        (has(object.spec.overrides) ? [object.spec.overrides] : [])
+  validations:
+    - expression: >-
+        variables.settings.all(s, !has(s.staticRules) || s.staticRules.all(r, r.action != 'Allow'))
+      message: static rules with action Allow are reserved for the platform team
+    - expression: variables.settings.all(s, !has(s.exclusions) || size(s.exclusions) == 0)
+      message: exclusions are reserved for the platform team
+    - expression: >-
+        variables.settings.all(s, !has(s.signatures) || !has(s.signatures.disabledRules) ||
+        size(s.signatures.disabledRules) == 0)
+      message: disabling signature rules is reserved for the platform team
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fastwaf-route-policies
+spec:
+  policyName: fastwaf-route-policies
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - {key: fastwaf-policies, operator: NotIn, values: [trusted]}
+```
+
+Policies that exist already are not checked again until somebody changes them. Fields with one value, such as `mode`,
+`failureMode`, `bodyLimits.oversizeAction` and the thresholds of `signatures`, need no such rule: set them in `overrides`.
 
 ## Re-validation
 

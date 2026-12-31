@@ -85,9 +85,11 @@ done
 k patch fastwafpolicies orders -n shop --subresource=status --type=merge -p \
   '{"status":{"observedGeneration":1,"virtualPatchPacks":[{"pack":"strapi","source":"default","version":"1","product":"Strapi","digest":"sha256:bb","rules":4,"disabledRules":0,"reviewDue":0}]}}' > /dev/null
 before="$(uid fastwafpolicies/orders) $(uid fastwaflistenerpolicies/edge)"
-k get fastwafpolicies,fastwaflistenerpolicies -A -o yaml > old.yaml
+k get fastwafpolicies,fastwaflistenerpolicies,fastwafrulesets -A -o yaml > old.yaml
 
-"$fastwaf" migrate v1beta1 --file old.yaml --out new.yaml
+if "$fastwaf" migrate v1beta1 --file old.yaml --out new.yaml 2> report.log; then fail "a path that is no longer possible is not reported"; fi
+grep -q 'exemptPaths' report.log || fail "the report does not name the path: $(cat report.log)"
+sed -i 's|/pay\*|/pay/*|' new.yaml
 grep -q 'fastwaf.franshub.io/v1beta1' new.yaml || fail "the converted file has no v1beta1 object"
 pass "the exported objects are converted"
 
@@ -111,13 +113,14 @@ gateway=(gateway controller --config controller.yaml --gateway-namespace shop --
 
 controller controller --config controller.yaml
 grep -q 'shop/orders' controller.log || fail "the controller does not name the object that was not converted"
+k get events -n fastwaf-system --field-selector reason=WaitingForConversion -o yaml | grep -q 'shop/orders' || fail "no Event names the object"
 pass "the controller names an object it cannot read"
 
 python3 - new.yaml <<'P'
 import sys
 
 docs = open(sys.argv[1]).read().split("\n---\n")
-for name in ("orders", "renamed", "edge"):
+for name in ("orders", "renamed", "paths", "edge"):
     found = [d for d in docs if f"\n  name: {name}\n" in "\n" + d]
     assert len(found) == 1, name
     open(f"new-{name}.yaml", "w").write(found[0])
@@ -129,6 +132,16 @@ grep -q 'FastWafPolicy shop/renamed' controller.log || fail "a policy that would
 pass "the controller names a policy that would lose a renamed field"
 
 k replace -f new-renamed.yaml > /dev/null
+controller controller --config controller.yaml
+grep -q 'FastWafPolicy shop/paths (spec.defaults.csrf.exemptPaths\[0\])' controller.log || fail "a policy with a value that is no longer possible is not named"
+pass "the controller names a policy with a value that is no longer possible"
+grep -q 'FastWafRuleSet shop/strapi' controller.log || fail "a rule set of a tenant is not named"
+if grep -q 'FastWafRuleSet fastwaf-system/strapi' controller.log; then fail "a rule set that FastWAF installed waits for a person"; fi
+[ "$(k get fastwafrulesets strapi -n fastwaf-system -o 'jsonpath={.spec.type}')" = VirtualPatches ] || fail "the installed rule set was not replaced"
+[ "$(k get fastwafrulesets strapi -n shop -o 'jsonpath={.spec.type}')" = virtualPatches ] || fail "the rule set of a tenant was changed"
+pass "the controller replaces the rule sets that FastWAF installed, and no other"
+
+k replace -f new-paths.yaml > /dev/null
 controller "${gateway[@]}"
 grep -q 'FastWafListenerPolicy shop/edge' controller.log || fail "a listener policy that would lose its address list is not named"
 pass "the gateway controller names a listener policy that would lose its address list"

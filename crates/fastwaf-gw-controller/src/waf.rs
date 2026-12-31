@@ -39,6 +39,11 @@ pub trait WafSource: Debug + Send + Sync {
         None
     }
 
+    /// Why the source cannot answer for any Gateway yet; `None` when it is ready.
+    fn problem(&self) -> Option<String> {
+        None
+    }
+
     /// What the proxies of every Gateway serve, after each pass of the leader.
     fn report(&self, _delivery: BTreeMap<NsName, GatewayDelivery>) {}
 }
@@ -105,6 +110,10 @@ impl WafSource for GatewayWaf {
 
     fn leader(&self) -> Option<watch::Receiver<LeaderStatus>> {
         Some(GatewayWaf::leader(self))
+    }
+
+    fn problem(&self) -> Option<String> {
+        GatewayWaf::problem(self)
     }
 
     fn report(&self, delivery: BTreeMap<NsName, GatewayDelivery>) {
@@ -254,6 +263,7 @@ pub(crate) mod tests {
     #[derive(Debug, Default)]
     pub(crate) struct TestWaf {
         pub(crate) failure: Mutex<Option<String>>,
+        pub(crate) not_ready: Mutex<Option<String>>,
         pub(crate) stale: Mutex<Option<Vec<WafRoute>>>,
         pub(crate) requests: Mutex<Vec<WafRequest>>,
         pub(crate) changed: NoWaf,
@@ -313,6 +323,10 @@ pub(crate) mod tests {
     }
 
     impl WafSource for TestWaf {
+        fn problem(&self) -> Option<String> {
+            self.not_ready.lock().unwrap().clone()
+        }
+
         fn waf_part(&self, request: &WafRequest) -> Result<Arc<WafPart>, String> {
             self.requests.lock().unwrap().push(request.clone());
             if let Some(e) = self.failure.lock().unwrap().clone() {

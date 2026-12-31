@@ -22,6 +22,7 @@ pub mod analyze;
 mod bounded;
 pub mod build;
 pub mod clientip;
+mod compile_cache;
 pub mod config;
 pub mod controller;
 pub mod failopen;
@@ -37,6 +38,7 @@ pub mod sources;
 pub mod status;
 pub mod summary;
 pub mod unconverted;
+pub mod waiting;
 
 pub use config::ControllerConfig;
 pub use controller::{

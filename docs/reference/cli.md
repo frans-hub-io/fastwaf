@@ -358,7 +358,8 @@ the output of `kubectl get -o yaml`; fields that the API server sets are left ou
 
 Then every object is checked against the schema of the current CustomResourceDefinitions. What needs your decision is reported on
 stderr with its path, for example a path such as `/checkout*`, a rule that allows without a condition, or a token issuer without
-audiences. Comments of the YAML files are not kept. Exit code 0, 1 when something needs your attention, 2 for an input error.
+audiences. Stop every controller of 0.4 before you replace the objects, see
+[From 0.4 to 0.5](../operations/upgrades.md#from-04-to-05). Comments of the YAML files are not kept. Exit code 0, 1 when something needs your attention, 2 for an input error.
 
 ## fastwaf check-config
 

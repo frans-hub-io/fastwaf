@@ -508,8 +508,8 @@ so `helm upgrade` updates it. With `crds.keep: true` (default) it carries
 `helm.sh/resource-policy: keep`, so `helm uninstall` leaves the CRD and all policies in place.
 Set `crds.install: false` when CRDs are managed elsewhere.
 
-Rolling upgrades keep capacity (`maxUnavailable: 0`); the controller and the data plane may differ
-by one minor version during an upgrade. Run one installation per cluster: the controller name and
+An upgrade keeps the capacity of the data plane (`maxUnavailable: 0`) and stops every Pod of the old controller before
+it starts the new ones (`maxUnavailable: 100%`, `maxSurge: 0`); controller and data plane may differ by one minor version during an upgrade. Run one installation per cluster: the controller name and
 the cluster-scoped RBAC objects are fixed.
 
 Glue written before the `fastwaf.franshub.io/installation` label existed is re-labelled on the

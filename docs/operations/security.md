@@ -10,6 +10,9 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
   A route attached to several Gateways or listeners keeps the `overrides` of every parent, and the controller denies
   a route whose parents' `overrides` conflict (see [Routes with several parents](../concepts/merging.md#routes-with-several-parents)).
   Limit who may create Gateways of FastWAF-covered classes, and use `allowedRoutes` on platform Gateways.
+- Some lists take items of a route policy whatever `overrides` say: static rules with action `Allow`, `exclusions` and
+  `signatures.disabledRules`. See [What a route policy can still do under
+  overrides](../concepts/merging.md#what-a-route-policy-can-still-do-under-overrides) for an admission policy that closes them.
 - Review changes to `staticRules` with action `Allow`, `exclusions` and `oversizeAction: AllowUninspected`: they
   reduce protection. All of them require a `comment` so reviewers see the intent.
 - Grant write access to `fastwafapispecs` and `fastwafrulesets` only to the teams that own the policies using them.
@@ -19,6 +22,32 @@ General guidance for running FastWAF. Report vulnerabilities as described in `SE
   good policies and their specifications there in ConfigMaps. With `edition: enterprise`
   the controller stores the accepted Enterprise settings of each policy in a ConfigMap named after the policy's uid,
   so its Role allows ConfigMap updates and deletes in that namespace.
+
+## Give the controller only the rights it needs
+
+The controller writes the objects that connect your gateway to FastWAF, for example `EnvoyExtensionPolicy` or
+`EnvoyFilter`. These kinds can change what a gateway does, so a stolen token of the controller is worth more with each of
+them. By default (`auto`) the chart grants write access to the kinds of every supported gateway, because the controller finds
+out by itself which one you use.
+
+- Turn off the gateways you do not have. The chart then leaves their kinds out of the roles:
+
+    ```yaml
+    controller:
+      config:
+        gateways:
+          envoyGateway: "on"
+          kgateway: "off"
+          istio: "off"
+          traefik: "off"
+    ```
+
+- When you use only FastWAF's own gateway, set `dataplane.enabled: false`: the controller gets no write access to the kinds of
+  other gateways.
+- With `controller.config.watchNamespaces` and `controller.config.glueNamespaces` the write access is limited to the
+  namespaces you list.
+
+Check the result with `kubectl auth can-i --list --as=system:serviceaccount:fastwaf-system:fastwaf-controller`.
 
 ## Keep the data plane unreachable from workloads
 

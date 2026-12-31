@@ -5,6 +5,11 @@ Internal mTLS: {{ include "fastwaf.tlsMode" . }} (controller SAN {{ include "fas
 
 Check the rollout:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-controller
+{{- if .Release.IsUpgrade }}
+
+After an upgrade from 0.4 the controller waits until every object is converted. It names them here:
+  kubectl -n {{ .Release.Namespace }} get events --field-selector reason=WaitingForConversion
+{{- end }}
 {{- if .Values.dataplane.enabled }}
   kubectl -n {{ .Release.Namespace }} rollout status deployment/fastwaf-dataplane
 

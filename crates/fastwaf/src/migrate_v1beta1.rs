@@ -559,6 +559,9 @@ pub fn run_v1beta1(args: &V1beta1Args) -> ExitCode {
         }
     };
     eprint!("{}", report_text(&report));
+    eprintln!(
+        "migrate: stop every controller of 0.4 before you replace the objects; it would drop their renamed settings"
+    );
     if report.iter().any(|r| r.kind == ReportKind::NotTranslated) {
         return ExitCode::FAILURE;
     }

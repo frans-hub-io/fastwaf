@@ -1250,7 +1250,7 @@ pub(crate) struct BackendTlsPlans<'a> {
     by_target: BTreeMap<PolicyTarget, Vec<&'a BackendTlsPolicyView>>,
     /// CA ConfigMaps over the Gateway's limit; they are not read.
     over: BTreeSet<NsName>,
-    room: usize,
+    pub(crate) room: usize,
     /// Bytes of CA certificates by the namespace of the policy.
     used: BTreeMap<String, usize>,
     evals: BTreeMap<NsName, PolicyEval>,

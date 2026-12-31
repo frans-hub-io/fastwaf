@@ -510,6 +510,46 @@ fn a_backend_with_a_tls_policy_is_reached_over_tls_or_not_at_all() {
 }
 
 #[test]
+fn one_namespace_does_not_take_the_room_for_ca_certificates_of_the_others() {
+    let (mut w, _) = http_world();
+    let k = web(&mut w);
+    w.gateway_namespaces.push("other".into());
+    let pem = test_ca("ca.crt");
+    let mut policy = |ns: &str, name: &str| {
+        w.ca_config_maps.insert(
+            NsName::new(ns, "ca"),
+            Loaded::new(crate::certs::client_ca(&ca_config_map(ns, "ca", &pem))),
+        );
+        let mut spec = tls_spec("ca");
+        spec["targetRefs"][0]["name"] = json!(name);
+        let policy = BackendTlsPolicyView::from_value(&json!({
+            "metadata": {"namespace": ns, "name": name, "creationTimestamp": OLD},
+            "spec": spec
+        }));
+        w.backend_tls.push(policy.unwrap());
+    };
+    for name in ["a", "b", "c"] {
+        policy(NS, name);
+    }
+    policy("other", "d");
+    let gw = &w.gateways[&k];
+    let mut plans = BackendTlsPlans::new(&w, gw);
+    let one = {
+        use rustls::pki_types::pem::PemObject;
+        rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes())
+            .unwrap()
+            .len()
+    };
+    plans.room = 3 * one;
+    let mut works = |ns: &str, name: &str| {
+        let r = plans.get(&w, &NsName::new(ns, name), None);
+        r.unwrap().is_ok()
+    };
+    assert_eq!(["a", "b", "c"].map(|n| works(NS, n)), [true, true, false]);
+    assert!(works("other", "d"));
+}
+
+#[test]
 fn a_gateway_without_its_waf_part_is_held() {
     let (mut w, waf) = http_world();
     let k = web(&mut w);

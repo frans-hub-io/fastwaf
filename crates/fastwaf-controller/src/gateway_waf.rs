@@ -135,6 +135,8 @@ struct Inner {
     parts: BTreeMap<NsName, Arc<GatewayPart>>,
     problems: BTreeMap<NsName, String>,
     delivery: BTreeMap<NsName, GatewayDelivery>,
+    /// Why the WAF controller is not Ready.
+    not_ready: Option<String>,
 }
 
 /// Joins the WAF controller and the gateway controller of one process.
@@ -214,6 +216,15 @@ impl GatewayWaf {
     /// Reports what the proxies serve, for all Gateways at once.
     pub fn report(&self, delivery: BTreeMap<NsName, GatewayDelivery>) {
         self.lock().delivery = delivery;
+    }
+
+    /// Why the WAF controller is not Ready; `None` when it is.
+    pub fn problem(&self) -> Option<String> {
+        self.lock().not_ready.clone()
+    }
+
+    pub(crate) fn set_problem(&self, problem: Option<&str>) {
+        self.lock().not_ready = problem.map(str::to_owned);
     }
 
     pub(crate) fn lead(&self, status: &LeaderStatus) {

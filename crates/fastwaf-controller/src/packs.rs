@@ -14,7 +14,8 @@
 //! is in `virtualPatchOverrides.disabledRules`. A pack in `virtualPatchOverrides.enforcedPacks`
 //! applies in full: those lists do not apply to it, and an installed enforced pack applies even
 //! with `virtualPatchDefaults: false` (a warning, `policy.packEnforced`, names each setting that
-//! has no effect). Pack rules never expire: a `reviewBy` date in
+//! has no effect). Neither a reference to another pack of that name nor a rule with the same id in
+//! another pack replaces it. Pack rules never expire: a `reviewBy` date in
 //! the past is a warning (`policy.packReviewDue`) and the rule keeps applying. An inline
 //! `virtualPatches[]` id equal to an explicit pack rule id is an error, so an inline patch
 //! cannot replace (and mute) a pack rule. For default packs the same collision never fails the
@@ -30,7 +31,9 @@ use fastwaf_core::{Diagnostic, Digest};
 use fastwaf_ir::PolicyIr;
 use fastwaf_rules::{ReviewDate, VirtualPatchPack};
 
-use crate::crd::{PackSourceStatus, PolicySettings, VirtualPatchPackStatus};
+use crate::crd::{
+    FastWafPolicySpec, ObjectRef, PackSourceStatus, PolicySettings, VirtualPatchPackStatus,
+};
 
 /// Most pack rules in one effective policy.
 pub const MAX_PACK_RULES: usize = 1024;
@@ -132,6 +135,66 @@ pub fn implicit_packs<'a>(
         .collect()
 }
 
+/// Keeps the packs of the merged `enforcedPacks` in `merged`: a reference that comes from a policy
+/// below the one that enforces the name gives way to the reference of the policies above, or to the
+/// installed pack. `chain` has the specs behind `merged`, the most general first.
+pub fn keep_enforced(
+    chain: &[&FastWafPolicySpec],
+    installed: &[ResolvedPack],
+    merged: &mut PolicySettings,
+) -> Vec<Diagnostic> {
+    let enforces = |s: &Option<PolicySettings>| {
+        let o = s.as_ref().and_then(|s| s.virtual_patch_overrides.as_ref());
+        o.is_some_and(|o| o.enforced_packs.is_some())
+    };
+    let by_override = chain.iter().position(|p| enforces(&p.overrides));
+    let Some(at) = by_override.or_else(|| chain.iter().rposition(|p| enforces(&p.defaults))) else {
+        return Vec::new();
+    };
+    let above = &chain[..=at];
+    let of_above = |name: &str| -> Option<&ObjectRef> {
+        let overrides = above.iter().map(|p| &p.overrides);
+        let defaults = above.iter().rev().map(|p| &p.defaults);
+        overrides
+            .chain(defaults)
+            .flatten()
+            .flat_map(|s| s.virtual_patch_refs.iter().flatten())
+            .find(|r| r.name == name)
+    };
+    let names = overrides(merged).enforced;
+    let mut warnings = Vec::new();
+    let mut warn = |r: &ObjectRef, instead: &str| {
+        let namespace = r.namespace.as_deref().unwrap_or_default();
+        warnings.push(enforced(
+            "/virtualPatchRefs",
+            format!(
+                "virtualPatchRefs names {namespace}/{}, but enforcedPacks keeps {instead} on; it applies instead",
+                r.name
+            ),
+        ));
+    };
+    if let Some(refs) = &mut merged.virtual_patch_refs {
+        refs.retain_mut(|r| {
+            if !names.contains(&r.name) {
+                return true;
+            }
+            if let Some(theirs) = of_above(&r.name) {
+                if theirs != r {
+                    warn(r, "the pack that a policy above references");
+                    *r = theirs.clone();
+                }
+                return true;
+            }
+            let replaced = installed.iter().any(|p| p.pack.name == r.name);
+            if replaced {
+                warn(r, "the installed pack");
+            }
+            !replaced
+        });
+    }
+    warnings
+}
+
 /// True when the merged settings need the installed packs: they take the defaults, or they
 /// enforce a pack by name.
 pub fn needs_installed(s: &PolicySettings) -> bool {
@@ -170,6 +233,15 @@ pub fn lower_packs(
         .enumerate()
         .map(|(i, p)| (p.id.as_str(), i))
         .collect();
+    let implicit = implicit_packs(s, defaults);
+    let reserved: BTreeMap<&str, &str> = implicit
+        .iter()
+        .filter(|rp| ov.enforced.contains(&rp.pack.name))
+        .flat_map(|rp| {
+            let rules = rp.pack.rules.iter();
+            rules.map(|x| (x.rule.id.as_str(), rp.pack.name.as_str()))
+        })
+        .collect();
     let mut known_rules = BTreeSet::new();
     let mut owner: BTreeMap<String, String> = BTreeMap::new();
     let mut added = 0usize;
@@ -200,6 +272,13 @@ pub fn lower_packs(
                 ));
                 continue;
             }
+            if let Some(kept) = reserved.get(id.as_str()) {
+                warnings.push(conflict(
+                    &format!("/virtualPatchRefs/{i}"),
+                    format!("rule id {id} of pack {} is also in the enforced pack {kept}; the rule of {kept} applies", r.name),
+                ));
+                continue;
+            }
             if let Some(other) = owner.insert(id.clone(), r.name.clone()) {
                 errors.push(bad(
                     &format!("/virtualPatchRefs/{i}"),
@@ -225,13 +304,13 @@ pub fn lower_packs(
             format!("{added} pack rules apply; at most {MAX_PACK_RULES}"),
         ));
     }
-    let implicit = implicit_packs(s, defaults);
     let mut shadowed: BTreeSet<String> = BTreeSet::new();
     let mut full = false;
     for rp in &implicit {
         let name = &rp.pack.name;
         known_rules.extend(rp.pack.rules.iter().map(|x| x.rule.id.clone()));
-        if ov.pack_off(name) || full {
+        let kept = ov.enforced.contains(name);
+        if ov.pack_off(name) || (full && !kept) {
             continue;
         }
         for rule in &rp.pack.rules {
@@ -246,7 +325,7 @@ pub fn lower_packs(
                 ));
                 continue;
             }
-            if added >= MAX_PACK_RULES {
+            if added >= MAX_PACK_RULES && !kept {
                 warnings.push(conflict(
                     DEFAULTS_POINTER,
                     format!("more than {MAX_PACK_RULES} pack rules; installed pack {name} and later ones are left out"),
@@ -753,6 +832,55 @@ mod tests {
             ir.virtual_patches
                 .iter()
                 .all(|p| p.stage == PatchStage::Block)
+        );
+    }
+
+    /// The Strapi pack under another name, with the ids of the installed one.
+    fn copy_named(name: &str) -> ResolvedPack {
+        let mut pack = (*strapi().pack).clone();
+        pack.name = name.into();
+        for r in &mut pack.rules {
+            r.advisories = vec!["CVE-2026-99999".into()];
+        }
+        ResolvedPack {
+            pack: Arc::new(pack),
+            ..strapi()
+        }
+    }
+
+    #[test]
+    fn rules_of_another_pack_do_not_replace_those_of_an_enforced_pack() {
+        let reference = ObjectRef {
+            name: "copy".into(),
+            namespace: Some("shop".into()),
+        };
+        let mut s = PolicySettings {
+            virtual_patch_refs: Some(vec![reference]),
+            ..PolicySettings::default()
+        };
+        let lowered = |s: &PolicySettings| {
+            let mut ir = PolicyIr::with_defaults(Digest::sha256(b""));
+            let (mut e, mut w) = (Vec::new(), Vec::new());
+            let (packs, installed) = ([copy_named("copy")], [strapi()]);
+            let now = at("2026-12-12T00:00:00Z");
+            lower_packs(s, &packs, &installed, now, &mut ir, &mut e, &mut w);
+            assert!(e.is_empty(), "{e:?}");
+            let owners = ir.virtual_patches.iter().map(|p| p.owner.clone());
+            (owners.collect::<BTreeSet<_>>(), ir.virtual_patches.len(), w)
+        };
+        let (referenced, count, _) = lowered(&s);
+        s.virtual_patch_overrides = Some(VirtualPatchOverridesSpec {
+            enforced_packs: Some(vec!["strapi".into()]),
+            ..VirtualPatchOverridesSpec::default()
+        });
+        let (kept, same, warnings) = lowered(&s);
+        assert_eq!(count, same);
+        assert!(referenced.is_disjoint(&kept), "{referenced:?} {kept:?}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.code == codes::POLICY_PACK_ID_CONFLICT),
+            "{warnings:?}"
         );
     }
 }

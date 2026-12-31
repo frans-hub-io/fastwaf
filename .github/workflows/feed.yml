@@ -7,6 +7,7 @@ on:
       - rules/cve/*.yaml
       - rules/feed.pub
       - scripts/ci/build-feed.py
+      - scripts/ci/check-packs.sh
       - .github/workflows/feed.yml
   schedule:
     - cron: "23 5 * * 1"
@@ -28,8 +29,28 @@ env:
   GHCR_FEED: ghcr.io/frans-hub-io/fastwaf-feed
 
 jobs:
+  gate:
+    name: check the packs
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_NET_RETRY: "10"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: toolchain
+        run: scripts/ci/setup-rust.sh
+      - name: gate
+        run: scripts/ci/check-packs.sh
+
   publish:
     name: sign and publish the rule feed
+    needs: gate
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
