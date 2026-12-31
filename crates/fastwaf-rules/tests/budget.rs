@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::{compile_yaml, rule};
@@ -246,4 +248,127 @@ fn byte_and_regex_limits_name_their_cause() {
     let mut b = ScanBudget::new(10, 10);
     assert!(b.charge(0, 11).is_err());
     assert_eq!(b.exhausted_by(), Some(BudgetLimit::RegexCalls));
+}
+
+fn wide(engine: &str) -> fastwaf_rules::CompiledRuleSet {
+    compile_yaml(&format!(
+        "{}    engine: {engine}\n",
+        rule(
+            "w",
+            "[query.values]",
+            "[]",
+            "{rx: \"[ab][a-z]{3000}[0-9]\"}"
+        )
+    ))
+}
+
+/// Text of `a` and `z` without a pattern in it, on which a wide regex keeps a different set of
+/// positions alive at every byte. The digit is where the pattern cannot use it.
+fn mixed(len: usize) -> String {
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    let letter = |_| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        if x & 1 == 0 { 'a' } else { 'z' }
+    };
+    std::iter::once('9').chain((1..len).map(letter)).collect()
+}
+
+/// A pattern with thousands of positions alive at every byte ends at the budget.
+#[test]
+fn a_regex_stops_at_the_deadline_and_when_cancelled() {
+    let big = mixed(1024 * 1024);
+    let query = [Pair::new(b"q", big.as_bytes())];
+    let fields = RequestFields {
+        query: &query,
+        ..RequestFields::default()
+    };
+    for engine in ["linear", "backtrack"] {
+        let set = wide(engine);
+        let sel = set.select(&RuleFilter::paranoia(1, 1));
+        let start = Instant::now();
+        let ms = Duration::from_millis(30);
+        let mut budget = ScanBudget::unlimited().with_deadline(start + ms);
+        let r = set.evaluate(
+            &sel,
+            &fields,
+            &mut ScanState::new(),
+            &mut budget,
+            &mut Findings::new(),
+        );
+        println!("{engine}: {:?}", start.elapsed());
+        assert_eq!(r, Err(EvalError::BudgetExceeded), "{engine}");
+        assert!(start.elapsed() < Duration::from_secs(4), "{engine}");
+    }
+
+    let set = wide("linear");
+    let sel = set.select(&RuleFilter::paranoia(1, 1));
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&cancel);
+    let start = Instant::now();
+    let setter = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(30));
+        flag.store(true, Ordering::Relaxed);
+    });
+    let mut budget = ScanBudget::unlimited().with_cancel(Some(cancel));
+    let r = set.evaluate(
+        &sel,
+        &fields,
+        &mut ScanState::new(),
+        &mut budget,
+        &mut Findings::new(),
+    );
+    setter.join().unwrap();
+    assert_eq!(r, Err(EvalError::BudgetExceeded));
+    assert_eq!(budget.exhausted_by(), Some(BudgetLimit::Cancelled));
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+/// Phrases inside each other match many times at every byte; the matches are work too.
+#[test]
+fn matches_of_nested_phrases_count_as_work() {
+    let phrases: Vec<String> = (1..=300).map(|n| "a".repeat(n)).collect();
+    // The second rule never matches, so the search reads the whole value.
+    let set = compile_yaml(&format!(
+        "{}{}",
+        rule(
+            "p",
+            "[query.values]",
+            "[]",
+            &format!("{{pm: [{}]}}", phrases.join(", "))
+        ),
+        rule("q", "[query.values]", "[]", "{pm: [zq]}"),
+    ));
+    let sel = set.select(&RuleFilter::paranoia(1, 1));
+    let big = vec![b'a'; 1024 * 1024];
+    let query = [Pair::new(b"q", &big)];
+    let fields = RequestFields {
+        query: &query,
+        ..RequestFields::default()
+    };
+    let start = Instant::now();
+    let mut budget = ScanBudget::unlimited().with_deadline(start + Duration::from_millis(30));
+    let _ = set.evaluate(
+        &sel,
+        &fields,
+        &mut ScanState::new(),
+        &mut budget,
+        &mut Findings::new(),
+    );
+    println!("phrases: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(4));
+}
+
+/// The time is looked at by the bytes read as well as by the number of charges.
+#[test]
+fn a_few_large_charges_look_at_the_time() {
+    let past = Instant::now()
+        .checked_sub(Duration::from_millis(1))
+        .unwrap_or_else(Instant::now);
+    let mut budget = ScanBudget::unlimited().with_deadline(past);
+    let charges = (0..64)
+        .take_while(|_| budget.charge(ScanBudget::WORK_PER_LOOK, 0).is_ok())
+        .count();
+    assert!(charges <= 1, "{charges}");
 }

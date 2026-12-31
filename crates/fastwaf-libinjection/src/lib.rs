@@ -10,7 +10,9 @@
 //! The crate has no dependencies, contains no `unsafe` code, never panics on
 //! any input and runs in time linear in the input length. Upstream has no
 //! input length limit and neither does this port; callers bound the bytes
-//! they scan (the FastWAF request budget does).
+//! they scan (the FastWAF request budget does), and [`detect_sqli_span_until`] and
+//! [`detect_xss_reason_until`] ask a caller's function every [`STOP_CHECK_BYTES`] whether to
+//! go on.
 //!
 //! ```
 //! use fastwaf_libinjection::{detect_sqli, detect_xss};
@@ -31,6 +33,7 @@
 pub mod html5;
 pub mod precheck;
 pub mod sqli;
+mod stop;
 pub mod xss;
 
 #[rustfmt::skip]
@@ -38,7 +41,10 @@ mod sqli_data;
 #[rustfmt::skip]
 mod xss_data;
 
-pub use xss::{XssContext, XssReason, XssTrigger, detect_xss, detect_xss_reason};
+pub use stop::{STOP_CHECK_BYTES, StopFn, Stopped};
+pub use xss::{
+    XssContext, XssReason, XssTrigger, detect_xss, detect_xss_reason, detect_xss_reason_until,
+};
 
 /// Upstream libinjection version this crate is a port of.
 pub const UPSTREAM_VERSION: &str = "4.0.3";
@@ -85,12 +91,29 @@ pub struct SqliSpan {
 /// [`detect_sqli`] with the byte range of the fingerprint's tokens: `Some` exactly when
 /// [`detect_sqli`] returns `Some`, with the same fingerprint.
 pub fn detect_sqli_span(input: &[u8]) -> Option<SqliSpan> {
+    span_of(input, sqli::SqliState::new(input, sqli::Flags::NONE)).unwrap_or(None)
+}
+
+/// [`detect_sqli_span`] that asks `stop` every [`STOP_CHECK_BYTES`] of tokenizer progress and
+/// gives [`Stopped`] once it returns true. An answer other than [`Stopped`] is the one of
+/// [`detect_sqli_span`].
+pub fn detect_sqli_span_until(input: &[u8], stop: StopFn<'_>) -> Result<Option<SqliSpan>, Stopped> {
+    span_of(
+        input,
+        sqli::SqliState::new(input, sqli::Flags::NONE).with_stop(stop),
+    )
+}
+
+fn span_of(input: &[u8], mut state: sqli::SqliState<'_>) -> Result<Option<SqliSpan>, Stopped> {
     if !precheck::sqli_may_match(input) {
-        return None;
+        return Ok(None);
     }
-    let mut state = sqli::SqliState::new(input, sqli::Flags::NONE);
-    if !state.is_sqli() {
-        return None;
+    let found = state.is_sqli();
+    if state.stopped() {
+        return Err(Stopped);
+    }
+    if !found {
+        return Ok(None);
     }
     let fp = state.fingerprint_bytes();
     let mut fingerprint = [0u8; 8];
@@ -106,14 +129,14 @@ pub fn detect_sqli_span(input: &[u8]) -> Option<SqliSpan> {
     }
     let hi = hi.min(input.len());
     let lo = lo.min(hi);
-    Some(SqliSpan {
+    Ok(Some(SqliSpan {
         matched: SqliMatch {
             fingerprint,
             len: len as u8,
         },
         offset: lo,
         length: hi - lo,
-    })
+    }))
 }
 
 /// Detects SQL injection in `input` (upstream `libinjection_sqli`).

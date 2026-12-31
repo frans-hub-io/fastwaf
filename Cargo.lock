@@ -1137,7 +1137,6 @@ dependencies = [
  "mimalloc",
  "proptest",
  "quick-xml",
- "regex",
  "regex-syntax",
  "serde",
  "serde-saphyr",

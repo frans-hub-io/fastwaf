@@ -573,7 +573,7 @@ impl Transaction {
             }
             nodes.push(node);
             buf.clear();
-            f.push_pointer(&mut buf);
+            f.push_pointer_within(&mut buf, max.saturating_mul(4));
             out.push(cut(&buf, max));
         }
         for (n, _) in &self.body_text {

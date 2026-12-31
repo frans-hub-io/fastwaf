@@ -172,6 +172,11 @@ proportion. Time a request spends waiting for the CPU while other requests run i
 wall-clock ceiling (data-plane setting `evaluation.wallCeilingMillis`, default 1 s) stops an evaluation that makes no
 progress. Exhausting either gives `budget_exceeded` and the [failure mode](failure-modes.md).
 
+The evaluation looks at the time after at most 32 KiB of scanned text, after 64 smaller steps, and inside every scan that
+can take longer: the SQL and XSS detectors, regular expressions, phrase searches, JSON, XML and schema checks. An
+evaluation therefore ends within a few milliseconds after its budget. A detector of an extension is looked at
+after each call.
+
 The data plane evaluates at most one request per available CPU at a time (`evaluation.maxConcurrent`); the others
 wait in a bounded queue. A request that finds the queue full, or waits longer than `evaluation.queueTimeoutMillis`,
 gets `overloaded` and the failure mode.

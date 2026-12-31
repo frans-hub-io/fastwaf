@@ -13,6 +13,7 @@ use fastwaf_core::{
     CompileError, CompiledDetector, Detector, Diagnostic, Feature, FieldRef, Finding, FindingKind,
     Findings, InspectError, MatchMeta, MediaRange, TxView, XssMeta,
 };
+use fastwaf_libinjection::{Stopped, detect_sqli_span_until, detect_xss_reason_until};
 
 /// The `sqli` detector (libinjection SQLi tokenizer and fingerprints).
 #[derive(Clone, Copy, Debug, Default)]
@@ -94,9 +95,22 @@ impl CompiledDetector for CompiledLibinjection {
     }
 
     fn inspect_field(&self, field: &FieldRef<'_>, out: &mut Findings) {
+        self.inspect_field_until(field, &|| false, out);
+    }
+
+    fn inspect_field_until(
+        &self,
+        field: &FieldRef<'_>,
+        stop: &(dyn Fn() -> bool + Sync),
+        out: &mut Findings,
+    ) -> bool {
         let (meta, id) = match self.kind {
             Kind::Sqli => (
-                fastwaf_libinjection::detect_sqli_span(field.value).map(|s| MatchMeta {
+                match detect_sqli_span_until(field.value, stop) {
+                    Ok(found) => found,
+                    Err(Stopped) => return false,
+                }
+                .map(|s| MatchMeta {
                     fingerprint: Some(s.matched.as_str().to_owned()),
                     offset: u32::try_from(s.offset).ok(),
                     length: u32::try_from(s.length).ok(),
@@ -105,7 +119,11 @@ impl CompiledDetector for CompiledLibinjection {
                 "sqli",
             ),
             Kind::Xss => (
-                fastwaf_libinjection::detect_xss_reason(field.value).map(|x| MatchMeta {
+                match detect_xss_reason_until(field.value, stop) {
+                    Ok(found) => found,
+                    Err(Stopped) => return false,
+                }
+                .map(|x| MatchMeta {
                     xss: Some(XssMeta {
                         context: x.context.as_str().to_owned(),
                         trigger: x.trigger.as_str().to_owned(),
@@ -137,6 +155,7 @@ impl CompiledDetector for CompiledLibinjection {
                 match_meta: Some(Box::new(meta)),
             });
         }
+        true
     }
 
     fn inspect_body(

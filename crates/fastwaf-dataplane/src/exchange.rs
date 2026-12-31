@@ -14,6 +14,7 @@
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use fastwaf_core::names::labels;
@@ -116,6 +117,8 @@ pub trait Inspect: Phases + Send + 'static {
     }
     /// Keep plaintext snippets of at most `max_bytes` for payload capture.
     fn set_capture(&mut self, _max_bytes: usize) {}
+    /// A flag that ends the evaluation soon after it is set.
+    fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
     /// Whether the policy inspects the response of this request.
     fn wants_response(&self) -> bool {
         false
@@ -200,6 +203,9 @@ impl Inspect for Transaction {
     }
     fn set_capture(&mut self, max_bytes: usize) {
         Transaction::set_capture(self, max_bytes);
+    }
+    fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        Transaction::set_cancel(self, cancel);
     }
     fn wants_response(&self) -> bool {
         Transaction::wants_response(self)
@@ -333,6 +339,23 @@ enum Slot {
     Gone,
 }
 
+/// The flag that ends the evaluation of a request nobody waits for any more: set at the message
+/// deadline and when the request is dropped or finished. The evaluation sees it at its next look
+/// at the time and gives its slot back when it has ended.
+struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    fn set(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.set();
+    }
+}
+
 /// One request.
 pub struct Exchange {
     shared: Arc<Shared>,
@@ -343,6 +366,7 @@ pub struct Exchange {
     policy: Option<Arc<CompiledPolicy>>,
     binding: AuditBinding,
     slot: Slot,
+    cancel: Cancel,
     verdict: Option<Verdict>,
     facts: Facts,
     waf_time: Duration,
@@ -502,9 +526,13 @@ impl Exchange {
         snapshot: Option<Arc<EngineSnapshot>>,
         policy: Option<Arc<CompiledPolicy>>,
         resolved: Option<&Resolved>,
-        slot: Slot,
+        mut slot: Slot,
         facts: Facts,
     ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Slot::Idle(tx) = &mut slot {
+            tx.set_cancel(Arc::clone(&cancel));
+        }
         let ms = policy
             .as_ref()
             .map_or(DEFAULT_MESSAGE_TIMEOUT_MS, |p| {
@@ -540,6 +568,7 @@ impl Exchange {
             policy,
             binding,
             slot,
+            cancel: Cancel(cancel),
             verdict: None,
             facts,
             waf_time: Duration::ZERO,
@@ -839,8 +868,8 @@ impl Exchange {
     /// A request body chunk, evaluated while holding an evaluation slot (waiting for one at
     /// most until the queue timeout or `deadline`). Large chunks run on the blocking pool;
     /// when the message deadline passes first the request gets the failure mode with
-    /// [`Self::deadline_reason`] and the transaction finishes in the background, still holding
-    /// its slot.
+    /// [`Self::deadline_reason`] and the evaluation is told to end. It keeps its slot until it
+    /// has, so that late evaluations never add to the CPU and memory the slots allow.
     pub async fn body(
         &mut self,
         data: impl AsRef<[u8]> + Send + 'static,
@@ -910,6 +939,7 @@ impl Exchange {
                 self.panicked()
             }
             Err(_) => {
+                self.cancel.set();
                 self.phase_time(labels::PHASE_REQUEST_BODY, started);
                 let reason = self.deadline_reason(window);
                 let metrics = &self.shared.metrics;

@@ -28,6 +28,7 @@
 //! (it reads clocks: wall time and the thread CPU clock in [`clock`]).
 
 mod backtrack;
+pub mod bounded;
 pub mod catalog;
 pub mod clock;
 pub mod compile;

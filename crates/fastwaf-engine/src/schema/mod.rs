@@ -7,6 +7,6 @@ pub mod validator;
 pub use compile::{Canon, CompiledSchemas, PatternLimits, is_safe_anchored};
 pub use format::FormatCheck;
 pub use validator::{
-    FreeTextField, FreeTextSet, PVal, ValidatorConfig, ValidatorLimit, ValidatorSink,
-    ValidatorState, Violation, emit_pval,
+    FreeTextField, FreeTextSet, PVal, PointerWriter, ValidatorConfig, ValidatorLimit,
+    ValidatorSink, ValidatorState, Violation, emit_pval,
 };

@@ -6,6 +6,7 @@
 //! scheme, `<!DOCTYPE`, or an IE conditional / XML comment.
 
 use crate::html5::{Html5Error, Html5Flags, Html5State, Html5TokenType};
+use crate::stop::{StopFn, Stopped};
 use crate::xss_data::{BLACKATTR, BLACKATTREVENT, BLACKTAG};
 
 /// Attribute classification (upstream `enum attribute`, `attribute_t`).
@@ -116,6 +117,23 @@ fn cstrcasecmp_with_null(a: &[u8], b: &[u8], n: usize) -> bool {
     a.get(ai).copied().unwrap_or(0) == 0
 }
 
+/// The longest blacklist entry is shorter than this.
+const ENTRY_BYTES: usize = 64;
+
+/// `s` as [`cstrcasecmp_with_null`] compares it, for a comparison with many entries: without
+/// its NUL bytes, and then at most [`ENTRY_BYTES`] long, which no entry reaches.
+fn without_nul<'b>(s: &'b [u8], buf: &'b mut [u8; ENTRY_BYTES]) -> &'b [u8] {
+    if !s.contains(&0) {
+        return s;
+    }
+    let mut len = 0;
+    for (dst, &src) in buf.iter_mut().zip(s.iter().filter(|b| **b != 0)) {
+        *dst = src;
+        len += 1;
+    }
+    &buf[..len]
+}
+
 /// `htmlencode_startswith`: does the HTML-encoded `b` start with the
 /// upper-case `a`, ignoring leading whitespace/control characters and NUL,
 /// TAB, LF and CR anywhere?
@@ -155,10 +173,9 @@ fn is_black_tag(s: &[u8]) -> bool {
     if s.len() < 3 {
         return false;
     }
-    if BLACKTAG
-        .iter()
-        .any(|tag| cstrcasecmp_with_null(tag, s, s.len()))
-    {
+    let mut buf = [0; ENTRY_BYTES];
+    let name = without_nul(s, &mut buf);
+    if BLACKTAG.iter().any(|tag| tag.eq_ignore_ascii_case(name)) {
         return true;
     }
     s[..3].eq_ignore_ascii_case(b"SVG") || s[..3].eq_ignore_ascii_case(b"XSL")
@@ -184,8 +201,10 @@ fn is_black_attr(s: &[u8]) -> AttrType {
             return AttrType::Black;
         }
     }
+    let mut buf = [0; ENTRY_BYTES];
+    let attr = without_nul(s, &mut buf);
     for &(name, atype) in BLACKATTR {
-        if cstrcasecmp_with_null(name, s, len) {
+        if name.eq_ignore_ascii_case(attr) {
             return atype;
         }
     }
@@ -381,10 +400,9 @@ fn black_tag_entry(s: &[u8]) -> Option<String> {
     if s.len() < 3 {
         return None;
     }
-    if let Some(tag) = BLACKTAG
-        .iter()
-        .find(|tag| cstrcasecmp_with_null(tag, s, s.len()))
-    {
+    let mut buf = [0; ENTRY_BYTES];
+    let name = without_nul(s, &mut buf);
+    if let Some(tag) = BLACKTAG.iter().find(|tag| tag.eq_ignore_ascii_case(name)) {
         return Some(lower_entry("", tag));
     }
     if s[..3].eq_ignore_ascii_case(b"SVG") {
@@ -418,8 +436,10 @@ fn black_attr_entry(s: &[u8]) -> (AttrType, String) {
             return (AttrType::Black, "xlink".into());
         }
     }
+    let mut buf = [0; ENTRY_BYTES];
+    let attr = without_nul(s, &mut buf);
     for &(name, atype) in BLACKATTR {
-        if cstrcasecmp_with_null(name, s, len) {
+        if name.eq_ignore_ascii_case(attr) {
             return (atype, lower_entry("", name));
         }
     }
@@ -465,8 +485,10 @@ fn comment_entry(token: &[u8]) -> Option<&'static str> {
 
 /// [`is_xss`] from one context, with the reason. Mirrors its token walk exactly; a tokenizer
 /// error gives `Err`.
-fn xss_reason_in(input: &[u8], context: XssContext) -> Result<Option<XssReason>, Html5Error> {
-    let mut h5 = Html5State::new(input, context.flags());
+fn xss_reason_in(
+    h5: &mut Html5State<'_>,
+    context: XssContext,
+) -> Result<Option<XssReason>, Html5Error> {
     let mut attr = AttrType::None;
     let mut attr_entry = String::new();
     let mut attr_start = 0usize;
@@ -553,8 +575,22 @@ fn xss_reason_in(input: &[u8], context: XssContext) -> Result<Option<XssReason>,
 /// tokenizer error (unreachable in practice) counts as a detection with trigger `tag`, entry
 /// `error` and the whole input as the range.
 pub fn detect_xss_reason(input: &[u8]) -> Option<XssReason> {
+    reason_of(input, None).unwrap_or(None)
+}
+
+/// [`detect_xss_reason`] that asks `stop` every [`STOP_CHECK_BYTES`](crate::STOP_CHECK_BYTES)
+/// of tokenizer progress and gives [`Stopped`] once it returns true. An answer other than
+/// [`Stopped`] is the one of [`detect_xss_reason`].
+pub fn detect_xss_reason_until(
+    input: &[u8],
+    stop: StopFn<'_>,
+) -> Result<Option<XssReason>, Stopped> {
+    reason_of(input, Some(stop))
+}
+
+fn reason_of(input: &[u8], stop: Option<StopFn<'_>>) -> Result<Option<XssReason>, Stopped> {
     if !crate::precheck::xss_may_match(input) {
-        return None;
+        return Ok(None);
     }
     for context in [
         XssContext::Data,
@@ -563,21 +599,63 @@ pub fn detect_xss_reason(input: &[u8]) -> Option<XssReason> {
         XssContext::DoubleQuote,
         XssContext::BackQuote,
     ] {
-        match xss_reason_in(input, context) {
-            Ok(Some(r)) => return Some(r),
+        let mut h5 = Html5State::new(input, context.flags());
+        if let Some(stop) = stop {
+            h5 = h5.with_stop(stop);
+        }
+        match xss_reason_in(&mut h5, context) {
+            Ok(Some(r)) => return Ok(Some(r)),
             Ok(None) => {}
             Err(_) => {
-                return Some(XssReason {
+                return Ok(Some(XssReason {
                     context,
                     trigger: XssTrigger::Tag,
                     entry: "error".into(),
                     offset: 0,
                     length: input.len(),
-                });
+                }));
+            }
+        }
+        if h5.stopped() {
+            return Err(Stopped);
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_name_compares_like_upstream() {
+        let entries = || {
+            BLACKTAG
+                .iter()
+                .copied()
+                .chain(BLACKATTR.iter().map(|(n, _)| *n))
+        };
+        assert!(entries().all(|e| e.len() < ENTRY_BYTES));
+        let mut words: Vec<Vec<u8>> = vec![b"".to_vec(), vec![0; 100], vec![b'A'; 100]];
+        for e in entries() {
+            words.push(e.to_vec());
+            words.push(e.to_ascii_lowercase());
+            words.push(e.iter().flat_map(|b| [0, *b, 0]).collect());
+            words.push([e, &[0; 200][..], b"x"].concat());
+            words.push(e[..e.len() - 1].to_vec());
+        }
+        for w in &words {
+            let mut buf = [0; ENTRY_BYTES];
+            let name = without_nul(w, &mut buf);
+            for e in entries() {
+                assert_eq!(
+                    e.eq_ignore_ascii_case(name),
+                    cstrcasecmp_with_null(e, w, w.len()),
+                    "{w:?} {e:?}"
+                );
             }
         }
     }
-    None
 }
 
 #[cfg(test)]

@@ -28,6 +28,7 @@
 
 use std::borrow::Cow;
 
+use fastwaf_rules::bounded::StopFn;
 use quick_xml::XmlVersion;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesStart, Event};
@@ -82,6 +83,8 @@ pub enum XmlError {
     Attributes,
     /// A text run or attribute value over [`XmlLimits::max_text_bytes`].
     TextTooLong,
+    /// The caller stopped the parser ([`parse_xml_until`]).
+    Stopped,
 }
 
 impl XmlError {
@@ -97,6 +100,7 @@ impl XmlError {
             XmlError::Elements => "xml.elements",
             XmlError::Attributes => "xml.attributes",
             XmlError::TextTooLong => "xml.textTooLong",
+            XmlError::Stopped => "xml.stopped",
         }
     }
 
@@ -385,6 +389,19 @@ pub fn decode_xml_body<'a>(body: &'a [u8], charset: Option<&str>) -> XmlBody<'a>
 /// Parses one XML body and returns its text and attribute values as free-text fields and its
 /// element and attribute names as member names.
 pub fn parse_xml(body: &[u8], limits: &XmlLimits) -> Result<FreeTextSet, XmlError> {
+    parse_xml_until(body, limits, &|| false)
+}
+
+/// Bytes of a document read between two questions whether to stop.
+const STOP_CHECK_BYTES: u64 = 16 * 1024;
+
+/// [`parse_xml`] that asks `stop` every 16 KiB and gives [`XmlError::Stopped`] once it returns
+/// true.
+pub fn parse_xml_until(
+    body: &[u8],
+    limits: &XmlLimits,
+    stop: StopFn<'_>,
+) -> Result<FreeTextSet, XmlError> {
     let text = std::str::from_utf8(body).map_err(|_| XmlError::InvalidUtf8)?;
     let mut reader = Reader::from_str(text);
     {
@@ -403,7 +420,14 @@ pub fn parse_xml(body: &[u8], limits: &XmlLimits) -> Result<FreeTextSet, XmlErro
         elements: 0,
         root_seen: false,
     };
+    let mut ask_at = STOP_CHECK_BYTES;
     loop {
+        if reader.buffer_position() >= ask_at {
+            ask_at = reader.buffer_position() + STOP_CHECK_BYTES;
+            if stop() {
+                return Err(XmlError::Stopped);
+            }
+        }
         let ev = reader.read_event().map_err(|_| XmlError::Syntax)?;
         match ev {
             Event::Start(e) => b.element(&e, true)?,

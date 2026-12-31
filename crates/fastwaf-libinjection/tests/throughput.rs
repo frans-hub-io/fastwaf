@@ -5,9 +5,13 @@
 //! machines and in debug builds; they catch quadratic behaviour and stack
 //! exhaustion, not small regressions.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use fastwaf_libinjection::{detect_sqli, detect_xss};
+use fastwaf_libinjection::{
+    Stopped, detect_sqli, detect_sqli_span, detect_sqli_span_until, detect_xss, detect_xss_reason,
+    detect_xss_reason_until,
+};
 
 const MIB: usize = 1024 * 1024;
 
@@ -110,9 +114,47 @@ fn one_mib_mixed_input_throughput() {
 
 #[test]
 fn pathological_inputs_stay_linear() {
-    let patterns: [&[u8]; 14] = [
-        b"</>", b"<a/", b"<!--", b"<\x00", b"'", b"\\'", b"\\\\\\'", b"$a$", b"$abc$ab", b"/*",
-        b"1+", b"((((", b"&#x", b"a=\"\" ",
+    let patterns: [&[u8]; 40] = [
+        b"</>",
+        b"<a/",
+        b"<!--",
+        b"<\x00",
+        b"'",
+        b"\\'",
+        b"\\\\\\'",
+        b"$a$",
+        b"$abc$ab",
+        b"/*",
+        b"1+",
+        b"((((",
+        b"&#x",
+        b"a=\"\" ",
+        b"or.",
+        b"is.",
+        b"or`",
+        b"union.",
+        b"a.",
+        b"a`",
+        b"`",
+        b"@`",
+        b"@@a",
+        b"q'(",
+        b"nq'[a",
+        b"u&'",
+        b"x'0",
+        b"b'1",
+        b"e'\\'",
+        b"[a",
+        b"0x1",
+        b"1e",
+        b"1.",
+        b"--",
+        b"#",
+        b"/*!",
+        b"{`",
+        b"\x00",
+        b"<![CDATA[",
+        b"<%",
     ];
     for pattern in patterns {
         let small = repeated(pattern, MIB / 4);
@@ -127,4 +169,57 @@ fn pathological_inputs_stay_linear() {
         );
         assert!(t_large < limit(), "pattern {pattern:?} took {t_large:?}");
     }
+}
+
+/// One token made of NUL bytes is compared with every blacklist entry.
+#[test]
+fn one_long_token_stays_linear() {
+    let n = MIB;
+    let inputs: [Vec<u8>; 7] = [
+        [b"<", &vec![0; n][..], b">"].concat(),
+        [b"<a ", &vec![0; n][..], b"=x>"].concat(),
+        [b"<a attributename=", &vec![0; n][..], b">"].concat(),
+        [b"<a href=", &b"&#0;".repeat(n / 4)[..], b">"].concat(),
+        [b"or", &b"a".repeat(n)[..]].concat(),
+        [b"$", &b"a".repeat(n)[..], b"$"].concat(),
+        [b"<a on", &vec![0; n][..], b"=x>"].concat(),
+    ];
+    for (i, input) in inputs.iter().enumerate() {
+        let t = time_both(input);
+        println!("token {i}: {:.2} ms", t.as_secs_f64() * 1e3);
+        assert!(t < limit(), "token {i} took {t:?}");
+    }
+}
+
+/// A stop ends a scan within the bytes between two questions; a scan that is not stopped gives
+/// the plain answer.
+#[test]
+fn a_scan_stops_when_asked() {
+    let asked = AtomicUsize::new(0);
+    let after = |n: usize| {
+        let asked = &asked;
+        asked.store(0, Ordering::Relaxed);
+        move || asked.fetch_add(1, Ordering::Relaxed) + 1 >= n
+    };
+    for unit in [&b"or."[..], b"1+", b"--", b"#"] {
+        let input = repeated(unit, MIB);
+        for n in [1, 5] {
+            let stop = after(n);
+            assert_eq!(detect_sqli_span_until(&input, &stop), Err(Stopped));
+            assert_eq!(asked.load(Ordering::Relaxed), n);
+        }
+        let never = || false;
+        assert_eq!(
+            detect_sqli_span_until(&input, &never),
+            Ok(detect_sqli_span(&input))
+        );
+        assert_eq!(
+            detect_xss_reason_until(&input, &never),
+            Ok(detect_xss_reason(&input))
+        );
+    }
+    let input = repeated(b"<b c=d>", MIB);
+    let stop = after(2);
+    assert_eq!(detect_xss_reason_until(&input, &stop), Err(Stopped));
+    assert_eq!(asked.load(Ordering::Relaxed), 2);
 }

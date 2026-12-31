@@ -171,7 +171,8 @@ impl Transaction {
         };
         self.cpu_spent = Duration::ZERO;
         self.wall_spent = Duration::ZERO;
-        self.budget = ScanBudget::from_cpu_budget_ms(policy.ir.timeouts.request_cpu_budget_ms);
+        self.budget = ScanBudget::from_cpu_budget_ms(policy.ir.timeouts.request_cpu_budget_ms)
+            .with_cancel(self.cancel.clone());
     }
 
     /// Scans the messages decoded from this part of a message stream. Their score alone decides:

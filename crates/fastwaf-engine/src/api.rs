@@ -2,10 +2,12 @@
 //! binding, parameter decoders, body schemas per media range, security presence checks.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use fastwaf_core::diag::codes;
 use fastwaf_core::{Diagnostic, MediaRange, Mode};
 use fastwaf_ir::{ApiModel, Method, ParamIn, Style};
+use fastwaf_rules::bounded::BoundedRegex;
 
 use crate::normalize::content_type::range_specificity;
 use crate::schema::compile::tbits;
@@ -20,7 +22,7 @@ pub struct CompiledApi {
     /// Operations, indexed by the trie.
     pub operations: Vec<CompiledOperation>,
     /// Every compiled schema pattern of every spec (`None` where rejected), in spec order.
-    pub patterns: Vec<Option<regex::Regex>>,
+    pub patterns: Vec<Option<Arc<BoundedRegex>>>,
     /// Compiled schemas per spec (index = `CompiledOperation::spec`).
     pub specs: Vec<CompiledSchemas>,
 }

@@ -1,10 +1,12 @@
 //! Compiles the `SchemaNode` arena of one spec into validator nodes.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use fastwaf_core::Diagnostic;
 use fastwaf_core::diag::codes;
 use fastwaf_ir::{Additional, Format, JsonLiteral, SchemaNode};
+use fastwaf_rules::bounded::BoundedRegex;
 use regex_syntax::hir::{Class, Hir, HirKind, Look};
 
 use crate::decimal::Decimal;
@@ -191,7 +193,7 @@ impl CNode {
 #[derive(Clone, Debug, Default)]
 pub struct CompiledSchemas {
     pub(crate) nodes: Vec<CNode>,
-    pub(crate) regexes: Vec<Option<regex::Regex>>,
+    pub(crate) regexes: Vec<Option<Arc<BoundedRegex>>>,
 }
 
 /// Regex size limits for schema patterns (contract §4.4 compile limits).
@@ -215,7 +217,7 @@ impl CompiledSchemas {
     }
 
     /// Compiled patterns (`None` where a pattern was rejected).
-    pub fn patterns(&self) -> &[Option<regex::Regex>] {
+    pub fn patterns(&self) -> &[Option<Arc<BoundedRegex>>] {
         &self.regexes
     }
 
@@ -279,16 +281,12 @@ impl CompiledSchemas {
         source: &str,
         diags: &mut Vec<Diagnostic>,
     ) -> Self {
-        let regexes: Vec<Option<regex::Regex>> = patterns
+        let regexes: Vec<Option<Arc<BoundedRegex>>> = patterns
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                match regex::RegexBuilder::new(p)
-                    .size_limit(limits.size_limit)
-                    .dfa_size_limit(limits.dfa_size_limit)
-                    .build()
-                {
-                    Ok(r) => Some(r),
+                match BoundedRegex::for_text(p, limits.size_limit, limits.dfa_size_limit) {
+                    Ok(r) => Some(Arc::new(r)),
                     Err(_) => {
                         diags.push(
                             Diagnostic::warning(

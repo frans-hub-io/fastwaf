@@ -25,6 +25,7 @@ use fastwaf_core::{
     Digest, LimiterBackend, MediaRange, PluginContext, PluginObject, PluginRegistry, Severity,
 };
 use fastwaf_ir::{ApiModel, CanonicalJson, ExtensionIr, PatchStage, PolicyIr, ResponseIr, RuleSet};
+use fastwaf_rules::bounded::StopFn;
 use fastwaf_rules::{
     CompiledRuleSet as RulesSet, CompiledScope, RuleFilter, RuleSelection, builtin_detectors,
 };
@@ -389,11 +390,17 @@ impl CompiledRules {
     /// scope the request does not match (`methods`: the request method, then method-override
     /// header values; `paths`: the normalized path, then its alternate form). `None` when every
     /// patch applies.
-    pub fn scoped_selection(&self, methods: &[&[u8]], paths: &[&str]) -> Option<RuleSelection> {
+    /// Once `stop` returns true every further patch stays on.
+    pub fn scoped_selection(
+        &self,
+        methods: &[&[u8]],
+        paths: &[&str],
+        stop: StopFn<'_>,
+    ) -> Option<RuleSelection> {
         let (set, base) = self.parts()?;
         let mut out: Option<RuleSelection> = None;
         for (id, scope) in &self.scopes {
-            if !scope.matches(methods, paths) {
+            if !scope.matches_until(methods, paths, stop) {
                 out.get_or_insert_with(|| base.clone()).deactivate(set, id);
             }
         }

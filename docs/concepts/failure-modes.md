@@ -71,7 +71,9 @@ The per-message deadline (75 % of `timeouts.messageTimeout`) is wall time, so it
 any time the evaluation waits for CPU under the pod's CPU limit. A request whose evaluation is still running when
 the deadline passes gets `overloaded` (counted in `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`):
 it was delayed, not expensive, since the data plane stops a request that used its CPU budget by itself. It gets
-`budget_exceeded` only when the message deadline is shorter than the CPU budget.
+`budget_exceeded` only when the message deadline is shorter than the CPU budget. At the deadline, and when the gateway
+drops the request, the evaluation is told to end. It keeps its slot until it has ended, normally within milliseconds,
+so late evaluations never use more CPU or memory than the slots allow.
 
 !!! warning "Choose deliberately"
     `FailOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for
