@@ -522,7 +522,6 @@ fn controller(
     cfg.dataplane.tenancy = tenancy.clone();
     let ca = crate::identity::tests::test_ca();
     Ctl {
-        converted: true,
         client: client.clone(),
         cfg,
         watches: watches(client, api),
@@ -543,7 +542,7 @@ fn controller(
             },
         ),
         metrics: Arc::new(ControllerMetrics::default()),
-        readiness: Arc::new(Readiness::new()),
+        readiness: Arc::new(Readiness::new(WafHandle(waf.clone()))),
         waf: WafHandle(waf.clone()),
     }
 }
@@ -735,6 +734,42 @@ async fn a_policy_kind_that_is_not_served_is_waited_for() {
     c.until(503, "FastWafBrokerPolicy").await;
     assert_eq!(h.calls(&Method::GET, "/apis/coordination.k8s.io"), 0);
     serve(&h.api, FASTWAF_API, &ALL_POLICIES);
+    c.until(200, "ok").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn objects_of_the_old_format_are_waited_for_before_the_election() {
+    let h = Harness::new().await;
+    let path = format!("{FASTWAF_API}/namespaces/app/fastwaflistenerpolicies/edge");
+    let policy = |limits: Value| {
+        json!({
+            "apiVersion": "fastwaf.franshub.io/v1beta1", "kind": "FastWafListenerPolicy",
+            "metadata": {"namespace": "app", "name": "edge", "uid": "uid-edge", "generation": 1},
+            "spec": {"targetRefs": [{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "a"}], "limits": limits}
+        })
+    };
+    h.put(&path, policy(json!({"allowCidrs": ["203.0.113.0/24"]})));
+    let c = h.run();
+    c.until(
+        503,
+        "FastWafListenerPolicy app/edge (spec.limits.allowCidrs)",
+    )
+    .await;
+    c.stays_not_ready(Duration::from_secs(1)).await;
+    assert_eq!(h.calls(&Method::GET, "/apis/coordination.k8s.io"), 0);
+    h.put(&path, policy(json!({"allowCIDRs": ["203.0.113.0/24"]})));
+    c.until(200, "ok").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_controller_is_ready_only_together_with_its_waf_source() {
+    let h = Harness::new().await;
+    let set = |why: Option<&str>| *h.waf.not_ready.lock().unwrap() = why.map(str::to_owned);
+    set(Some("a policy is not converted"));
+    let c = h.run();
+    c.until(503, "a policy is not converted").await;
+    c.stays_not_ready(Duration::from_secs(2)).await;
+    set(None);
     c.until(200, "ok").await;
 }
 

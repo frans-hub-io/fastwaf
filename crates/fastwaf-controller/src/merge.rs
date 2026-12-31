@@ -18,7 +18,7 @@
 //! | `exclusions` (`name`), `staticRules` (`name`), `virtualPatches` (`id`), `virtualPatchRefs` (`pack`), `rateLimits` (`name`), `responseInspection.dlp.rules` (`name`), `geo.rules` (`name`), `webhooks.endpoints` (`name`), `pageScripts.scripts` (`name`), `protocols.ai.mcp.toolRules` (`name`), `protocols.ai.llm.tokenBudgets` (`name`), `signatures.ruleSetRefs` and `ipReputation.ruleSetRefs` (the reference) | concatenated; a later layer replaces an item with the same key in place |
 //! | `loginProtection.endpoints`, `botProtection.rules` (`name`) | as above, but items of `overrides` come first: the first match decides |
 //! | `enabled` of a protection | replace; a block in `overrides` without it counts as `true` |
-//! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route) |
+//! | `virtualPatchOverrides.disabledPacks`, `virtualPatchOverrides.disabledRules`, `virtualPatchOverrides.enforcedPacks` | replaced as a whole (a later layer wins, so Gateway `overrides` decide them for every route); a reference of a less general policy does not replace a pack that `enforcedPacks` names |
 //! | `signatures.disabledRules`, `payloadCapture.neverFields` | union |
 //! | `signatures.families`, `ipReputation.categories`, `protocols.graphql.fieldCosts` | key-wise replace |
 
@@ -59,7 +59,7 @@ use crate::crd::{
 
 /// Version of the merge and lowering behaviour (see the module docs); incremented whenever the
 /// effective policies computed from the same input change.
-pub const MERGE_CODE_VERSION: &str = "7";
+pub const MERGE_CODE_VERSION: &str = "8";
 
 /// One layer of the merge chain.
 #[derive(Clone, Copy, Debug)]

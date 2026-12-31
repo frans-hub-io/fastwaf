@@ -626,7 +626,11 @@ impl Planner<'_, '_> {
                         self.warn(b, w.to_string());
                     }
                 }
-                let checks = self.resolver.compile_checks(vec![(eff.digest, ir)]).await;
+                let namespace = blame.as_ref().map_or("", |b| b.namespace.as_str());
+                let checks = self
+                    .resolver
+                    .compile_checks(namespace, vec![(eff.digest, ir)])
+                    .await;
                 match checks.get(&eff.digest) {
                     Some(Err(d)) => d.clone(),
                     other => {

@@ -61,6 +61,25 @@ echo "rendered auto-cert-manager: $(grep -c '^kind:' "$out/auto-cert-manager.yam
 grep -q 'name: org-ca' "$out/cert-manager-issuer.yaml" || fail "certManager.issuerRef is not used for the data-plane certificate"
 echo "rendered cert-manager-issuer: $(grep -c '^kind:' "$out/cert-manager-issuer.yaml") objects"
 
+echo "== one controller version at a time"
+strategy="$("$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" --show-only templates/controller-deployment.yaml | grep -A4 '^  strategy:$')"
+{ grep -q '^      maxUnavailable: 100%$' <<<"$strategy" && grep -q '^      maxSurge: 0$' <<<"$strategy"; } || fail "the old controller is not stopped before the new one starts"
+
+echo "== rights only for the gateways in use"
+declare -A glue_kinds=([envoyGateway]=envoyextensionpolicies [kgateway]=gatewayextensions [istio]=envoyfilters [traefik]=middlewares)
+for used in "${!glue_kinds[@]}"; do
+  switches=()
+  for kind in "${!glue_kinds[@]}"; do
+    [ "$kind" = "$used" ] || switches+=(--set-string "controller.config.gateways.$kind=off")
+  done
+  "$helm" "${render[@]}" -f "$chart/ci/default-values.yaml" "${switches[@]}" --show-only templates/controller-rbac.yaml > "$work/rbac-$used.yaml"
+  for kind in "${!glue_kinds[@]}"; do
+    if grep -q "${glue_kinds[$kind]}" "$work/rbac-$used.yaml"; then granted=yes; else granted=no; fi
+    if [ "$kind" = "$used" ]; then expected=yes; else expected=no; fi
+    [ "$granted" = "$expected" ] || fail "with only $used on, write access to ${glue_kinds[$kind]} is $granted"
+  done
+done
+
 echo "== payload capture (Enterprise)"
 [ "$(grep -c '"payloadCapture": {' "$out/enterprise.yaml")" = 2 ] || fail "payloadCapture is not rendered into both the controller and the data-plane configuration"
 grep -q '"perPodPerSecond": 3' "$out/enterprise.yaml" || fail "payloadCapture.perPodPerSecond is not passed to the data plane"

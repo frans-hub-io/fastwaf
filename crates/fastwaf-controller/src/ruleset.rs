@@ -288,7 +288,7 @@ impl FastWafRuleSet {
 }
 
 /// Label value of `app.kubernetes.io/managed-by` on rule sets the controller installs.
-const MANAGED_BY: &str = "fastwaf-controller";
+pub(crate) const MANAGED_BY: &str = "fastwaf-controller";
 
 /// True for a rule set the controller installed itself.
 pub fn is_managed(o: &FastWafRuleSet) -> bool {
@@ -323,9 +323,39 @@ pub fn builtin_packs(settings: &BTreeMap<String, PackSettings>) -> Vec<FastWafRu
         .collect()
 }
 
+/// What the check of a rule set found.
+#[derive(Debug)]
+pub struct CheckedRules {
+    /// Digest of the document.
+    pub digest: Digest,
+    /// Rules or address ranges.
+    pub count: usize,
+    /// Rules whose pattern needs the backtracking engine.
+    pub backtracking: Vec<String>,
+}
+
+/// Rules named in a status.
+const MAX_NAMED: usize = 5;
+
+/// Says which rules use the backtracking engine.
+fn backtracking(ids: &[String]) -> String {
+    if ids.is_empty() {
+        return String::new();
+    }
+    let named = ids.iter().take(MAX_NAMED).map(String::as_str);
+    let mut named = named.collect::<Vec<_>>().join(", ");
+    if ids.len() > MAX_NAMED {
+        named.push_str(&format!(" and {} more", ids.len() - MAX_NAMED));
+    }
+    format!(
+        "; {} with engine: backtrack, which can take much longer on some inputs: {named}",
+        ids.len()
+    )
+}
+
 /// The status for the outcome of a check (`Err`: reason and message).
 pub fn status(
-    r: Result<(Digest, usize), (&'static str, String)>,
+    r: Result<CheckedRules, (&'static str, String)>,
     kind: RuleSetType,
     generation: i64,
     old: &[Condition],
@@ -335,16 +365,16 @@ pub fn status(
         _ => "rules",
     };
     let (condition, digest, rules) = match r {
-        Ok((digest, n)) => (
+        Ok(c) => (
             accepted(
                 true,
                 "Accepted",
-                &format!("{n} {what} loaded"),
+                &format!("{} {what} loaded{}", c.count, backtracking(&c.backtracking)),
                 generation,
                 old,
             ),
-            Some(digest.to_string()),
-            i64::try_from(n).ok(),
+            Some(c.digest.to_string()),
+            i64::try_from(c.count).ok(),
         ),
         Err((reason, message)) => (
             accepted(false, reason, &message, generation, old),
@@ -438,5 +468,26 @@ mod tests {
         let (good, deep) = (load(&list.items[0]).unwrap(), load(&list.items[1]).unwrap());
         assert_eq!(good.rule_set.rules.len(), 1, "{:?}", good.diagnostics);
         assert!(deep.rule_set.rules.is_empty() && !deep.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn the_status_names_rules_with_the_backtracking_engine() {
+        let message = |backtracking: &[&str]| {
+            let checked = CheckedRules {
+                digest: Digest::sha256(b""),
+                count: 9,
+                backtracking: backtracking.iter().map(|s| (*s).to_owned()).collect(),
+            };
+            let s = status(Ok(checked), RuleSetType::Signatures, 1, &[]);
+            assert_eq!(s.rules, Some(9));
+            s.conditions[0].message.clone()
+        };
+        assert_eq!(message(&[]), "9 rules loaded");
+        let said = message(&["a", "b", "c", "d", "e", "f"]);
+        assert!(
+            said.starts_with("9 rules loaded; 6 with engine: backtrack"),
+            "{said}"
+        );
+        assert!(said.ends_with(": a, b, c, d, e and 1 more"), "{said}");
     }
 }

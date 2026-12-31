@@ -6,6 +6,9 @@
 helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -n fastwaf-system --reset-then-reuse-values
 ```
 
+From 0.4 or older, do the steps of [From 0.4 to 0.5](#from-04-to-05) first: the objects must be converted, and no controller
+of 0.4 may run while you replace them.
+
 - `--reset-then-reuse-values` (Helm 3.14 or later) keeps your values and takes the defaults of the new chart for the
   settings it adds. With `--reuse-values`
   the upgrade from 0.1 fails, because it also brings back settings that the chart no longer has.
@@ -13,7 +16,9 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -
   `console.access`, `console.approvals`, `console.writeNamespaces`, `console.siem`,
   `console.hub.clusters` and `console.networkPolicy.federationFrom`. `cvePacks.source: chart` becomes `builtin`. The
   [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) names what replaces them.
-- Rolling updates keep capacity. The controller and the data plane may differ by one minor version during an upgrade.
+- The data plane is updated Pod by Pod and keeps its capacity. The old controller stops before the new one starts, so two
+  versions never write at the same time; for these seconds a change of an object waits, and requests are not affected.
+  The controller and the data plane may differ by one minor version during an upgrade.
 - Snapshot objects carry a format version; the data plane reads the current and the previous format, and the
   controller sends the highest format both sides support. Upgrade in any order within one minor.
 - Run one installation per cluster: the controller name and the cluster-scoped RBAC objects are fixed.
@@ -46,6 +51,12 @@ The objects of FastWAF have a new format, `v1beta1`: one spelling for all values
 few fields in another place. Objects in `v1alpha1` can still be read, but no longer written. Convert them before the upgrade,
 and replace them while the controller is stopped: the data plane and the gateway keep the last configuration meanwhile.
 
+**No controller of 0.4 may run once you replace the first object.** It does not know the new names and would work without
+the settings that carry them, for example without the allowed addresses of a listener. Step 4 stops it.
+
+The rule sets that FastWAF installed itself (label `app.kubernetes.io/managed-by: fastwaf-controller` in the release
+namespace) need no work: the new controller replaces them.
+
 If you approve changes in the Enterprise console, apply or reject the open ones first: a proposal keeps the format it was
 written in.
 
@@ -60,19 +71,33 @@ written in.
 2. Read the report and correct what it names; see [fastwaf migrate v1beta1](../reference/cli.md#fastwaf-migrate-v1beta1). Try
    the result with `fastwaf compile` of the new version: it accepts the same files as the controller.
 3. Adapt your Helm values: `cvePacks.packs.<pack>.stage` and `feed.*.stage` are now `action` with `Block` or `Log`.
-4. Stop the controller, install the new CustomResourceDefinitions from `deploy/crds/` of the release, and replace the objects.
-   Do not delete the definitions or the objects: that would also remove the filters of your gateway.
+4. Stop the controller, wait until its Pods are gone, install the new CustomResourceDefinitions from `deploy/crds/` of the
+   release, and replace the objects. Do not delete the definitions or the objects: that would also remove the filters of your gateway.
 
     ```sh
     kubectl -n fastwaf-system scale deployment/fastwaf-controller --replicas=0
+    kubectl -n fastwaf-system wait --for=delete pod -l app.kubernetes.io/component=controller --timeout=60s
     kubectl apply --server-side --force-conflicts -f deploy/crds/
     kubectl replace -f new.yaml
     ```
 
 5. Upgrade the chart. It starts the new controller.
-6. Check that every policy has `Programmed=True`. As long as one object is still in the old format, the controller changes
-   nothing: the data plane and the gateway keep the last configuration, and the log of the controller names the object and the
-   field. With a GitOps tool, pause it from step 4 until the converted manifests are merged.
+6. Check that every policy has `Programmed=True`. With a GitOps tool, pause it from step 4 until the converted manifests are
+   merged.
+
+As long as one object is still in the old format, or has a value that the new format does not allow, the new controller
+changes nothing: the data plane and the gateway keep the last configuration. Its Pods run but do not become Ready, and
+`helm upgrade --wait` does not finish. The reason names the objects and the fields; it is in the log of the controller, in
+`/readyz` and in an Event:
+
+```sh
+kubectl -n fastwaf-system get events --field-selector reason=WaitingForConversion
+```
+
+If you upgraded the chart without these steps, nothing is lost: the chart stops the controller of 0.4 before the new one
+starts. Check with `kubectl -n fastwaf-system get pods` that no Pod of 0.4 is left, convert the objects that are named and
+replace them. The new controller goes on by itself within seconds. Do not wait long: new Pods of the data plane become Ready
+only when the controller works.
 
 ### From 0.2 to 0.3
 
@@ -119,6 +144,9 @@ most version-sensitive.
 ## Roll back
 
 `helm rollback fastwaf`. The data plane keeps its last snapshot while pods restart. Policies are not changed by a rollback.
+
+There is no rollback from 0.5 to 0.4: the objects are stored in the new format, and a controller of 0.4 would work without
+the settings it does not know. Correct the objects instead; the data plane keeps the last configuration meanwhile.
 
 ## Configuration in ConfigMaps
 

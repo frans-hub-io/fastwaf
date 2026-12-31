@@ -166,7 +166,8 @@ must allow HTTPS to them.
 ### The FransHub feed
 
 FransHub publishes its feed as `ghcr.io/frans-hub-io/fastwaf-feed:stable` from the first release with the rule feed. The
-workflow `feed.yml` of the public repository builds it from `rules/cve` every week and whenever a pack changes, and checks
+workflow `feed.yml` of the public repository builds it from `rules/cve` every week and whenever a pack changes. Before it
+signs, it runs the same checks of the packs as a release: attack samples, legitimate requests and the time budget. It checks
 the signature with [`rules/feed.pub`](https://github.com/frans-hub-io/fastwaf/blob/main/rules/feed.pub). Put this public key
 in `feed.publicKey`. The feed holds the CVE rule packs; add an IP reputation list with a feed of your own.
 

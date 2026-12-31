@@ -117,7 +117,8 @@ spec:
 | `rules` | 1 to 1000 rules in the [native rule format](rule-format.md) |
 
 In a CVE rule pack every rule id starts with the name of the object and a dash. The controller loads and compiles the
-rules and reports the result in the condition `Accepted`; `status.rules` is the number of rules.
+rules and reports the result in the condition `Accepted`; `status.rules` is the number of rules. The message of the
+condition names the rules with `engine: backtrack`, whose patterns can take much longer on some inputs.
 
 A CVE rule pack in the FastWAF namespace with the label `fastwaf.franshub.io/default-pack: "true"` applies to every policy.
 The controller installs the shipped packs this way; see [CVE rule packs](../concepts/cve-packs.md).

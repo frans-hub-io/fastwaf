@@ -18,12 +18,12 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Utc};
 use fastwaf_core::diag::codes;
 use fastwaf_core::{Diagnostic, Digest, PluginRegistry, PolicyKey};
-use fastwaf_engine::{CompileLimits, ObjectStore, compile_policy};
+use fastwaf_engine::{CompileLimits, CompiledPolicy};
 use fastwaf_glue::GlueSettings;
 use fastwaf_ir::plugins::{IpSetIr, ResponseModelIr};
 use fastwaf_ir::{
-    ApiModel, ApiSpec, ExtensionIr, ExtensionRef, Level, PolicyIr, PolicyOrigin, RuleIr, RuleSet,
-    SpecVersion, to_canonical_vec,
+    ApiModel, ApiSpec, ExtensionIr, ExtensionRef, Level, PolicyIr, PolicyOrigin, RegexEngine,
+    RuleIr, RuleSet, SpecVersion, to_canonical_vec,
 };
 use fastwaf_openapi::{ImportLimits, ImportOptions, Imported, import, import_responses};
 use fastwaf_rules::{
@@ -34,6 +34,7 @@ use tokio::sync::{Notify, Semaphore};
 
 use crate::apispec::{self, ApiSpecType, Checked, FastWafApiSpec};
 use crate::bounded::{Bounded, json_size};
+use crate::compile_cache::{CheckResult, CompileCache, compile_once, rule_set_memory};
 use crate::config::{CvePackSettings, DistributedRateLimits, GeoDatabases, OnOff};
 use crate::crd::{
     FastWafPolicySpec, ModeSpec, ObjectRef, OpenApiSourceSpec, OpenApiStatus, PatchActionSpec,
@@ -46,12 +47,12 @@ use crate::last_good::{HeldDoc, HeldRef, LastGoodSet, StoredPack, StoredPolicy};
 use crate::lower::{CountedRules, LowerInput, Lowered, glue_settings, lower};
 use crate::merge::{Layer, merge_chain};
 use crate::model::{NsName, PolicyView};
-use crate::packs::{ResolvedPack, needs_installed, pack_status};
+use crate::packs::{ResolvedPack, keep_enforced, needs_installed, pack_status};
 use crate::plugin::{
     ControllerPlugins, FetchedDocument, ReferenceGrantIndex, SourceCtx, SourceError, SourceKind,
     SourceLimits, SourceSpec,
 };
-use crate::ruleset::{self, FastWafRuleSet, RuleSetType};
+use crate::ruleset::{self, CheckedRules, FastWafRuleSet, RuleSetType};
 
 /// Object bytes by digest.
 pub type Objects = HashMap<Digest, (ObjectKind, Arc<[u8]>)>;
@@ -183,6 +184,12 @@ enum RefOwner<'a> {
 }
 
 impl<'a> RefOwner<'a> {
+    /// The namespace that pays for what the references need.
+    fn namespace(&self) -> &'a str {
+        let (RefOwner::Policy(p) | RefOwner::Chain(_, p) | RefOwner::Held(_, p)) = self;
+        &p.namespace
+    }
+
     fn key_for(&self, kind: &str, r: &ObjectRef, grants: &ReferenceGrantIndex) -> PolicyKey {
         match self {
             RefOwner::Policy(p) | RefOwner::Held(_, p) => (*p).clone(),
@@ -372,6 +379,8 @@ const IMPORT_CACHE_BYTES: usize = 192 * 1024 * 1024;
 const RULE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// About how much memory a parsed document takes for each byte of its JSON form.
 const PARSED_FACTOR: usize = 3;
+/// Stands for the installation itself where a namespace pays for memory.
+const INSTALLATION: &str = "";
 /// The most one object of a policy may take in a snapshot: its API model with all sources, its
 /// rule set, its documented responses. A snapshot with an object above
 /// [`fastwaf_snapshot::MAX_OBJECT_BYTES`] is refused as a whole, for every tenant.
@@ -477,12 +486,6 @@ fn defaults_unavailable(message: String) -> Diagnostic {
         .with_pointer("/virtualPatchDefaults".to_owned())
 }
 
-struct CompileState {
-    store: ObjectStore,
-    inserted: HashSet<Digest>,
-    results: HashMap<Digest, Result<Vec<Diagnostic>, Vec<Diagnostic>>>,
-}
-
 /// Caches and builders across reconciles.
 pub struct Resolver {
     plugins: ControllerPlugins,
@@ -498,7 +501,7 @@ pub struct Resolver {
     rule_docs: Bounded<Digest, RulesResult>,
     pack_docs: Bounded<Digest, PackResult>,
     combined: Bounded<Vec<Digest>, CombinedResult>,
-    compile: Arc<Mutex<CompileState>>,
+    compile: Arc<Mutex<CompileCache>>,
     compile_limits: CompileLimits,
     last_good: HashMap<String, ResolvedPolicy>,
     /// The last generation of every policy that resolved with all its documents, by uid: what
@@ -753,6 +756,7 @@ impl Resolver {
             NAMESPACE_REMOTE_BYTES.max(limits.max_document_bytes),
             TOTAL_REMOTE_BYTES.max(limits.max_document_bytes.saturating_mul(4)),
         );
+        let compile = CompileCache::new(builtin.digest);
         Resolver {
             plugins,
             limits,
@@ -765,11 +769,7 @@ impl Resolver {
             rule_docs: Bounded::new(RULE_CACHE_BYTES),
             pack_docs: Bounded::new(RULE_CACHE_BYTES),
             combined: Bounded::new(RULE_CACHE_BYTES),
-            compile: Arc::new(Mutex::new(CompileState {
-                store: ObjectStore::new(),
-                inserted: HashSet::new(),
-                results: HashMap::new(),
-            })),
+            compile: Arc::new(Mutex::new(compile)),
             compile_limits: CompileLimits::default(),
             last_good: HashMap::new(),
             stored: BTreeMap::new(),
@@ -1116,6 +1116,10 @@ impl Resolver {
         }
         self.touched.clear();
         self.passes += 1;
+        self.compile
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .expire();
         self.pool.pass = Arc::default();
         self.pool.started = false;
         let remote = &self.remote;
@@ -1392,6 +1396,7 @@ impl Resolver {
     /// The documented responses of a document that [`Self::import_doc`] accepted.
     fn import_response_model(
         &mut self,
+        namespace: &str,
         doc: &FetchedDocument,
         src: &OpenApiSourceSpec,
         strict: bool,
@@ -1407,12 +1412,13 @@ impl Resolver {
             |d| diagnostics_size(d),
             |r| PARSED_FACTOR * json_size(&r.0) + diagnostics_size(&r.1),
         );
-        self.responses.insert(key, r.clone(), size);
+        self.responses.insert(namespace, key, r.clone(), size);
         r
     }
 
     fn import_doc(
         &mut self,
+        namespace: &str,
         doc: &FetchedDocument,
         src: &OpenApiSourceSpec,
         strict: bool,
@@ -1432,11 +1438,15 @@ impl Resolver {
             |d| diagnostics_size(d),
             |(i, size)| size.saturating_mul(PARSED_FACTOR) + diagnostics_size(&i.diagnostics),
         );
-        self.imports.insert(key, r.clone(), size);
+        self.imports.insert(namespace, key, r.clone(), size);
         r
     }
 
-    fn load_rules(&mut self, doc: &FetchedDocument) -> Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>> {
+    fn load_rules(
+        &mut self,
+        namespace: &str,
+        doc: &FetchedDocument,
+    ) -> Result<Arc<Vec<RuleIr>>, Vec<Diagnostic>> {
         if let Some(r) = self.rule_docs.get(&doc.digest) {
             return r;
         }
@@ -1457,15 +1467,12 @@ impl Resolver {
         };
         let size = PARSED_FACTOR * doc.bytes.len()
             + r.as_ref().map_or_else(|d| diagnostics_size(d), |_| 0);
-        self.rule_docs.insert(doc.digest, r.clone(), size);
+        self.rule_docs
+            .insert(namespace, doc.digest, r.clone(), size);
         r
     }
 
-    fn load_pack(&mut self, doc: &FetchedDocument) -> PackResult {
-        self.load_pack_bytes(doc.digest, &doc.bytes)
-    }
-
-    fn load_pack_bytes(&mut self, digest: Digest, bytes: &[u8]) -> PackResult {
+    fn load_pack(&mut self, namespace: &str, digest: Digest, bytes: &[u8]) -> PackResult {
         if let Some(r) = self.pack_docs.get(&digest) {
             return r;
         }
@@ -1486,7 +1493,7 @@ impl Resolver {
         };
         let size =
             PARSED_FACTOR * bytes.len() + r.as_ref().map_or_else(|d| diagnostics_size(d), |_| 0);
-        self.pack_docs.insert(digest, r.clone(), size);
+        self.pack_docs.insert(namespace, digest, r.clone(), size);
         r
     }
 
@@ -1618,9 +1625,9 @@ impl Resolver {
     ) -> Result<ResolvedPack, String> {
         let digest = Digest::sha256(bytes);
         let pack = self
-            .load_pack_bytes(digest, bytes)
+            .load_pack(INSTALLATION, digest, bytes)
             .map_err(|d| summarize("invalid", &d))?;
-        self.check_pack(&pack).await?;
+        self.check_pack(INSTALLATION, &pack).await?;
         Ok(ResolvedPack {
             digest,
             origin,
@@ -1629,36 +1636,86 @@ impl Resolver {
         })
     }
 
-    /// Loads and compile-checks the rules of one object on their own; returns how many it
-    /// holds (`status` of a `FastWafRuleSet`).
+    /// Loads and compile-checks the rules of one object on their own (`status` of a
+    /// `FastWafRuleSet`). Nothing that was compiled for it stays in memory.
     pub async fn check_rule_set(
         &mut self,
         o: &FastWafRuleSet,
-    ) -> Result<(Digest, usize), (&'static str, String)> {
+    ) -> Result<CheckedRules, (&'static str, String)> {
         let doc = o.document().map_err(|e| ("Invalid", e.to_string()))?;
+        let namespace = o.metadata.namespace.clone().unwrap_or_default();
         let invalid = |d: Vec<Diagnostic>| ("Invalid", summarize("invalid", &d));
+        let checked = |count| CheckedRules {
+            digest: doc.digest,
+            count,
+            backtracking: Vec::new(),
+        };
         match o.spec.r#type {
             RuleSetType::IpReputation => {
                 let lists = crate::reputation::lists(&o.native()).map_err(|m| ("Invalid", m))?;
-                Ok((doc.digest, crate::reputation::pack(&lists).1))
+                Ok(checked(crate::reputation::pack(&lists).1))
             }
             RuleSetType::VirtualPatches => {
                 let pack = self
-                    .load_pack_bytes(doc.digest, &doc.bytes)
+                    .load_pack(&namespace, doc.digest, &doc.bytes)
                     .map_err(invalid)?;
-                self.check_pack(&pack).await.map_err(|m| ("Invalid", m))?;
-                Ok((doc.digest, pack.rules.len()))
+                let r = self.check_pack(&namespace, &pack).await;
+                r.map_err(|m| ("Invalid", m))?;
+                Ok(checked(pack.rules.len()))
             }
             RuleSetType::Signatures => {
-                let rules = self.load_rules(&doc).map_err(invalid)?;
-                let set = self
-                    .rule_set_for(&[(doc.digest, Arc::clone(&rules))])
+                let rules = self.load_rules(&namespace, &doc).map_err(invalid)?;
+                self.combine(&[(doc.digest, Arc::clone(&rules))])
                     .map_err(invalid)?;
-                let ir = crate::lower::baseline_policy(set);
-                self.check_ir(ir).await.map_err(|m| ("Invalid", m))?;
-                Ok((doc.digest, rules.len()))
+                self.check_signatures(&rules)
+                    .await
+                    .map_err(|m| ("Invalid", m))?;
+                let slow = rules
+                    .iter()
+                    .filter(|r| r.engine == RegexEngine::Backtrack)
+                    .map(|r| r.id.clone());
+                Ok(CheckedRules {
+                    backtracking: slow.collect(),
+                    ..checked(rules.len())
+                })
             }
         }
+    }
+
+    /// Compiles rules without the built-in ones, which every policy adds to them, and drops the
+    /// result.
+    async fn check_signatures(&self, rules: &[RuleIr]) -> Result<(), String> {
+        let set = RuleSet {
+            name: "user".to_owned(),
+            version: String::new(),
+            rules: rules.to_vec(),
+        };
+        let (digest, bytes) = object_bytes("the rule set", &set).map_err(|d| d.to_string())?;
+        drop(set);
+        let ir = crate::lower::baseline_policy(digest);
+        let objects = Objects::from([(digest, (ObjectKind::Ruleset, bytes))]);
+        let state = Arc::clone(&self.compile);
+        let builtin = self.objects_of(std::iter::empty());
+        let limits = self.compile_limits.clone();
+        let registry = self.plugins.inspection.clone();
+        let run = move || {
+            let compiled = compile_once(&ir, &objects, &registry, &limits);
+            let memory = compiled.as_ref().map_or(0, rule_set_memory);
+            check_result(compiled)?;
+            let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
+            Ok((memory, st.builtin_memory(&builtin, &registry, &limits)))
+        };
+        let (memory, builtin) = tokio::task::spawn_blocking(run)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|d: Vec<Diagnostic>| summarize("does not compile", &d))?;
+        let limit = self.compile_limits.rule_set_size_limit;
+        if memory.saturating_add(builtin) > limit {
+            return Err(format!(
+                "does not compile: the rules take {memory} bytes compiled; with the {builtin} bytes of the built-in rules that is more than {limit}"
+            ));
+        }
+        Ok(())
     }
 
     /// Reads the document of one object on its own (`status` of a `FastWafApiSpec`).
@@ -1685,7 +1742,12 @@ impl Resolver {
             ..OpenApiSourceSpec::default()
         };
         let imported = self
-            .import_doc(&doc, &src, false)
+            .import_doc(
+                o.metadata.namespace.as_deref().unwrap_or_default(),
+                &doc,
+                &src,
+                false,
+            )
             .map_err(|d| ("Invalid", summarize("the document does not parse", &d)))?
             .0;
         Ok((doc.digest, Checked::Openapi(imported)))
@@ -1693,24 +1755,20 @@ impl Resolver {
 
     /// Compile-checks a pack on its own (so a pack that loads but does not compile never
     /// reaches an effective policy).
-    async fn check_pack(&mut self, pack: &VirtualPatchPack) -> Result<(), String> {
+    async fn check_pack(&mut self, namespace: &str, pack: &VirtualPatchPack) -> Result<(), String> {
         let mut ir = crate::lower::baseline_policy(self.builtin.digest);
         ir.virtual_patches = pack.rules.iter().map(|r| r.virtual_patch(pack)).collect();
-        self.check_ir(ir).await
+        self.check_ir(namespace, ir).await
     }
 
-    async fn check_ir(&mut self, ir: PolicyIr) -> Result<(), String> {
+    async fn check_ir(&mut self, namespace: &str, ir: PolicyIr) -> Result<(), String> {
         if let Some(d) = ir.validate().into_iter().find(Diagnostic::is_error) {
             return Err(d.to_string());
         }
         let bytes = to_canonical_vec(&ir).map_err(|e| e.to_string())?;
         let digest = Digest::sha256(&bytes);
-        self.objects.insert(
-            self.builtin.digest,
-            (ObjectKind::Ruleset, Arc::clone(&self.builtin.bytes)),
-        );
         match self
-            .compile_checks(vec![(digest, ir)])
+            .compile_checks(namespace, vec![(digest, ir)])
             .await
             .remove(&digest)
         {
@@ -1741,10 +1799,12 @@ impl Resolver {
                         .0
                 }
             };
-            let pack = self.load_pack(&doc).map_err(|d| Resolution::RefsFailed {
-                reason: "SpecInvalid",
-                message: summarize(&format!("virtualPatchRef {}: {}", r.name, doc.origin), &d),
-            })?;
+            let pack = self
+                .load_pack(owner.namespace(), doc.digest, &doc.bytes)
+                .map_err(|d| Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: summarize(&format!("virtualPatchRef {}: {}", r.name, doc.origin), &d),
+                })?;
             out.packs.push(ResolvedPack {
                 digest: doc.digest,
                 origin: doc.origin.clone(),
@@ -1759,6 +1819,7 @@ impl Resolver {
     /// The `RULESET` for a list of user rule documents (empty = the built-in set).
     fn rule_set_for(
         &mut self,
+        namespace: &str,
         user: &[(Digest, Arc<Vec<RuleIr>>)],
     ) -> Result<Digest, Vec<Diagnostic>> {
         if user.is_empty() {
@@ -1768,42 +1829,43 @@ impl Resolver {
         let r = match self.combined.get(&key) {
             Some(r) => r,
             None => {
-                let mut rules = self.builtin.rule_set.rules.clone();
-                for (_, u) in user {
-                    rules.extend(u.iter().cloned());
-                }
-                let set = RuleSet {
-                    name: "crs+user".to_owned(),
-                    version: format!(
-                        "{}+{}",
-                        self.builtin.rule_set.version,
-                        key.iter()
-                            .map(|d| d.to_hex()[..12].to_owned())
-                            .collect::<Vec<_>>()
-                            .join(".")
-                    ),
-                    rules,
-                };
-                let errors: Vec<Diagnostic> = set
-                    .validate()
-                    .into_iter()
-                    .filter(Diagnostic::is_error)
-                    .collect();
-                let r = if errors.is_empty() {
-                    object_bytes("the rule set", &set).map_err(|e| vec![e])
-                } else {
-                    Err(errors)
-                };
+                let r = self.combine(user);
                 let size = r
                     .as_ref()
                     .map_or_else(|d| diagnostics_size(d), |(_, b)| b.len());
-                self.combined.insert(key, r.clone(), size);
+                self.combined.insert(namespace, key, r.clone(), size);
                 r
             }
         };
         let (digest, bytes) = r?;
         self.objects.insert(digest, (ObjectKind::Ruleset, bytes));
         Ok(digest)
+    }
+
+    /// The built-in rule set with the rules of user documents.
+    fn combine(&self, user: &[(Digest, Arc<Vec<RuleIr>>)]) -> CombinedResult {
+        let mut rules = self.builtin.rule_set.rules.clone();
+        for (_, u) in user {
+            rules.extend(u.iter().cloned());
+        }
+        let documents: Vec<String> = user
+            .iter()
+            .map(|(d, _)| d.to_hex()[..12].to_owned())
+            .collect();
+        let set = RuleSet {
+            name: "crs+user".to_owned(),
+            version: format!("{}+{}", self.builtin.rule_set.version, documents.join(".")),
+            rules,
+        };
+        let errors: Vec<Diagnostic> = set
+            .validate()
+            .into_iter()
+            .filter(Diagnostic::is_error)
+            .collect();
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        object_bytes("the rule set", &set).map_err(|e| vec![e])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1866,12 +1928,12 @@ impl Resolver {
                     break;
                 }
             };
-            let (imported, size) =
-                self.import_doc(&doc, src, strict)
-                    .map_err(|d| Resolution::RefsFailed {
-                        reason: "SpecInvalid",
-                        message: summarize(&format!("openapi source {}", src.name), &d),
-                    })?;
+            let (imported, size) = self
+                .import_doc(&policy.namespace, &doc, src, strict)
+                .map_err(|d| Resolution::RefsFailed {
+                    reason: "SpecInvalid",
+                    message: summarize(&format!("openapi source {}", src.name), &d),
+                })?;
             // Before the copy of the spec, which is what takes the memory.
             model_size = model_size.saturating_add(size);
             let (max, _) = self.model_limits;
@@ -1949,12 +2011,12 @@ impl Resolver {
             });
             specs.push(imported.spec.clone());
             if inspection::active_validation(settings).is_some() {
-                let model = self.import_response_model(&doc, src, strict).map_err(|d| {
-                    Resolution::RefsFailed {
+                let model = self
+                    .import_response_model(&policy.namespace, &doc, src, strict)
+                    .map_err(|d| Resolution::RefsFailed {
                         reason: "SpecInvalid",
                         message: summarize(&format!("openapi source {}", src.name), &d),
-                    }
-                })?;
+                    })?;
                 for d in model.1.iter().filter(|d| !d.is_error()) {
                     if !warnings.contains(d) {
                         warnings.push(d.clone());
@@ -2050,10 +2112,12 @@ impl Resolver {
                         })?
                 }
             };
-            let rules = self.load_rules(&doc).map_err(|d| Resolution::RefsFailed {
-                reason: "SpecInvalid",
-                message: summarize(&format!("ruleSetRef {}: {}", r.name, doc.origin), &d),
-            })?;
+            let rules =
+                self.load_rules(&policy.namespace, &doc)
+                    .map_err(|d| Resolution::RefsFailed {
+                        reason: "SpecInvalid",
+                        message: summarize(&format!("ruleSetRef {}: {}", r.name, doc.origin), &d),
+                    })?;
             match action {
                 PatchActionSpec::Block => user.push((doc.digest, rules)),
                 PatchActionSpec::Log => counted.push(CountedRules {
@@ -2070,7 +2134,7 @@ impl Resolver {
             });
         }
         let rule_set = self
-            .rule_set_for(&user)
+            .rule_set_for(&policy.namespace, &user)
             .map_err(|d| Resolution::Invalid { diagnostics: d })?;
         if let Some(out) = openapi_status {
             *out = statuses;
@@ -2651,7 +2715,7 @@ impl Resolver {
         };
         let digest = Digest::sha256(&bytes);
         match self
-            .compile_checks(vec![(digest, lowered.ir)])
+            .compile_checks(&p.key.namespace, vec![(digest, lowered.ir)])
             .await
             .remove(&digest)
         {
@@ -2740,13 +2804,14 @@ impl Resolver {
                 overrides: false,
             });
         }
-        let merged = merge_chain(&layers);
+        let mut merged = merge_chain(&layers);
+        let specs: Vec<&FastWafPolicySpec> = chain.iter().map(|(_, rp)| &rp.spec).collect();
+        let mut warnings = keep_enforced(&specs, &self.installed.applied, &mut merged);
         let strict = merged.mode == Some(ModeSpec::Strict);
         let blame = chain
             .last()
             .map(|(_, rp)| rp.key.clone())
             .unwrap_or_else(|| PolicyKey::new("", ""));
-        let mut warnings = Vec::new();
         let refs = match self
             .resolve_refs(
                 &merged,
@@ -2822,91 +2887,80 @@ impl Resolver {
         Ok(digest)
     }
 
+    /// The objects that the policies name.
+    fn objects_of<'a>(&self, policies: impl Iterator<Item = &'a PolicyIr>) -> Objects {
+        let mut out = Objects::new();
+        for ir in policies {
+            let shared = [
+                Some(self.builtin.digest),
+                Some(ir.signatures.rule_set),
+                ir.api,
+            ];
+            let extensions = ir.extensions.iter().map(|e| e.digest);
+            for d in shared.into_iter().flatten().chain(extensions) {
+                if let Some(o) = self.objects.get(&d) {
+                    out.insert(d, o.clone());
+                }
+            }
+        }
+        out.entry(self.builtin.digest)
+            .or_insert_with(|| (ObjectKind::Ruleset, Arc::clone(&self.builtin.bytes)));
+        out
+    }
+
     /// Compile-checks policies with `fastwaf_engine::compile_policy` on a blocking thread:
     /// the errors of a policy that does not compile, or the compile warnings that belong in
-    /// the policy status ([`STATUS_COMPILE_WARNINGS`]). Results are cached by digest.
+    /// the policy status ([`STATUS_COMPILE_WARNINGS`]). Results are cached by digest; what was
+    /// compiled counts for `namespace`.
     pub async fn compile_checks(
         &mut self,
+        namespace: &str,
         policies: Vec<(Digest, PolicyIr)>,
     ) -> HashMap<Digest, Result<Vec<Diagnostic>, Vec<Diagnostic>>> {
-        let objects: Vec<(Digest, ObjectKind, Arc<[u8]>)> = self
-            .objects
-            .iter()
-            .filter(|(_, (k, _))| {
-                matches!(
-                    k,
-                    ObjectKind::Ruleset | ObjectKind::ApiModel | ObjectKind::Extension
-                )
-            })
-            .map(|(d, (k, b))| (*d, *k, Arc::clone(b)))
-            .collect();
+        let objects = self.objects_of(policies.iter().map(|(_, ir)| ir));
         let state = Arc::clone(&self.compile);
         let limits = self.compile_limits.clone();
         let registry = self.plugins.inspection.clone();
+        let namespace = namespace.to_owned();
         let run = move || {
             let mut st = state.lock().unwrap_or_else(|e| e.into_inner());
-            if st.inserted.len() > 256 {
-                st.store = ObjectStore::new();
-                st.inserted.clear();
-            }
-            for (d, kind, bytes) in objects {
-                if st.inserted.contains(&d) {
-                    continue;
-                }
-                match kind {
-                    ObjectKind::Ruleset => {
-                        if let Ok(rs) = serde_json::from_slice::<RuleSet>(&bytes) {
-                            st.store.insert_rule_set(d, rs);
-                        }
-                    }
-                    ObjectKind::Extension => {
-                        if let Ok(e) = serde_json::from_slice::<ExtensionIr>(&bytes) {
-                            st.store.insert_extension(d, e);
-                        }
-                    }
-                    _ => {
-                        if let Ok(m) = serde_json::from_slice::<ApiModel>(&bytes) {
-                            st.store.insert_api_model(d, m);
-                        }
-                    }
-                }
-                st.inserted.insert(d);
-            }
             let known = known_plugins(&registry);
             let mut out = HashMap::new();
             for (d, mut ir) in policies {
-                if let Some(r) = st.results.get(&d) {
-                    out.insert(d, r.clone());
+                if let Some(r) = st.result(&d) {
+                    out.insert(d, r);
                     continue;
                 }
                 ir.extensions.retain(|e| known.contains(&e.plugin));
                 ir.rate_limit_options.clear();
-                let r = compile_policy(&ir, &st.store, &registry, &limits)
-                    .map(|c| {
-                        c.warnings
-                            .into_iter()
-                            .filter(|d| STATUS_COMPILE_WARNINGS.contains(&d.code))
-                            .collect::<Vec<_>>()
-                    })
-                    .map_err(|ds| {
-                        ds.into_iter()
-                            .filter(Diagnostic::is_error)
-                            .map(name_field)
-                            .collect::<Vec<_>>()
-                    });
-                let r = match r {
-                    Err(ds) if ds.is_empty() => Ok(Vec::new()),
-                    other => other,
-                };
-                if st.results.len() > 4096 {
-                    st.results.clear();
-                }
-                st.results.insert(d, r.clone());
+                let r = check_result(st.compile(&namespace, &ir, &objects, &registry, &limits));
+                st.remember(d, r.clone());
                 out.insert(d, r);
             }
             out
         };
         tokio::task::spawn_blocking(run).await.unwrap_or_default()
+    }
+}
+
+/// What a compile check reports.
+fn check_result(r: Result<CompiledPolicy, Vec<Diagnostic>>) -> CheckResult {
+    let r = r
+        .map(|c| {
+            c.warnings
+                .into_iter()
+                .filter(|d| STATUS_COMPILE_WARNINGS.contains(&d.code))
+                .collect()
+        })
+        .map_err(|ds| {
+            ds.into_iter()
+                .filter(Diagnostic::is_error)
+                .map(name_field)
+                .collect::<Vec<_>>()
+        });
+    match r {
+        Err(ds) if ds.is_empty() => Ok(Vec::new()),
+        other => other,
     }
 }
 
@@ -3244,6 +3298,28 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_checked_rule_set_leaves_nothing_compiled_in_memory() {
+        let mut builtin = small_rules().rule_set.as_ref().clone();
+        let mut own = signatures("own", PatchActionSpec::Block);
+        let rules = load_rule_set_yaml(&own.document().unwrap().bytes, &LoadLimits::default());
+        builtin.rules = rules.unwrap().rule_set.rules;
+        let builtin = BuiltinRules::from_rule_set(builtin).unwrap();
+        let plugins = ControllerPlugins::community("/nonexistent");
+        let mut r = Resolver::new(plugins, builtin, SourceLimits::default());
+        let taken = r.check_rule_set(&own).await.unwrap_err();
+        assert!(taken.1.contains("duplicate rule id"), "{taken:?}");
+        for i in 0..5 {
+            own.spec.rules[0]["id"] = format!("own.{i}").into();
+            assert_eq!(r.check_rule_set(&own).await.unwrap().count, 1);
+        }
+        assert_eq!(r.compile.lock().unwrap().bytes(), 0);
+        assert!(r.objects().is_empty());
+        r.compile_limits.rule_set_size_limit = 16;
+        let large = r.check_rule_set(&own).await.unwrap_err();
+        assert!(large.1.contains("does not compile"), "{large:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn rule_sets_resolve_by_type_and_action() {
         let ent = EntitlementState::community();
         for (action, scored) in [(PatchActionSpec::Block, 1), (PatchActionSpec::Log, 0)] {
@@ -3260,7 +3336,7 @@ mod tests {
             let check = r
                 .check_rule_set(&env.rule_sets[&("infra".to_owned(), "shared".to_owned())])
                 .await;
-            assert_eq!(check.unwrap().1, 1);
+            assert_eq!(check.unwrap().count, 1);
             let named = vec![ObjectRef {
                 name: "shared".into(),
                 namespace: Some("infra".into()),
@@ -3293,6 +3369,8 @@ mod tests {
                 .filter(|v| v.id.contains("shop.0001"))
                 .count();
             assert_eq!(counted, 1 - scored, "{action:?}");
+            let kept = r.compile.lock().unwrap().bytes();
+            assert_eq!(kept > 0, scored == 1, "{action:?}: {kept} bytes");
 
             p.spec.defaults = Some(PolicySettings {
                 virtual_patch_refs: Some(named),
@@ -3588,7 +3666,7 @@ mod tests {
             .effective(&[(Level::Route, rp)], &env(), crate::now())
             .await
             .unwrap();
-        let checks = r.compile_checks(vec![(eff.digest, ir)]).await;
+        let checks = r.compile_checks("shop", vec![(eff.digest, ir)]).await;
         let Some(Ok(ws)) = checks.get(&eff.digest) else {
             panic!("{checks:?}")
         };

@@ -15,6 +15,7 @@ use fastwaf_controller::leader::{
     self, ElectionTiming, Elector, EpochStore, LeaderStatus, SystemClock,
 };
 use fastwaf_controller::unconverted::{self, Stored};
+use fastwaf_controller::waiting::{LOOK_AGAIN, Told};
 use fastwaf_core::Digest;
 use fastwaf_gw_model::ir::RouteKindIr;
 use fastwaf_snapshot::{ClientTls, PodEndpoint, PusherConfig, SnapshotPusher};
@@ -341,8 +342,6 @@ fn stored_kinds() -> Vec<Stored> {
 
 struct Ctl {
     client: Client,
-    /// No object is in the format of 0.4 any more.
-    converted: bool,
     cfg: GatewayControllerConfig,
     watches: Watches,
     identity: String,
@@ -360,20 +359,36 @@ struct Ctl {
     waf: WafHandle,
 }
 
-/// What `/readyz` answers: why the controller is not Ready, or nothing when it is.
-struct Readiness(Mutex<Option<String>>);
+/// What `/readyz` answers: why this controller or the source of its WAF settings is not Ready, or
+/// nothing when both are.
+struct Readiness {
+    own: Mutex<Option<String>>,
+    waf: WafHandle,
+}
 
 impl Readiness {
-    fn new() -> Readiness {
-        Readiness(Mutex::new(Some(NOT_SYNCED.into())))
+    fn new(waf: WafHandle) -> Readiness {
+        Readiness {
+            own: Mutex::new(Some(NOT_SYNCED.into())),
+            waf,
+        }
     }
 
     fn problem(&self) -> Option<String> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let own = self.own.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match (own, self.waf.0.problem()) {
+            (Some(own), Some(waf)) if own != waf => Some(format!("{own}; {waf}")),
+            (own, waf) => own.or(waf),
+        }
+    }
+
+    /// [`Self::set`] without a line in the log.
+    fn store(&self, problem: &str) {
+        *self.own.lock().unwrap_or_else(|e| e.into_inner()) = Some(problem.to_owned());
     }
 
     fn set(&self, problem: Option<&str>) {
-        let mut current = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self.own.lock().unwrap_or_else(|e| e.into_inner());
         if current.as_deref() == problem {
             return;
         }
@@ -621,28 +636,12 @@ impl Ctl {
     /// Reconciles when the kinds the plans depend on are served and cached. Otherwise nothing is
     /// written or pushed, the proxies keep what they have, and `/readyz` says what is missing.
     async fn pass(&mut self) {
-        let mut checked = self.watches.kinds.check().await;
-        if checked.is_ok() && !self.converted {
-            checked = self.old_objects().await;
-            self.converted = checked.is_ok();
-        }
+        let checked = self.watches.kinds.check().await;
         self.readiness
             .set(checked.as_ref().err().map(String::as_str));
         if checked.is_ok() {
             self.reconcile().await;
         }
-    }
-
-    /// `Err` names the objects that are still in the format of 0.4: read in the current one, they
-    /// would lose settings without a word.
-    async fn old_objects(&self) -> Result<(), String> {
-        let old = unconverted::unconverted(&self.client, &stored_kinds())
-            .await
-            .map_err(|e| format!("cannot look for objects of 0.4: {e}"))?;
-        if old.is_empty() {
-            return Ok(());
-        }
-        Err(unconverted::message(&old))
     }
 
     async fn reconcile(&mut self) {
@@ -1519,6 +1518,36 @@ async fn serve_admin(
     }
 }
 
+/// Waits until no object of the Gateway kinds is in the format of 0.4: read in the current one, they
+/// would lose settings without a word. False when `shutdown` came first.
+async fn wait_for_conversion(
+    client: &Client,
+    readiness: &Readiness,
+    recorder: Recorder,
+    namespace: &str,
+    pod: &str,
+    shutdown: &CancellationToken,
+) -> bool {
+    let kinds = stored_kinds();
+    let mut told = Told::new(recorder, namespace, pod);
+    loop {
+        let why = match unconverted::unconverted(client, &kinds).await {
+            Ok(old) if old.is_empty() => {
+                readiness.store(NOT_SYNCED);
+                return true;
+            }
+            Ok(old) => unconverted::message(&old),
+            Err(e) => format!("cannot look for objects of 0.4: {e}"),
+        };
+        readiness.store(&why);
+        told.say(&why).await;
+        tokio::select! {
+            () = shutdown.cancelled() => return false,
+            () = tokio::time::sleep(LOOK_AGAIN) => {}
+        }
+    }
+}
+
 /// Plans again whenever the WAF source says that its answers have changed.
 async fn follow_waf(
     mut changes: watch::Receiver<u64>,
@@ -1553,7 +1582,7 @@ pub(crate) async fn run(
         problems.join("; ")
     );
     fastwaf_snapshot::tls::ensure_crypto_provider();
-    let readiness = Arc::new(Readiness::new());
+    let readiness = Arc::new(Readiness::new(waf.clone()));
     let metrics = Arc::new(ControllerMetrics::default());
     tokio::spawn(serve_admin(
         cfg.admin,
@@ -1566,6 +1595,26 @@ pub(crate) async fn run(
     let s = || shutdown.clone();
     tokio::spawn(follow_waf(waf.0.changes(), n(), s()));
     let ns = cfg.namespace.clone();
+    let pod_name = env("POD_NAME").unwrap_or_else(|| "fastwaf-gateway-controller".into());
+    let recorder = Recorder::new(
+        client.clone(),
+        Reporter {
+            controller: FIELD_MANAGER.into(),
+            instance: Some(pod_name.clone()),
+        },
+    );
+    if !wait_for_conversion(
+        &client,
+        &readiness,
+        recorder.clone(),
+        &ns,
+        &pod_name,
+        &shutdown,
+    )
+    .await
+    {
+        return Ok(());
+    }
     let managed = format!("app.kubernetes.io/managed-by={MANAGED_BY}");
     let mut watches = Watches {
         kinds: Kinds::new(client.clone(), n(), s()),
@@ -1645,7 +1694,6 @@ pub(crate) async fn run(
         }
     }
 
-    let pod_name = env("POD_NAME").unwrap_or_else(|| "fastwaf-gateway-controller".into());
     let identity = leader::identity_for(&pod_name);
     let election_stop = CancellationToken::new();
     let (mut leader_rx, election) = match waf.0.leader() {
@@ -1681,16 +1729,8 @@ pub(crate) async fn run(
             (rx, Some(election))
         }
     };
-    let recorder = Recorder::new(
-        client.clone(),
-        Reporter {
-            controller: FIELD_MANAGER.into(),
-            instance: Some(pod_name),
-        },
-    );
     let mut ctl = Ctl {
         client,
-        converted: false,
         cfg,
         watches,
         identity,

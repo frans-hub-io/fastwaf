@@ -85,7 +85,8 @@ use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
 };
 use crate::summary::{ENTITLEMENTS_CONFIG_MAP, EntitlementSummary, SUMMARY_KEY};
-use crate::unconverted::{self, MAX_NAMED, RawList, Stored};
+use crate::unconverted::{MAX_NAMED, RawList, Stored};
+use crate::waiting::{Conversion, Readiness, Told, write_pack};
 
 /// Field manager of every write.
 pub const FIELD_MANAGER: &str = "fastwaf-controller";
@@ -427,7 +428,7 @@ async fn api_group_has(client: &Client, api_version: &str, plural: &str) -> bool
 /// Shared state for the admin endpoints.
 struct AdminState {
     metrics: Arc<ControllerMetrics>,
-    ready: Arc<std::sync::atomic::AtomicBool>,
+    readiness: Arc<Readiness>,
 }
 
 async fn serve_admin(
@@ -467,10 +468,9 @@ async fn serve_admin(
             get(move || {
                 let r = Arc::clone(&r);
                 async move {
-                    if r.ready.load(std::sync::atomic::Ordering::Relaxed) {
-                        (StatusCode::OK, "ready")
-                    } else {
-                        (StatusCode::SERVICE_UNAVAILABLE, "caches not synced")
+                    match r.readiness.problem() {
+                        None => (StatusCode::OK, "ready".to_owned()),
+                        Some(why) => (StatusCode::SERVICE_UNAVAILABLE, why),
                     }
                 }
             }),
@@ -515,10 +515,6 @@ struct Ctl {
     in_force: InForce,
     /// The last accepted installation spec.
     installation: Option<FastWafInstallationSpec>,
-    /// No object is in the format of 0.4 any more.
-    converted: bool,
-    /// The kinds that are looked through for such objects.
-    stored: Vec<Stored>,
     /// Uid and generation of the installation object that was applied last.
     installation_read: Option<(Option<String>, Option<i64>)>,
     /// Why the current installation object is not in force.
@@ -1322,13 +1318,6 @@ impl Ctl {
 
     async fn reconcile(&mut self) -> anyhow::Result<()> {
         let started = Instant::now();
-        if !self.converted {
-            let old = unconverted::unconverted(&self.client, &self.stored)
-                .await
-                .map_err(|e| anyhow::anyhow!("looking for objects of 0.4: {}", short_error(&e)))?;
-            anyhow::ensure!(old.is_empty(), "{}", unconverted::message(&old));
-            self.converted = true;
-        }
         if !self.state_loaded {
             let set =
                 self.last_good.load().await.map_err(|e| {
@@ -1602,18 +1591,8 @@ impl Ctl {
                     continue;
                 }
             }
-            let mut body = o.clone();
-            body.metadata.namespace = Some(ns.clone());
-            match api
-                .patch(
-                    name,
-                    &PatchParams::apply(FIELD_MANAGER).force(),
-                    &Patch::Apply(&body),
-                )
-                .await
-            {
+            match write_pack(&self.client, &ns, o).await {
                 Ok(written) => {
-                    tracing::info!(rule_set = %name, version = ?written.spec.version, "built-in CVE rule pack installed");
                     rule_sets.insert(key, Arc::new(written));
                 }
                 Err(e) => {
@@ -2620,13 +2599,13 @@ pub async fn run_controller_with(
             "this build accepts development license keys; it is for development only and must not run in production"
         );
     }
-    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let readiness = Arc::new(Readiness::new(options.gateway.clone()));
     if options.serve_admin {
         serve_admin(
             cfg.listen.admin,
             Arc::new(AdminState {
                 metrics: Arc::clone(&metrics),
-                ready: Arc::clone(&ready),
+                readiness: Arc::clone(&readiness),
             }),
             shutdown.clone(),
             options.on_admin.clone(),
@@ -2675,6 +2654,49 @@ pub async fn run_controller_with(
     } else {
         cfg.watch_namespaces.iter().cloned().map(Some).collect()
     };
+    let own = Some(cfg.pod.namespace.clone());
+    let mut rule_namespaces = namespaces.clone();
+    if !rule_namespaces.contains(&None) && !rule_namespaces.contains(&own) {
+        rule_namespaces.push(own);
+    }
+    let identity = leader::identity_for(&cfg.pod.name);
+    let le = &cfg.leader_election;
+    let timing = ElectionTiming {
+        lease_duration: Duration::from_secs(le.lease_seconds),
+        renew_deadline: Duration::from_secs(le.renew_seconds),
+        retry_period: Duration::from_secs(le.retry_seconds),
+    };
+    let recorder = Recorder::new(
+        client.clone(),
+        Reporter {
+            controller: FIELD_MANAGER.into(),
+            instance: Some(cfg.pod.name.clone()),
+        },
+    );
+    let kinds: Vec<Stored> = crate::crds()
+        .iter()
+        .filter_map(|(_, c)| Stored::from_crd(&to_json(c)))
+        .map(|k| match k.kind() {
+            installation::KIND => k,
+            crate::ruleset::KIND => k.within(rule_namespaces.clone()),
+            _ => k.within(namespaces.clone()),
+        })
+        .collect();
+    let conversion = Conversion {
+        client: &client,
+        kinds: &kinds,
+        namespace: &cfg.pod.namespace,
+        packs: &cfg.cve_packs,
+        lease: &le.lease_name,
+        leader: Elector::new(identity.clone(), timing.clone(), SystemClock::default()),
+        readiness: &readiness,
+        told: Told::new(recorder.clone(), &cfg.pod.namespace, &cfg.pod.name),
+    };
+    if !Box::pin(conversion.wait(&shutdown)).await {
+        return Ok(());
+    }
+    drop(kinds);
+    readiness.set(Some("caches not synced"));
     let dyn_stores = |kind: &'static str| -> Stores<DynamicObject> {
         Stores {
             stores: namespaces
@@ -2729,11 +2751,6 @@ pub async fn run_controller_with(
             })
             .collect(),
     };
-    let own = Some(cfg.pod.namespace.clone());
-    let mut rule_namespaces = namespaces.clone();
-    if !rule_namespaces.contains(&None) && !rule_namespaces.contains(&own) {
-        rule_namespaces.push(own);
-    }
     let rule_sets = Stores {
         stores: rule_namespaces
             .iter()
@@ -2837,16 +2854,9 @@ pub async fn run_controller_with(
         () = shutdown.cancelled() => return Ok(()),
         () = watches.ready() => {}
     }
-    ready.store(true, std::sync::atomic::Ordering::Relaxed);
+    readiness.set(None);
     tracing::info!("caches synced");
 
-    let identity = leader::identity_for(&cfg.pod.name);
-    let le = &cfg.leader_election;
-    let timing = ElectionTiming {
-        lease_duration: Duration::from_secs(le.lease_seconds),
-        renew_deadline: Duration::from_secs(le.renew_seconds),
-        retry_period: Duration::from_secs(le.retry_seconds),
-    };
     let (tx, rx) = watch::channel(LeaderStatus::default());
     let leader_notify = Arc::clone(&notify);
     let on_change: Arc<dyn Fn(&LeaderStatus) + Send + Sync> = Arc::new(move |s: &LeaderStatus| {
@@ -2872,13 +2882,6 @@ pub async fn run_controller_with(
         max_document_bytes: cfg.sources.max_spec_bytes,
         ..SourceLimits::default()
     };
-    let recorder = Recorder::new(
-        client.clone(),
-        Reporter {
-            controller: FIELD_MANAGER.into(),
-            instance: Some(cfg.pod.name.clone()),
-        },
-    );
     let mut ctl = Ctl {
         client: client.clone(),
         resolver: {
@@ -2897,16 +2900,6 @@ pub async fn run_controller_with(
         installation: None,
         installation_issue: None,
         installation_read: None,
-        converted: false,
-        stored: crate::crds()
-            .iter()
-            .filter_map(|(_, c)| Stored::from_crd(&to_json(c)))
-            .map(|k| match k.kind() {
-                installation::KIND => k,
-                crate::ruleset::KIND => k.within(rule_namespaces.clone()),
-                _ => k.within(namespaces.clone()),
-            })
-            .collect(),
         last_good: LastGoodStore::new(client.clone(), &cfg.pod.namespace),
         state_loaded: false,
         object_status: HashMap::new(),

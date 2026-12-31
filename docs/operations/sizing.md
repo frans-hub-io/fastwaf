@@ -9,7 +9,8 @@
 | Limits | 1 CPU, 1Gi | 2 CPU, 1Gi |
 | Autoscaling | | on: HorizontalPodAutoscaler on CPU 70 %, 2 to 10 replicas (`dataplane.autoscaling`); the latency modes below are recommended |
 
-Rolling updates use `maxUnavailable: 0`, so capacity is kept during upgrades.
+The data plane is updated with `maxUnavailable: 0`, so capacity is kept during upgrades. The controller is stopped before
+the new version starts, so two versions never work on the same objects; the data plane keeps its configuration meanwhile.
 
 ## Data-plane memory
 
@@ -337,6 +338,9 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 
 The controller is not on the request path. Two replicas give fast failover (lease 15 s). Compilation of very large
 specifications is serialized (`sources.maxConcurrentLargeImports: 1`), which bounds memory during reconcile.
+A compiled rule set takes many times the size of its document. The controller keeps the built-in one and up to 128 MiB of
+rule sets and API models of policies in compiled form, shared between the namespaces, and drops those that were not used
+for ten minutes; a `FastWafRuleSet` is checked on its own, and nothing of the check stays in memory.
 Limit the controller's scope with `controller.config.watchNamespaces` on large shared clusters.
 
 In clusters where teams create their own objects, limit how many each namespace may have with a Kubernetes
