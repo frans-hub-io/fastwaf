@@ -44,7 +44,7 @@ mod text_runs;
 pub mod vendor_cookies;
 pub mod xml;
 
-pub use api::{CompiledApi, CompiledOperation, CompiledServer, RouteLookup};
+pub use api::{CompiledApi, CompiledOperation, CompiledServer, NearLookup, RouteLookup};
 pub use json::{Event, JsonError, JsonErrorKind, JsonLimits, JsonSink, JsonTokenizer, SinkStop};
 pub use normalize::{NormalizedPath, PathIssues};
 pub use pipeline::{

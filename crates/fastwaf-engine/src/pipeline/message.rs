@@ -64,6 +64,8 @@ pub struct MessageInspection {
     path: String,
     sensitive: bool,
     skip_signatures: bool,
+    /// The operation was matched loosely: its exclusions do not apply.
+    loose_path: bool,
     /// The patches of the handshake's scope.
     patch_selection: Option<RuleSelection>,
     sig_state: ScanState,
@@ -126,6 +128,7 @@ impl Transaction {
                 .is_some_and(|op| op.skip_signatures);
         Some(MessageInspection {
             skip_signatures,
+            loose_path: self.loose_path,
             patch_selection: self.patch_selection.clone(),
             sessions,
             mode: self.mode,
@@ -303,7 +306,7 @@ impl MessageInspection {
         };
         let mut failed = false;
         let ctx = ExclusionContext {
-            operation_id: self.operation.as_deref(),
+            operation_id: self.operation.as_deref().filter(|_| !self.loose_path),
             path: &self.path,
         };
         let live = policy.exclusions.live(&ctx);

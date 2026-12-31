@@ -19,10 +19,19 @@ interpreter, and rule changes are reviewable as data.
 
 ### What is translated
 
-233 of the 295 request-side detection rules of CRS v4.31.0 are translated (66 of them with a documented
-difference). The rest, and everything the translation changed, are listed with a reason in
+233 of the 295 request-side detection rules of CRS v4.31.0 are translated (69 of them with a documented
+difference); 62 are not. The rest, and everything the translation changed, are listed with a reason in
 `rules/crs/v4.31.0/testoverride.yaml`. Response-side rules are not part of 0.1: FastWAF 0.1 does not inspect
 responses.
+
+Four groups of paranoia level 1 are not among the translated rules. Use these settings instead:
+
+| Group of the CRS | Rules | What to use |
+|---|---|---|
+| allowed methods | 911100 | an OpenAPI specification in `Strict` mode, or a [static rule](../reference/fastwafpolicy.md#staticrules) with `match.methods` and the action `Block` |
+| restricted file extensions | 920440 | a static rule with a `match.paths` entry of the type `RegularExpression`, for example `(?i).*[.](bak\|config\|ini\|log\|sql)` (the pattern must match the whole path), or a specification in `Strict` mode |
+| restricted request headers | 920450 | a static rule with `match.headers` for each header the application must not get: type `RegularExpression`, value `.*` |
+| session fixation | 943110, 943120 | a specification in `Strict` mode, which refuses undeclared query parameters; let the application accept session identifiers only from cookies and renew them at sign-in |
 
 CRS conformance is measured with the CRS regression suite and go-ftw; see [CRS conformance harness](../operations/crs-ftw.md).
 

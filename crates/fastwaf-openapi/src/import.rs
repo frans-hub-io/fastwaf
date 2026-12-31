@@ -1659,14 +1659,21 @@ fn json_media() -> MediaRange {
 }
 
 fn request_body(cx: &mut Ctx<'_>, raw: &Value, ptr: &str) -> Result<Option<RequestBodyIr>, Fatal> {
+    // A body that cannot be read from the document is declared, with any type and content.
+    let any = |required| {
+        Ok(Some(RequestBodyIr {
+            required,
+            content: Vec::new(),
+        }))
+    };
     let Some((rb, rb_ptr)) = cx.deref(raw, ptr) else {
-        return Ok(None);
+        return any(false);
     };
     let required = rb.get("required").and_then(Value::as_bool).unwrap_or(false);
     let Some(content) = rb.get("content").and_then(Value::as_object) else {
         cx.diags
             .warn(codes::SPEC_INVALID, &rb_ptr, "requestBody needs content");
-        return Ok(None);
+        return any(required);
     };
     let out = media_content(cx, content, &push(&rb_ptr, "content"))?;
     Ok(Some(RequestBodyIr {

@@ -11,8 +11,8 @@ use fastwaf_core::{
     RequestId, Step, StreamEnd, TxMeta, UnmappedReason, Verdict, ViolationClass,
 };
 use fastwaf_engine::{
-    CompileLimits, CompiledPolicy, Engine, ObjectStore, PolicySelection, PolicySource, Transaction,
-    compile_policy,
+    CompileLimits, CompiledPolicy, Engine, NearLookup, ObjectStore, PolicySelection, PolicySource,
+    Transaction, compile_policy,
 };
 use fastwaf_ir::{
     Additional, ApiModel, ApiSpec, ArrayC, FastwafExt, Format, JsonLiteral, Method, NumberC,
@@ -523,10 +523,14 @@ fn enforce_known_unknown_routes_and_params() {
     assert_eq!(o.verdict.action, Action::Allow);
     assert!(o.tx.findings().is_empty());
     let o = drive(&p, req("DELETE", "/v1/orders/1"));
+    assert_eq!(o.verdict.action, Action::Log, "known path, unknown method");
     assert_eq!(
-        o.verdict.action,
-        Action::Allow,
-        "known path, unknown method"
+        classes(&o),
+        vec![(
+            ViolationClass::UndefinedEndpoint,
+            "method:/orders/{orderId}".into(),
+            0
+        )]
     );
     let o = drive(&p, req("GET", "/v1/orders/1?debug=1"));
     assert_eq!(o.verdict.action, Action::Log);
@@ -1068,4 +1072,282 @@ fn violation_actions_override_the_mode_per_class() {
     let o = drive(&p, req("GET", "/v1/nothing"));
     assert_eq!(o.verdict.action, Action::Log, "monitor never blocks");
     assert_eq!(o.verdict.would_be, Some(Action::Block));
+}
+
+const BAD_ORDER: &str = r#"{"qty":-5,"admin":true}"#;
+
+#[test]
+fn a_path_that_resembles_a_declared_one_is_validated() {
+    let p = policy_with(|_| {});
+    let loose = (
+        ViolationClass::UndefinedEndpoint,
+        "loosePath:/orders".to_owned(),
+        0,
+    );
+    for path in [
+        "/v1/orders/",
+        "/v1/ORDERS",
+        "/V1/Orders/",
+        "/v1/orders;x=1",
+        "/v1;a=b/orders;x=1/",
+        "/v1/;x/orders",
+        "/v1/orders.json",
+        "/v1/orders.XML/",
+        "/v1/orders.do",
+        "/v1/orders/.",
+        "/v1/%4Frders",
+    ] {
+        let o = drive(&p, req("POST", path).json(BAD_ORDER));
+        assert_eq!(o.verdict.action, Action::Block, "{path}");
+        assert_eq!(o.verdict.reason, Reason::OpenapiViolation, "{path}");
+        assert_eq!(o.tx.operation_id(), Some("createOrder"), "{path}");
+        assert_eq!(classes(&o)[0], loose, "{path}");
+        let o = drive(&p, req("POST", path).json(r#"{"qty":5}"#));
+        assert_eq!(o.verdict.action, Action::Log, "{path}");
+        assert_eq!(classes(&o), std::slice::from_ref(&loose), "{path}");
+    }
+    // The exact path has no such record.
+    let o = drive(&p, req("POST", "/v1/orders").json(r#"{"qty":5}"#));
+    assert_eq!(o.verdict.action, Action::Allow);
+    // Other paths are not declared.
+    for path in [
+        "/v1/ordersx",
+        "/v1/orders//x/y",
+        "/v2/orders",
+        "/v1/orders.verylongsuffix",
+        "/v1/.json",
+        "/",
+        "/;a",
+    ] {
+        let o = drive(&p, req("POST", path).json(BAD_ORDER));
+        assert_eq!(o.verdict.action, Action::Allow, "{path}");
+        assert_eq!(o.tx.operation_id(), None, "{path}");
+    }
+}
+
+#[test]
+fn values_of_a_loose_path_keep_their_case() {
+    let p = policy_with(|_| {});
+    let o = drive(&p, req("GET", "/v1/Orders/42/"));
+    assert_eq!(o.verdict.action, Action::Log, "{:?}", classes(&o));
+    assert_eq!(o.tx.operation_id(), Some("getOrder"));
+    let o = drive(&p, req("GET", "/v1/Orders/abC;v=1"));
+    assert_eq!(o.verdict.action, Action::Block);
+    let api = p.api.as_ref().unwrap();
+    let near = |m: &str, path: &str| api.near(m.as_bytes(), b"api.example.com", path);
+    let NearLookup::Operation { path_params, .. } = near("GET", "/v1/Orders/aB%2FcD;v=1/") else {
+        panic!("no operation")
+    };
+    assert_eq!(path_params, [("orderId".to_owned(), "aB%2FcD".to_owned())]);
+}
+
+#[test]
+fn only_known_formats_are_ignored_for_methods_that_read() {
+    let p = policy_with(|_| {});
+    let o = drive(&p, req("GET", "/v1/Orders/new.json"));
+    assert_eq!(o.tx.operation_id(), Some("getOrder"), "a parameter first");
+    let mut store = ObjectStore::new();
+    let mut spec = orders_spec();
+    spec.operations = vec![op("status", Method::Get, "/status")];
+    let digest = store.add_api_model(ApiModel { specs: vec![spec] }).unwrap();
+    store.insert_rule_set(
+        Digest::sha256(b"crs"),
+        RuleSet {
+            name: "crs".into(),
+            version: "0".into(),
+            rules: vec![],
+        },
+    );
+    let mut ir = PolicyIr::with_defaults(Digest::sha256(b"crs"));
+    ir.api = Some(digest);
+    let p = compile_policy(
+        &ir,
+        &store,
+        &PluginRegistry::new(),
+        &CompileLimits::default(),
+    )
+    .map(Arc::new)
+    .unwrap();
+    let id = |path: &str| {
+        drive(&p, req("GET", path))
+            .tx
+            .operation_id()
+            .map(str::to_owned)
+    };
+    assert_eq!(id("/v1/status.json").as_deref(), Some("status"));
+    assert_eq!(id("/v1/status.css"), None);
+    assert_eq!(id("/v1/status.html"), None);
+}
+
+#[test]
+fn a_loose_path_relaxes_nothing() {
+    let p = policy_with(|_| {});
+    let o = drive(&p, req("GET", "/v1/QUIET/abc"));
+    assert_eq!(o.tx.operation_id(), Some("monitorOnly"));
+    assert_eq!(o.tx.mode(), Mode::EnforceKnown);
+    assert_eq!(o.verdict.action, Action::Block);
+    let o = drive(
+        &p,
+        req("POST", "/v1/SMALL").json(r#"{"a":"0123456789abcdef"}"#),
+    );
+    assert_eq!(
+        o.verdict.reason,
+        Reason::BodyOversize,
+        "a lower limit stays"
+    );
+}
+
+#[test]
+fn the_record_of_a_loose_path_never_counts() {
+    let mut spec = orders_spec();
+    spec.operations[2].ext.mode = Some(Mode::Strict);
+    let mut store = ObjectStore::new();
+    let digest = store.add_api_model(ApiModel { specs: vec![spec] }).unwrap();
+    store.insert_rule_set(
+        Digest::sha256(b"crs"),
+        RuleSet {
+            name: "crs".into(),
+            version: "0".into(),
+            rules: vec![],
+        },
+    );
+    let mut ir = PolicyIr::with_defaults(Digest::sha256(b"crs"));
+    ir.api = Some(digest);
+    let limits = CompileLimits::default();
+    let p = Arc::new(compile_policy(&ir, &store, &PluginRegistry::new(), &limits).unwrap());
+    let o = drive(&p, req("GET", "/v1/ORDERS/new;v=1"));
+    assert_eq!(o.tx.operation_id(), Some("newOrderForm"));
+    assert_eq!(o.tx.mode(), Mode::Strict);
+    assert_eq!(o.verdict.action, Action::Log, "{:?}", classes(&o));
+    assert_eq!(classes(&o)[0].2, 0);
+    let o = drive(&p, req("GET", "/v1/ORDERS/new;v=1?x=1"));
+    assert_eq!(o.verdict.action, Action::Block, "the operation is strict");
+}
+
+#[test]
+fn loose_paths_and_methods_per_mode() {
+    let strict = policy_with(|ir| ir.mode = Mode::Strict);
+    let refuse = policy_with(|ir| {
+        ir.violation_actions =
+            BTreeMap::from([(ViolationClass::UndefinedEndpoint, ViolationAction::Block)])
+    });
+    for p in [&strict, &refuse] {
+        for (m, path) in [("POST", "/v1/orders/"), ("PUT", "/v1/orders")] {
+            let o = drive(p, req(m, path).json(r#"{"qty":5}"#));
+            assert_eq!(o.verdict.action, Action::Block, "{m} {path}");
+            assert_eq!(
+                classes(&o)[0],
+                (ViolationClass::UndefinedEndpoint, "operation:".into(), 5)
+            );
+            assert_eq!(o.tx.operation_id(), None);
+        }
+    }
+    let monitor = policy_with(|ir| ir.mode = Mode::Monitor);
+    let o = drive(&monitor, req("POST", "/v1/Orders").json(BAD_ORDER));
+    assert_eq!(o.verdict.would_be, Some(Action::Block));
+
+    let p = policy_with(|_| {});
+    for (m, path, template) in [
+        ("PUT", "/v1/orders", "/orders"),
+        ("PATCH", "/v1/ORDERS/", "/orders"),
+        ("PUT", "/v1/orders/abc", "/orders/{orderId}"),
+    ] {
+        let o = drive(&p, req(m, path));
+        assert_eq!(o.verdict.action, Action::Log, "{m} {path}");
+        assert_eq!(
+            classes(&o),
+            [(
+                ViolationClass::UndefinedEndpoint,
+                format!("method:{template}"),
+                0
+            )]
+        );
+    }
+    let preflight = req("OPTIONS", "/v1/orders").header("access-control-request-method", "POST");
+    for quiet in [preflight, req("HEAD", "/v1/orders/abc")] {
+        let o = drive(&p, quiet);
+        assert_eq!(o.verdict.action, Action::Allow);
+        assert!(classes(&o).is_empty());
+    }
+}
+
+#[test]
+fn a_body_that_the_operation_does_not_declare() {
+    let body = r#"{"qty":1}"#;
+    let record = |score| {
+        vec![(
+            ViolationClass::UndefinedParameter,
+            "requestBody:".to_owned(),
+            score,
+        )]
+    };
+    let p = policy_with(|_| {});
+    let o = drive(&p, req("GET", "/v1/orders/new").json(body));
+    assert_eq!((o.verdict.action, classes(&o)), (Action::Log, record(0)));
+    let strict = policy_with(|ir| ir.mode = Mode::Strict);
+    let o = drive(&strict, req("GET", "/v1/orders/new").json(body));
+    assert_eq!((o.verdict.action, classes(&o)), (Action::Block, record(5)));
+    let o = drive(
+        &strict,
+        req("GET", "/v1/orders/new").chunks("application/x-www-form-urlencoded", &[b"a=b"]),
+    );
+    assert_eq!((o.verdict.action, classes(&o)), (Action::Block, record(5)));
+    // An empty body is no body.
+    let o = drive(
+        &strict,
+        req("GET", "/v1/orders/new").chunks("application/json", &[b""]),
+    );
+    assert_eq!(o.verdict.action, Action::Allow, "{:?}", classes(&o));
+    let o = drive(
+        &strict,
+        req("GET", "/v1/orders/new").header("content-length", "0"),
+    );
+    assert_eq!(o.verdict.action, Action::Allow);
+}
+
+#[test]
+fn spellings_of_an_integer() {
+    let p = policy_with(|_| {});
+    let path = |n: &str| {
+        drive(&p, req("GET", &format!("/v1/orders/{n}")))
+            .verdict
+            .action
+    };
+    for n in [
+        "1",
+        "-1",
+        "1.0",
+        "1e3",
+        "1E+3",
+        "10e-1",
+        "1e308",
+        "99999999999999999999999",
+    ] {
+        assert_eq!(path(n), Action::Allow, "{n}");
+    }
+    let long = "9".repeat(400);
+    assert_eq!(path(&long), Action::Allow);
+    for n in [
+        "1e400",
+        "-1e400",
+        "1.5E999999999",
+        "1.5",
+        "15e-1",
+        "0x1",
+        "+1",
+        "1e",
+        " 1",
+    ] {
+        assert_eq!(path(n), Action::Block, "{n}");
+    }
+    let body = |n: &str| {
+        drive(
+            &p,
+            req("POST", "/v1/orders").json(&format!(r#"{{"qty":{n}}}"#)),
+        )
+    };
+    assert_eq!(body("1e1").verdict.action, Action::Allow);
+    let o = body("1e400");
+    assert_eq!(o.verdict.action, Action::Block);
+    assert!(classes(&o)[0].1.starts_with("type:"), "{:?}", classes(&o));
 }

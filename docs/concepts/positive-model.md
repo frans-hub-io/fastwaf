@@ -32,8 +32,9 @@ Warnings appear in `status.warnings`.
 
 | Violation class | `Monitor` | `EnforceKnown` | `Strict` |
 |---|---|---|---|
-| `undefinedEndpoint` (no operation matched) | log | not a violation; signatures still run | scored (default 5) |
-| `undefinedParameter` (query parameter not declared) | log | log only (score 0) | scored (5) |
+| `undefinedEndpoint` (path not declared) | log | not a violation; signatures still run | scored (default 5) |
+| `undefinedEndpoint` (path declared, method not) | log | log only (score 0) | scored (5) |
+| `undefinedParameter` (query parameter not declared, or a body on an operation that declares none) | log | log only (score 0) | scored (5) |
 | `typeMismatch`, `requiredMissing`, `bodySchema`, `contentType`, `authMissing` | log | scored (5) | scored (5) |
 
 - **`Monitor`**: nothing is blocked. Every would-be block is logged as `action: log` with `wouldBe: block`.
@@ -41,8 +42,48 @@ Warnings appear in `status.warnings`.
 - **`EnforceKnown`** (default): requests to operations the specification describes are validated and
   blocked when they violate it; requests to unknown endpoints are not blocked by the model (they still go through
   signatures). Good when the specification does not yet cover every route.
-- **`Strict`**: everything must match the specification; unknown endpoints and undeclared query parameters
-  are violations, and normalization is strict.
+- **`Strict`**: everything must match the specification; unknown endpoints, undeclared methods, undeclared query
+  parameters and undeclared bodies are violations, and normalization is strict.
+
+### Paths written in another way
+
+Many servers answer `/Orders/` or `/orders.json` like `/orders`. In `EnforceKnown` and `Monitor`, a request whose exact
+path is not declared is therefore compared with the declared paths once more, without regard to:
+
+- upper and lower case, also in the base path;
+- one `/` at the end;
+- `;` parameters of the segments (`/orders;v=1`);
+- a suffix of the last segment: `.json`, `.xml`, `.yaml`, `.yml` or `.csv`, and for methods other than `GET` and `HEAD`
+  every suffix of up to eight letters and digits.
+
+When a declared path with the method of the request matches, the request is validated as that operation: a wrong parameter
+or body counts as for the declared path, and the rate limit of the operation applies. Path parameters keep the case the client sent. The audit log names the operation
+in `operationId` and has a finding of the class `undefinedEndpoint` with the keyword `loosePath`, score 0 and the declared
+path in `field`. Such a match only adds checks. What the document relaxes for the operation (`x-fastwaf-mode: monitor`,
+`x-fastwaf-skip-signatures`, a larger `x-fastwaf-max-body`, a body with `format: binary`) and exclusions that name the
+operation do not apply. If your server treats these paths as different resources, declare them: a declared path always
+comes first.
+
+In `Strict`, and when `openapi.violations` gives `undefinedEndpoint` the action `Block`, there is no second comparison: such
+a path is not declared and is refused.
+
+### Methods and bodies that are not declared
+
+- **A declared path with a method that is not declared.** `EnforceKnown` lets the request pass and records a finding of
+  the class `undefinedEndpoint` with the keyword `method`, score 0 and the declared path in `field`. `Strict` refuses it.
+  `HEAD` and a CORS preflight (`OPTIONS` with `Access-Control-Request-Method`) are not recorded in `EnforceKnown`; in
+  `Strict`, declare these operations or let the gateway answer preflights.
+- **A body on an operation without `requestBody`.** `EnforceKnown` records a finding of the class `undefinedParameter` with
+  the keyword `requestBody` and score 0, and signatures inspect the body as usual. `Strict` refuses the request. A body
+  of zero bytes is no body. A `requestBody` that FastWAF cannot read (without `content`, or with a `$ref` that does
+  not resolve) counts as declared, with any content.
+
+With the action `Block` for `undefinedParameter` an undeclared body is refused in every mode that blocks.
+
+To refuse undeclared methods on declared paths without `Strict`, use a [static rule](pipeline.md) with the action
+`Block`, or give `undefinedEndpoint` the action `Block`, which also refuses every undeclared path.
+
+### Repeated parameters
 
 A declared query or cookie parameter that is not an exploded array and appears more than once is a `typeMismatch`
 (`duplicateParameter`). Every value of a repeated cookie is validated against the schema and scanned by signatures.
@@ -50,6 +91,14 @@ A declared query or cookie parameter that is not an exploded array and appears m
 Undeclared headers and cookies are never violations. Undeclared body properties follow the schema's
 `additionalProperties`. Violation scores are tunable per class with `openapi.violations` (0 to 1000,
 default 5, which equals the default threshold).
+
+### What counts as an integer
+
+`type: integer` follows JSON Schema: the value counts, not its spelling. `5`, `-5`, `5.0`, `5e0`, `1e3` and `10e-1` are
+integers, and so is a number with any count of digits; `5.5` and `15e-1` are not. A number with an exponent that is too
+large for a 64-bit floating-point number (`1e400`) is not an integer. The same holds for parameters. In JSON the grammar of
+JSON comes first: `+5`, `05` and `0x5` are invalid there, and in a parameter they are not integers. Give integers a
+`minimum` and a `maximum`: a number without them can be larger than your application can store.
 
 ### `propertyNames`
 
@@ -147,8 +196,8 @@ before you move to `EnforceKnown`.
 - **Declare the media types that clients really send**, including `application/x-ndjson` for line-delimited JSON and
   `*/*` or a range such as `image/*` for uploads of any type. A request whose `Content-Type` matches no declared type of
   the operation is a `contentType` violation. FastWAF parses `application/json` and `+json` as JSON, form bodies, and
-  `multipart/form-data`; every other type, NDJSON included, has no structural parser: its schema is not applied and the
-  body is inspected as text.
+  `multipart/form-data` by the schema (`application/x-amz-json-*` counts as JSON); for every other type, NDJSON included,
+  the schema is not applied and signatures inspect the body ([pipeline](pipeline.md#request-bodies)).
 - **Describe binary bodies as `type: string` with `format: binary`** under their own media type (`application/octet-stream`,
   `image/png`, `*/*`). For a type without a structural parser the body is then only counted and not scanned by signatures
   ([pipeline](pipeline.md)). Under `application/json` the same schema does not help: the body is parsed as JSON and
@@ -169,7 +218,8 @@ before you move to `EnforceKnown`.
 - **Document every path the clients call**, including health checks, authentication and configuration endpoints, proxy
   or compatibility routes and static assets served on the same host. A path without an operation is an
   `undefinedEndpoint` violation: logged in `Monitor`, scored in `Strict`, and in `EnforceKnown` not a violation (see
-  [Modes](#modes)), so only signatures apply to such traffic. A path under no server in `servers` (or
+  [Modes](#modes)), so only signatures apply to such traffic, unless it is a declared path
+  [written in another way](#paths-written-in-another-way). A path under no server in `servers` (or
   `basePath`) is undeclared too.
 - **Constrain free-text fields only as far as clients agree.** A `format`, `enum` or anchored `pattern` also tells
   [type-aware scanning](#type-aware-scanning) that the field cannot carry attack text; leave unconstrained only what is
@@ -197,8 +247,8 @@ status:
   by rule id or family; a violation has no rule id, so no exclusion applies to it. To relax a violation, lower its score
   with a lower `score` in `openapi.violations`, set `x-fastwaf-mode` on the operation, or set the class
   with `Log` or `Ignore`; or correct the specification.
-- **Line-delimited JSON is not parsed per line.** An `application/x-ndjson` body is matched against the declared media
-  types, but its lines are not validated against a schema, and the whole body is scanned as one text.
+- **Line-delimited JSON is not validated.** An `application/x-ndjson` body is matched against the declared media
+  types, but its lines are not validated against a schema. Signatures inspect the members of each line.
 - **Only the request side is checked by default.** The field `responseInspection.validation` compares responses
   with the same document, see [Response inspection](../guides/response-inspection.md).
 - **Presence, not validity, of credentials.** `authMissing` means the header, query parameter or cookie that a security
