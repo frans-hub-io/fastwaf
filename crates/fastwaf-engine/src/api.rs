@@ -36,6 +36,10 @@ pub struct CompiledServer {
     router: matchit::Router<u32>,
     shapes: Vec<ShapeEntry>,
     shape_index: HashMap<String, u32>,
+    /// The templates as [`loose_template`] writes them, with an index into `loose_shapes`.
+    loose: matchit::Router<u32>,
+    /// The entries of `shapes` with the same loose template, in spec order.
+    loose_shapes: Vec<Vec<u32>>,
 }
 
 impl std::fmt::Debug for CompiledServer {
@@ -143,6 +147,70 @@ pub enum RouteLookup {
     NotFound,
 }
 
+/// What [`CompiledApi::near`] found for a request that [`CompiledApi::route`] did not match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NearLookup {
+    /// The path is that of an operation when case, one `/` at the end, `;` parameters and a
+    /// format suffix are ignored.
+    Operation {
+        /// Index into [`CompiledApi::operations`].
+        operation: usize,
+        /// Path parameters: name and the raw value in canonical form.
+        path_params: Vec<(String, String)>,
+    },
+    /// The path is declared, the method is not.
+    Method {
+        /// Template of the path.
+        template: String,
+    },
+    /// The path is not declared.
+    None,
+}
+
+/// Suffixes that name the format of an answer.
+const FORMAT_SUFFIXES: [&str; 5] = ["json", "xml", "yaml", "yml", "csv"];
+/// Longest suffix that is ignored for a method that does not only read.
+const MAX_SUFFIX: usize = 8;
+
+/// A template in lower case and without the `/` at the end.
+fn loose_template(shape: &str) -> String {
+    let t = shape.strip_suffix('/').filter(|t| !t.is_empty());
+    t.unwrap_or(shape).to_ascii_lowercase()
+}
+
+/// The path without `;` parameters and without the `/` at the end, case kept.
+fn loose_path(canonical: &str) -> String {
+    let mut out = String::with_capacity(canonical.len());
+    for segment in canonical.split('/').skip(1) {
+        let name = segment.split(';').next().unwrap_or_default();
+        if !name.is_empty() || segment.is_empty() {
+            out.push('/');
+            out.push_str(name);
+        }
+    }
+    if out.len() > 1 && out.ends_with('/') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    out
+}
+
+/// The path without the format suffix of its last segment. A file such as `/orders.css` is no
+/// format of `/orders`, so a method that only reads has a fixed list.
+fn without_suffix(path: &str, method: Method) -> Option<&str> {
+    let (rest, suffix) = path.rsplit_once('.')?;
+    let reads = matches!(method, Method::Get | Method::Head);
+    let known = FORMAT_SUFFIXES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(suffix));
+    let any = !reads
+        && (1..=MAX_SUFFIX).contains(&suffix.len())
+        && suffix.bytes().all(|b| b.is_ascii_alphanumeric());
+    ((known || any) && !rest.ends_with('/')).then_some(rest)
+}
+
 fn host_of(authority: &[u8]) -> String {
     let a = String::from_utf8_lossy(authority).to_ascii_lowercase();
     if let Some(rest) = a.strip_prefix('[') {
@@ -225,6 +293,44 @@ fn template_shape(template: &str) -> Option<(String, Vec<String>)> {
     Some((out, names))
 }
 
+impl CompiledServer {
+    /// Another template that conflicts stays out: a loose match is an addition.
+    fn insert_loose(&mut self, shape: &str, entry: u32) {
+        let loose = loose_template(shape);
+        let next = self.loose_shapes.len() as u32;
+        if self.loose.insert(loose.clone(), next).is_ok() {
+            self.loose_shapes.push(vec![entry]);
+        } else if let Ok(found) = self.loose.at(&loose)
+            && let Some(same) = self.loose_shapes.get_mut(*found.value as usize)
+        {
+            same.push(entry);
+        }
+    }
+
+    fn serves(&self, host: &str) -> bool {
+        !self.match_hosts || self.hosts.iter().any(|p| host_matches(p, host))
+    }
+
+    /// `path` below the base path, compared with or without case.
+    fn below_base<'p>(&self, path: &'p str, ignore_case: bool) -> Option<&'p str> {
+        if self.base_path == "/" {
+            return Some(path);
+        }
+        let head = path.get(..self.base_path.len())?;
+        let same = if ignore_case {
+            head.eq_ignore_ascii_case(&self.base_path)
+        } else {
+            head == self.base_path
+        };
+        let rest = &path[head.len()..];
+        match (same, rest.is_empty()) {
+            (true, true) => Some("/"),
+            (true, false) if rest.starts_with('/') => Some(rest),
+            _ => None,
+        }
+    }
+}
+
 impl CompiledApi {
     /// Compiles an `ApiModel`. Warnings (route conflicts, rejected patterns) and errors
     /// (invalid IR) go to `diags`.
@@ -271,6 +377,8 @@ impl CompiledApi {
                                 router: matchit::Router::new(),
                                 shapes: Vec::new(),
                                 shape_index: HashMap::new(),
+                                loose: matchit::Router::new(),
+                                loose_shapes: Vec::new(),
                             },
                             servers.len(),
                         ));
@@ -319,6 +427,7 @@ impl CompiledApi {
                                 Ok(()) => {
                                     server.shapes.push(ShapeEntry::default());
                                     server.shape_index.insert(shape.clone(), e);
+                                    server.insert_loose(&shape, e);
                                     Some(e)
                                 }
                                 Err(err) => {
@@ -382,18 +491,10 @@ impl CompiledApi {
         };
         let host = host_of(authority);
         for server in &self.bindings {
-            if server.match_hosts && !server.hosts.iter().any(|p| host_matches(p, &host)) {
+            if !server.serves(&host) {
                 continue;
             }
-            let rel = if server.base_path == "/" {
-                canonical_path
-            } else if canonical_path == server.base_path {
-                "/"
-            } else if let Some(rest) = canonical_path.strip_prefix(server.base_path.as_str())
-                && rest.starts_with('/')
-            {
-                rest
-            } else {
+            let Some(rel) = server.below_base(canonical_path, false) else {
                 continue;
             };
             let Ok(found) = server.router.at(rel) else {
@@ -425,6 +526,71 @@ impl CompiledApi {
             };
         }
         RouteLookup::NotFound
+    }
+
+    /// For a request that [`CompiledApi::route`] did not match: whether its path is declared with
+    /// other methods, or else which operation it is for a server that ignores case, one `/` at
+    /// the end, `;` parameters and a format suffix. The operation declared first wins.
+    pub fn near(&self, method: &[u8], authority: &[u8], canonical_path: &str) -> NearLookup {
+        let Some(m) = Method::from_bytes(method) else {
+            return NearLookup::None;
+        };
+        let host = host_of(authority);
+        let template = |s: &CompiledServer, shape: u32| {
+            let entry = s.shapes.get(shape as usize)?;
+            let op = entry.methods.iter().flatten().next()?;
+            Some(self.operations.get(*op as usize)?.template.clone())
+        };
+        let servers = || self.bindings.iter().filter(|s| s.serves(&host));
+        for server in servers() {
+            if let Some(rel) = server.below_base(canonical_path, false)
+                && let Ok(found) = server.router.at(rel)
+                && let Some(template) = template(server, *found.value)
+            {
+                return NearLookup::Method { template };
+            }
+        }
+        let path = loose_path(canonical_path);
+        let mut declared = None;
+        for path in [Some(path.as_str()), without_suffix(&path, m)] {
+            let Some(path) = path else { continue };
+            for server in servers() {
+                let Some(rel) = server.below_base(path, true) else {
+                    continue;
+                };
+                let lower = rel.to_ascii_lowercase();
+                let Ok(found) = server.loose.at(&lower) else {
+                    continue;
+                };
+                let Some(shapes) = server.loose_shapes.get(*found.value as usize) else {
+                    continue;
+                };
+                let op = shapes.iter().find_map(|e| {
+                    let index = server.shapes.get(*e as usize)?.methods[method_index(m)]?;
+                    Some((index as usize, self.operations.get(index as usize)?))
+                });
+                let Some((operation, op)) = op else {
+                    declared = declared.or_else(|| template(server, *shapes.first()?));
+                    continue;
+                };
+                // The values as sent: `lower` has the same length as `rel`.
+                let sent = |v: &str| {
+                    let at = v.as_ptr() as usize - lower.as_ptr() as usize;
+                    rel.get(at..at + v.len()).unwrap_or(v).to_owned()
+                };
+                let path_params = found
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, v))| (op.path_names.get(i).cloned().unwrap_or_default(), sent(v)))
+                    .collect();
+                return NearLookup::Operation {
+                    operation,
+                    path_params,
+                };
+            }
+        }
+        declared.map_or(NearLookup::None, |template| NearLookup::Method { template })
     }
 }
 

@@ -1662,6 +1662,12 @@ impl ValidatorState {
     }
 }
 
+/// Whether a number with an exponent is larger than every finite double. Such a number is no
+/// integer: parsers read it as infinity, or build a number with that many digits.
+fn exceeds_double(n: &str) -> bool {
+    n.contains(['e', 'E']) && n.parse::<f64>().is_ok_and(f64::is_infinite)
+}
+
 impl JsonSink for ValidatorSink<'_> {
     fn event(&mut self, ev: Event<'_>) -> Result<(), SinkStop> {
         let st = &mut *self.state;
@@ -1680,7 +1686,7 @@ impl JsonSink for ValidatorSink<'_> {
             Event::String(v) => st.start_value(s, VType::Str, Some(Scalar::Str(v))),
             Event::Number(n) => match Decimal::parse(n) {
                 Some(d) => {
-                    let vt = if d.is_integer() {
+                    let vt = if d.is_integer() && !exceeds_double(n) {
                         VType::Int
                     } else {
                         VType::Num

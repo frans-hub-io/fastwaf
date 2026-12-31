@@ -735,3 +735,15 @@ fn relaxations_do_not_apply_to_paths_fastwaf_resolved_itself() {
         "a lower x-fastwaf-max-body still applies"
     );
 }
+
+#[test]
+fn relaxations_do_not_apply_to_paths_that_only_resemble_the_declared_one() {
+    let p = policy();
+    for path in ["/v1/search/", "/v1/Search", "/v1/search;x=1"] {
+        let (v, tx) = drive(&p, req("GET", &format!("{path}?q={SQLI_Q}")));
+        assert_eq!(tx.operation_id(), Some("search"), "{path}");
+        assert_eq!(v.action, Action::Block, "{path}");
+    }
+    let (v, _) = drive(&p, req("GET", &format!("/v1/LEGACY?term={SQLI_Q}")));
+    assert_eq!((v.action, v.would_be), (Action::Block, None));
+}

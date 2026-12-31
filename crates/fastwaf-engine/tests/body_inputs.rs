@@ -585,9 +585,8 @@ fn a_json_body_is_judged_by_field_whatever_its_type() {
         let (v, tx) = run(&p, post("/", ct, json));
         assert_eq!(v.action, Action::Block);
         assert_eq!(body_signature_fields(&tx), want, "{ct}");
-        assert_eq!(has(&tx, "body.contentTypeNotAllowed"), Some(3), "{ct}");
-        let (v, _) = run(&p, post("/", ct, r#"{"TableName":"orders","Limit":5}"#));
-        assert_eq!(v.action, Action::Log, "{ct}");
+        let (v, tx) = run(&p, post("/", ct, r#"{"TableName":"orders","Limit":5}"#));
+        assert_eq!(v.action, Action::Allow, "{ct}: {:?}", tx.findings());
     }
 }
 

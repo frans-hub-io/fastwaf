@@ -4,8 +4,8 @@
 //! noise. Noise does not end the text: all text of the body is inspected, once with nothing and
 //! once with a space in place of the noise, because backends do either (a long body only with
 //! nothing). The exceptions are binary data, where chance and metadata look like attacks: of an
-//! image or an archive only the text at its start is inspected, and of a Protocol Buffers message
-//! also each string.
+//! image or an archive only the text at its start is inspected. Of a Protocol Buffers message each
+//! string is inspected on its own, without the tag and the length in front of it.
 //!
 //! The work is linear in the body, and so is the text.
 
@@ -42,17 +42,11 @@ pub(crate) struct Text {
 
 /// Collects the text of a body.
 pub(crate) fn text(body: &[u8]) -> Text {
-    let strings = (!is_clean(body)).then(|| proto_strings(body)).flatten();
-    match strings {
-        Some(strings) => Text {
-            readings: vec![start(body).to_vec()],
-            strings,
-        },
-        None => Text {
-            readings: readings(body),
-            strings: Vec::new(),
-        },
-    }
+    let message = (!is_clean(body)).then(|| message_text(body)).flatten();
+    message.unwrap_or_else(|| Text {
+        readings: readings(body),
+        strings: Vec::new(),
+    })
 }
 
 fn readings(body: &[u8]) -> Vec<Vec<u8>> {
@@ -131,9 +125,14 @@ fn varint(b: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// The strings of a Protocol Buffers message, or of the gRPC messages of a call; `None` when the
-/// body is neither from its first to its last byte.
-fn proto_strings(body: &[u8]) -> Option<Vec<Vec<u8>>> {
+/// The text of a Protocol Buffers message, or of the gRPC messages of a call; `None` when the
+/// body is neither from its first to its last byte. The strings are those of the message and the
+/// text at the start of each bytes value; the reading is the text at the start of the body with a
+/// line break for each of these fields.
+fn message_text(body: &[u8]) -> Option<Text> {
+    // Zero for a call: its first byte is a control byte.
+    let start_len = start(body).len();
+    let mut reading = Vec::new();
     let mut todo: Vec<(&[u8], u8)> = Vec::new();
     let mut rest = body;
     while let [compressed @ (0 | 1), a, b, c, d, more @ ..] = rest {
@@ -158,6 +157,7 @@ fn proto_strings(body: &[u8]) -> Option<Vec<Vec<u8>>> {
             if m.is_empty() {
                 break true;
             }
+            let at = body.len() - m.len();
             let Some(tag) = varint(&mut m) else {
                 break false;
             };
@@ -175,6 +175,13 @@ fn proto_strings(body: &[u8]) -> Option<Vec<Vec<u8>>> {
                 break false;
             };
             m = more;
+            if depth == 0 && at < start_len {
+                if tag & 7 == 2 {
+                    reading.push(b'\n');
+                } else {
+                    reading.extend(&body[at..start_len.min(body.len() - m.len())]);
+                }
+            }
             if tag & 7 == 2 && !value.is_empty() {
                 if is_clean(value) {
                     out.push(value.to_vec());
@@ -190,13 +197,20 @@ fn proto_strings(body: &[u8]) -> Option<Vec<Vec<u8>>> {
             // Bytes, not a message.
             out.truncate(mark.0);
             todo.truncate(mark.1);
+            let text = start(message);
+            if !text.is_empty() {
+                out.push(text.to_vec());
+            }
         }
     }
     if out.len() > MAX_STRINGS {
         let rest = out.split_off(MAX_STRINGS).join(&b'\n');
         out.push(rest);
     }
-    Some(out)
+    Some(Text {
+        readings: vec![reading],
+        strings: out,
+    })
 }
 
 /// The body as UTF-8 when it is UTF-16 or UTF-32: with a byte order mark, or with zero bytes
@@ -368,6 +382,28 @@ mod tests {
         assert_eq!(texts(&two), ["", "first", "inner", "first", "inner"]);
         call.push(b'x');
         assert!(text(&call).strings.is_empty());
+    }
+
+    #[test]
+    fn tags_and_lengths_are_no_text() {
+        // The length of the first string is the character `&`.
+        let first = "a string of thirty-eight characters ok";
+        let mut m = b"\x0a&".to_vec();
+        m.extend(first.as_bytes());
+        m.extend(b"z\x20and one more string of thirty-two");
+        assert_eq!(m[2 + 38 + 1], 32);
+        m.truncate(2 + 38 + 2 + 32);
+        m.extend(b"a12345678(x");
+        m.extend(b"\x22\x07bytes\0\xff");
+        assert_eq!(
+            texts(&m),
+            [
+                "\n\na12345678(x\n",
+                first,
+                "and one more string of thirty-tw",
+                "bytes"
+            ]
+        );
     }
 
     #[test]

@@ -702,3 +702,28 @@ fn exclusion_without_wildcard_still_needs_the_exact_index() {
         assert_eq!(kept, [other], "{field}: {:?}", tx.findings());
     }
 }
+
+#[test]
+fn a_path_that_only_resembles_the_declared_one_keeps_every_scan() {
+    let p = policy();
+    let (v, tx) = post(&p, "/uploads/", "application/json", REPORT);
+    assert_eq!(tx.operation_id(), Some("uploadsCreate"));
+    assert_eq!(v.action, Action::Block, "an opaque body is read");
+    assert!(schema_findings(&tx).is_empty());
+
+    let (_, tx) = json(&p, "/notes", &notes_body());
+    let rules = rule_ids(&tx);
+    let p = policy_with(|ir| {
+        ir.exclusions
+            .push(exclusion(rules, &["/body/*/error/message"]))
+    });
+    let (v, _) = json(&p, "/notes", &notes_body());
+    assert_ne!(v.action, Action::Block);
+    let (v, tx) = json(&p, "/Notes", &notes_body());
+    assert_eq!(tx.operation_id(), Some("createNote"));
+    assert_eq!(
+        v.action,
+        Action::Block,
+        "an exclusion for the operation does not apply"
+    );
+}

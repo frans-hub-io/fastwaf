@@ -75,8 +75,8 @@ use fastwaf_rules::{
 };
 
 use crate::api::{
-    CParam, CompiledApi, CompiledOperation, RouteLookup, Shape, build_delimited, build_repeated,
-    coerce, items_node, property_node, push_prop, shape_of,
+    CParam, CompiledApi, CompiledOperation, NearLookup, RouteLookup, Shape, build_delimited,
+    build_repeated, coerce, items_node, property_node, push_prop, shape_of,
 };
 use crate::decompress::{DecodeError, DecodeLimits, Decoder, parse_content_encoding};
 use crate::exclusions::{ExclusionContext, LiveExclusions};
@@ -225,6 +225,13 @@ fn normalization_score(issue: PathIssues) -> u32 {
 
 /// Score of a lenient decoding finding outside strict parsing (severity warning).
 const PARSE_ISSUE_SCORE: u32 = 3;
+
+/// Keyword of the violation of a request that no operation describes.
+const ENDPOINT: &str = "operation";
+/// Keyword of the record of a path that only [`CompiledApi::near`] matched.
+const LOOSE_PATH: &str = "loosePath";
+/// Keyword of the record of a declared path with a method that is not declared.
+const UNDECLARED_METHOD: &str = "method";
 
 /// Family of the decoding problems of [`Transaction::parse_issues`].
 const ISSUE_FAMILY: &str = "protocol";
@@ -847,6 +854,9 @@ pub struct Transaction {
     /// (`x-fastwaf-mode: monitor`, `x-fastwaf-skip-signatures`, an `x-fastwaf-max-body` above
     /// the policy's, `x-fastwaf-skip-signatures` on a parameter or schema) apply only then.
     op_relaxed: bool,
+    /// The operation was found by [`CompiledApi::near`]. It adds checks and relaxes nothing: what
+    /// the document or an exclusion switches off for the operation stays on.
+    loose_path: bool,
     oversize_allowed: bool,
     uninspected_body: bool,
     budget: ScanBudget,
@@ -946,6 +956,7 @@ impl Transaction {
             static_rule: None,
             skip_inspection: false,
             op_relaxed: true,
+            loose_path: false,
             oversize_allowed: false,
             uninspected_body: false,
             client_geo: fastwaf_core::ClientGeo::default(),
@@ -1354,6 +1365,8 @@ impl Transaction {
                 self.set_hard(reason, block_status, "openapi.violationAction");
                 base
             }
+            // Records: a request of a strict operation is not refused for them.
+            (None, _, ViolationClass::UndefinedEndpoint) if keyword != ENDPOINT => 0,
             (None, Mode::EnforceKnown, ViolationClass::UndefinedEndpoint) => return,
             (None, Mode::Monitor, ViolationClass::UndefinedEndpoint) => 0,
             (None, Mode::Monitor | Mode::EnforceKnown, ViolationClass::UndefinedParameter) => 0,
@@ -1733,7 +1746,8 @@ impl Transaction {
             }
             let raw = head_raw(head, self.path.as_ref(), self.client_ip_text.as_deref());
             let fields = pairs.fields(head, raw);
-            let live = live_exclusions(policy, op, self.path.as_ref());
+            let named = op.filter(|_| !self.loose_path);
+            let live = live_exclusions(policy, named, self.path.as_ref());
             let judge = live.as_ref().map(|live| HeadExclusions {
                 live,
                 query: &self.query,
@@ -1993,7 +2007,11 @@ impl Transaction {
         self.view = Some(view);
     }
 
+    /// The operation whose exclusions apply.
     fn matched_operation(&self) -> Option<&CompiledOperation> {
+        if self.loose_path {
+            return None;
+        }
         let api = self.policy.as_ref()?.api.as_ref()?;
         api.operations.get(self.operation?)
     }
@@ -2045,6 +2063,9 @@ impl Transaction {
     }
 
     fn finish_body_phase(&mut self) -> Step {
+        if self.body_seen > 0 {
+            self.undeclared_body();
+        }
         if let Some(policy) = self.policy.clone() {
             self.guard_body(&policy);
         }
@@ -2182,13 +2203,17 @@ impl Transaction {
         if !self.skip_inspection
             && let Some(api) = policy.api.as_ref()
         {
-            let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
-            match api.route(head.method, head.authority, canonical) {
+            let mut near = None;
+            match self.find_operation(policy, api, head, &mut near) {
                 RouteLookup::Matched {
                     operation,
                     path_params,
                 } => {
                     if let Some(op) = api.operations.get(operation) {
+                        if self.loose_path {
+                            self.op_relaxed = false;
+                            near = Some((LOOSE_PATH, op.template.clone()));
+                        }
                         self.operation = Some(operation);
                         if let Some(m) = op.mode.filter(|m| self.op_relaxed || *m != Mode::Monitor)
                         {
@@ -2207,32 +2232,33 @@ impl Transaction {
                             LimitFlow::Pending(p) => return Step::Pending(p),
                         }
                         op_ref = Some((api, op));
+                        if let Some((keyword, template)) = near {
+                            self.near_endpoint(keyword, template);
+                        }
                         self.validate_params(api, op, head.headers, &path_params);
                     }
                 }
-                RouteLookup::NotFound => {
-                    self.push_violation(
+                RouteLookup::NotFound => match near {
+                    Some((keyword, template)) => self.near_endpoint(keyword, template),
+                    None => self.push_violation(
                         ViolationClass::UndefinedEndpoint,
-                        "operation",
+                        ENDPOINT,
                         Location::Path,
                         None,
-                    );
-                }
+                    ),
+                },
             }
         }
         if self.skip_inspection
             && policy.op_limits.iter().any(Option::is_some)
             && let Some(api) = policy.api.as_ref()
+            && let RouteLookup::Matched { operation, .. } =
+                self.find_operation(policy, api, head, &mut None)
         {
-            let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
-            if let RouteLookup::Matched { operation, .. } =
-                api.route(head.method, head.authority, canonical)
-            {
-                match self.operation_rate_limit(policy, head, operation) {
-                    LimitFlow::Pass => {}
-                    LimitFlow::Decided => return self.done(),
-                    LimitFlow::Pending(p) => return Step::Pending(p),
-                }
+            match self.operation_rate_limit(policy, head, operation) {
+                LimitFlow::Pass => {}
+                LimitFlow::Decided => return self.done(),
+                LimitFlow::Pending(p) => return Step::Pending(p),
             }
         }
         if op_ref.is_none() && !self.skip_inspection {
@@ -2260,6 +2286,9 @@ impl Transaction {
             if !framing.no_body() && wanted && policy.needs.request_body {
                 self.uninspected_body = true;
                 self.detail.get_or_insert(BODY_NOT_DELIVERED);
+            }
+            if !framing.no_body() {
+                self.undeclared_body();
             }
             self.guard_body(policy);
             if self.hard.is_some() {
@@ -2304,6 +2333,80 @@ impl Transaction {
         }
         self.phase = TxPhase::Body;
         Step::NeedBody
+    }
+
+    /// The operation of the request. Outside strict mode a path that is not declared is looked up
+    /// loosely too ([`CompiledApi::near`]), unless the policy refuses undeclared endpoints. `near`
+    /// gets the record for a declared path with another method; a CORS preflight has none.
+    fn find_operation(
+        &mut self,
+        policy: &CompiledPolicy,
+        api: &CompiledApi,
+        head: &RequestHead<'_>,
+        near: &mut Option<(&'static str, String)>,
+    ) -> RouteLookup {
+        self.loose_path = false;
+        let canonical = self.path.as_ref().map_or("/", |p| p.canonical.as_str());
+        let found = api.route(head.method, head.authority, canonical);
+        let actions = &policy.ir.violation_actions;
+        if found != RouteLookup::NotFound
+            || policy.ir.mode == Mode::Strict
+            || actions.get(&ViolationClass::UndefinedEndpoint) == Some(&ViolationAction::Block)
+        {
+            return found;
+        }
+        match api.near(head.method, head.authority, canonical) {
+            NearLookup::Operation {
+                operation,
+                path_params,
+            } => {
+                self.loose_path = true;
+                RouteLookup::Matched {
+                    operation,
+                    path_params,
+                }
+            }
+            NearLookup::Method { template } => {
+                let preflight = head.method == b"OPTIONS"
+                    && head
+                        .headers
+                        .first(b"access-control-request-method")
+                        .is_some();
+                if !preflight && head.method != b"HEAD" {
+                    *near = Some((UNDECLARED_METHOD, template));
+                }
+                found
+            }
+            NearLookup::None => found,
+        }
+    }
+
+    /// Records with score 0 how the request differs from the declared path `template`.
+    fn near_endpoint(&mut self, keyword: &'static str, template: String) {
+        self.push_violation(
+            ViolationClass::UndefinedEndpoint,
+            keyword,
+            Location::Path,
+            Some(template),
+        );
+    }
+
+    /// A body on an operation that declares none.
+    fn undeclared_body(&mut self) {
+        let undeclared = self
+            .policy
+            .as_ref()
+            .and_then(|p| p.api.as_ref())
+            .and_then(|a| a.operations.get(self.operation?))
+            .is_some_and(|op| op.body.is_none());
+        if undeclared {
+            self.push_violation(
+                ViolationClass::UndefinedParameter,
+                "requestBody",
+                Location::Body,
+                None,
+            );
+        }
     }
 
     fn oversize(&mut self, code: &'static str) -> Step {
@@ -2438,6 +2541,10 @@ impl Transaction {
                 .and_then(|a| a.specs.get(spec))
                 .is_some_and(|s| s.is_binary(node))
         });
+        // Bytes that the document leaves unread are read when the path only resembles its path.
+        let unread = declared_binary && self.loose_path;
+        let schema = schema.filter(|_| !unread);
+        let declared_binary = declared_binary && !unread;
         let opaque = declared_binary && (kind == BodyKind::Other || open_range);
         if matches!(kind, BodyKind::Json | BodyKind::Form)
             && !opaque
