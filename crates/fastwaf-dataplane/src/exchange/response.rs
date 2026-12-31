@@ -284,6 +284,7 @@ impl Exchange {
                 self.response_failed(before)
             }
             Err(_) => {
+                self.cancel.set();
                 let reason = self.deadline_reason(window);
                 if reason == Reason::Overloaded {
                     self.shared

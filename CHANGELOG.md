@@ -6,6 +6,122 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+A maintenance release: more of each request is inspected, and time and memory are bounded for every client. Some requests that passed
+before are refused now; look at "Fixed" and try the release in `Monitor` first if your clients send unusual bodies.
+
+### Changed
+
+- In `EnforceKnown`, a declared path with a method that is not declared is recorded in the audit log with score 0, except for
+  `HEAD` and CORS preflights. The request still passes; `Strict` refuses it.
+- `application/x-amz-json-1.0` and `application/x-amz-json-1.1` are in the built-in list of allowed body types.
+- With the built-in list of allowed body types, the gRPC types are accepted on a `GRPCRoute` and where `protocols.grpc`
+  reads the messages. On an `HTTPRoute` they get `body.contentTypeNotAllowed` (score 3) like other types without a parser.
+  To accept them there, list the types in `bodyLimits.allowedContentTypes`.
+- The message for a rule whose pattern has look-around or back-references says that it needs `engine: backtrack`.
+- A detector plugin can implement `inspect_field_until` to end a long scan when the request is out of time. The default runs
+  `inspect_field`.
+- `maxMemoryPercentPerSource` now covers all that one client of the HTTP and HTTPS listeners makes a proxy hold: its
+  connections, the streams and bodies of its requests, and responses it has not read, over HTTP/1.1, HTTP/2 and HTTP/3. It
+  also applies to HTTP/2 and HTTP/3 streams, which it did not reach before. A client over its share gets 503, and its
+  new connections are closed (`admission`). Behind a load balancer or a CDN, set `http.clientAddress` in the listener
+  policy, or 100 for no limit.
+- An idle HTTP/2 connection reserves about 100 KiB instead of 1.1 MiB; the receive window is reserved while request bodies
+  arrive.
+- While less than 15 % of a proxy's memory budget is left, a response of which the client takes nothing ends after a third
+  of `writeStallTimeout`. Clients that read slowly keep their responses.
+- A compressed response that the WAF inspects with `bodyMode: Streamed` is decompressed in small steps, as fast as the
+  client reads, and the memory for that is part of the budget. Without room for it the client gets 503.
+- What the WAF keeps of a request body with `bodyLimits.bodyMode: Streamed` until the body ends is part of the budget and of the
+  client's share. Without room for it the client gets 503.
+- Envoy Gateway, kgateway and Istio with `responseInspection.bodyMode: Streamed`: a part of a response that decompresses
+  to more than 4 MiB is treated like one over `responseInspection.maxRatio`. A part of 64 KiB may
+  so expand 64 times.
+- `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL` and `X-HTTP-Host-Override`
+  of a client no longer reach the backend, unless a trusted proxy is in front. On Traefik the middleware removes
+  `X-Original-URL`, `X-Original-URI` and `X-Rewrite-URL` from every request. A request trailer with one of these names is
+  refused with 400.
+- The cookies of an OpenID Connect login go to no backend, also not from the other rules and listeners of its hostname.
+- A rule accepts a session only for its own `sessionDuration` since the login, also one that another rule with the same
+  provider and client began.
+- An upgrade stops every Pod of the old controller before it starts the new ones, so controllers of two versions do not work
+  side by side. It leaves the cluster without a controller for some seconds; the data plane keeps its rules and serves traffic.
+- In a chain of policies, a route policy that names its own object for a pack in `enforcedPacks` no longer replaces the pack:
+  the reference of the policy above or the installed pack stays, and the status shows a warning. Rules of an enforced pack
+  are also kept when another pack has a rule with the same id.
+- The message of a `FastWafRuleSet` names the rules that use `engine: backtrack`.
+- The rule feed is signed only after the packs passed the same checks as in a release.
+- Enterprise console: a session ends after 8 hours (was 12), set with `console.session.absoluteHours`; the idle time is
+  `console.session.idleMinutes`. Groups are read at sign-in, so this is also how long a person removed from a group keeps
+  its role.
+- Enterprise console: to approve a change, a person must have signed in within the last 60 minutes
+  (`console.changes.approvalLoginMinutes`, `0` turns this off). The page offers a new sign-in.
+- Enterprise console: only people who may propose or approve changes in the namespace comment on them, up to 200 comments
+  for each change.
+
+### Fixed
+
+- An exclusion with `fields` removes exactly these fields from the rules it names. The same rule still inspects every other
+  field of the request, in all phases, in messages of WebSocket and gRPC streams, and for findings about invalid escapes
+  and NDJSON lines. Policies with such exclusions can report more findings than before: look at `excludedBy` in the audit log.
+- All text of a body without a parser of its own, or without a `Content-Type`, is inspected, also between control bytes and
+  invalid UTF-8. A body that is one JSON document is inspected field by field whatever its type, also in UTF-16 and UTF-32.
+  Of a Protocol Buffers message each string is inspected on its own, like the values of a JSON object. Of binary data such
+  as images, archives and PDF files the leading text is inspected.
+- `application/x-amz-json-*` is parsed as JSON; a body of this type that is not valid JSON is refused with 400.
+- A cookie whose name differs only in case from a cookie of the OpenAPI specification is inspected like every other cookie.
+- In `EnforceKnown`, a request whose path is that of an OpenAPI operation except for letter case, one `/` at the end, `;`
+  parameters or a suffix such as `.json` is validated as this operation. The audit log records it with the keyword `loosePath`.
+  A request of this kind that does not match the specification is refused now. See
+  [Positive model](docs/concepts/positive-model.md#paths-written-in-another-way).
+- In `Strict`, a body on an operation that declares none is refused. In `EnforceKnown` it is recorded with score 0, or refused
+  when `openapi.violations.undefinedParameter` has the action `Block`.
+- `type: integer` no longer accepts a number with an exponent that is too large for a 64-bit floating-point number (`1e400`).
+- The cost of inspecting a field grows linearly with its length in every case: the SQL and XSS detectors read each byte a
+  bounded number of times, with the same results as before, and the names of fields below a long JSON key are built in
+  bounded memory.
+- `timeouts.requestCpuBudget` is looked at inside long scans too: the SQL and XSS detectors, regular expressions, phrase
+  searches, patterns of an OpenAPI schema and of static rules, JSON and XML. An evaluation ends within a few milliseconds
+  after its budget.
+- An evaluation that is still running at the message deadline, or whose request the gateway dropped, ends soon after and gives its
+  slot back. Other requests are served meanwhile.
+- A rule on `engine: backtrack` stops at the request budget. A search that is too large for it (length of the field times
+  size of the pattern) gives `budget_exceeded` and the failure mode of the policy.
+- Responses that one client does not read no longer slow down those of other clients that come over the same HTTP/2
+  connection of a backend.
+- The text of a request body is freed as soon as the WAF has decided, not when the response has ended.
+- `x_fastwaf_*` headers of a client are removed like `x-fastwaf-*` on Envoy Gateway, kgateway, Istio and Traefik.
+- `ExternalAuth`: the start page `/` is checked instead of refused, and a body that the gateway marks as cut is treated as
+  over the limit.
+- Upgrade from 0.4: the controller waits before it elects a leader until every object is converted. The Pod stays not ready
+  without restarts, and the reason with the names of the objects is in the log and in an Event of the Pod. Readiness covers
+  the policy part and the gateway part. The CVE rule packs that FastWAF installed itself are replaced by the controller, once
+  no controller of 0.4 leads.
+- Upgrade from 0.4: objects whose field names did not change are recognised by values and missing fields too.
+- Checking a `FastWafRuleSet` keeps nothing compiled in memory. Compiled rule sets and API models of policies share 128 MiB,
+  divided fairly between namespaces, and unused ones are dropped after ten minutes. The import cache is divided the same way.
+- Enterprise console: what the console reads from one data-plane pod is bounded in size and in rate. A pod that goes over a
+  limit loses its own connection for five minutes; the console and the other pods are not affected. New metrics:
+  `fastwaf_console_ingest_over_limit_total`, `fastwaf_console_ingest_slowed_total`, `fastwaf_console_ingest_keys_left_out_total`.
+- Enterprise: when the controller starts and a read of the Kubernetes API fails, accepted Enterprise settings stay in force
+  until it can be read, and the log says why.
+- Enterprise console and SIEM export: where client addresses are masked, they are also masked inside hosts, paths and other
+  texts of an event, in the report to a hub, and in the store with `console.events.clientIp: truncated`.
+- Enterprise console: the difference of a proposed change names everything that differs, also items with similar names and a
+  changed order; what the console cannot judge counts as weakening.
+- Enterprise console: many sign-ins started from one address no longer stop the sign-ins of others.
+- Enterprise shared rate limits and token budgets: answers of the counter server are limited in size, and impossible values
+  count as an outage, in which each pod counts on its own. Tokens that the server refused to count are sent again.
+- Enterprise SIEM export: characters that end a line or start a terminal sequence are escaped.
+
+### Documentation
+
+- Authentication for one path of a route: which spellings of a path the rule matches, and when to protect the whole route.
+- What a logout ends, rate limits for routes with passwords, a limit for the whole request, which request headers a
+  backend may trust, and that `socketBufferBytes` of a listener policy does not apply to HTTP backends.
+- Upgrade guide from 0.4 to 0.5: stop the old controller first, what the new one waits for, and why there is no way back to 0.4.
+- What a route policy can still do under `overrides`, with an admission policy that closes it.
+- How to give the controller write access only to the gateways in use.
+
 ## [0.5.0] - 2026-12-28
 
 The objects of FastWAF get a stable format, `v1beta1`. Manifests of 0.4 must be converted with `fastwaf migrate v1beta1`; objects in `v1alpha1` can
