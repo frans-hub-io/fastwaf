@@ -108,6 +108,24 @@ A [`FastWafProxyConfig`](reference/proxyconfig.md) sets the replicas, resources 
 up to `gateway.tenancy.proxyMaxima`. By default it cannot ask for a Service type the platform did not choose, other than
 `ClusterIP`.
 
+## NetworkPolicy
+
+The NetworkPolicy of a Gateway works only when the CNI of the cluster enforces it. Confirm with a test pod that cannot
+reach port 9090 of a proxy pod.
+
+## Request headers a backend may trust
+
+The proxy writes `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, and gives each request an `X-Request-Id`.
+From a client it removes `Forwarded`, `X-Real-IP`, every other `X-Forwarded-*` and `X-Fastwaf-*`, and the headers with which
+a proxy tells the original request: `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`,
+`X-Rewrite-URL` and `X-HTTP-Host-Override`. It treats a name with `_` for `-` as the same header. Those of a peer in
+`http.clientAddress.trustedProxies` stay.
+
+All other headers pass as the client sent them. A backend must not take the address, the certificate or the user of a
+client from headers such as `True-Client-IP`, `X-Client-IP`, `X-Client-Cert` or `X-Remote-User`, unless a
+`RequestHeaderModifier` filter or an authentication policy sets them. If your frameworks accept `X-HTTP-Method-Override`
+and you do not need it, remove it with the same filter.
+
 ## Identity providers
 
 A [`FastWafRoutePolicy`](reference/routepolicy.md) can make the proxies of a Gateway ask servers for signing keys and

@@ -34,9 +34,10 @@ use fastwaf_gw_model::{GatewaySnapshot, ListenerId};
 use fastwaf_http_core::{
     AltSvc, Backend, BackendProtocol, BackendTarget, BackendTls, BodyMode, ClientAddrOptions,
     ClientAddressSource, ConnectFuture, Connector, Filter, FramingOptions, HeadLimits,
-    HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, MatchSpec, MemoryBudget,
-    Mirror, PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec, RouteTable, RuleSpec,
-    RuleTimeouts, SourceFilter, StringMatch, Timeouts, UpstreamOptions, WeightedBackend,
+    HeaderChanges, HostScope, Http2Options, Io, Listener, ListenerOptions, LoginCookies, MatchSpec,
+    MemoryBudget, Mirror, PathMatch, PathModifier, Proxy, Redirect, Reservation, RouteSpec,
+    RouteTable, RuleSpec, RuleTimeouts, SourceFilter, StringMatch, Timeouts, UpstreamOptions,
+    WeightedBackend,
 };
 use fastwaf_snapshot::{ConsoleTrust, EngineSnapshot, PeerExtra};
 use http::{HeaderName, HeaderValue, Method, StatusCode};
@@ -151,6 +152,20 @@ struct ConnectionSettings {
     idle_ms: u32,
     write_stall_ms: u32,
     drain_ms: u32,
+    memory_percent: u8,
+}
+
+impl ConnectionSettings {
+    fn new(port: u16, http: &HttpListenerIr, limits: &ListenerLimitsIr, drain_ms: u32) -> Self {
+        ConnectionSettings {
+            port,
+            http: http.clone(),
+            idle_ms: limits.idle_timeout_ms,
+            write_stall_ms: limits.write_stall_ms,
+            drain_ms,
+            memory_percent: limits.memory_percent_per_source(),
+        }
+    }
 }
 
 struct Core {
@@ -204,8 +219,14 @@ struct Planned {
 
 impl Planned {
     /// The scope with its policies; without them it only shows whether it compiles.
-    fn scope(&self, policies: Option<&Arc<EngineSnapshot>>) -> Result<HostScope, SnapshotError> {
-        let mut table = RouteTable::compile(&self.routes).map_err(format_error)?;
+    /// `logins` are those of all listeners.
+    fn scope(
+        &self,
+        policies: Option<&Arc<EngineSnapshot>>,
+        logins: &[LoginCookies],
+    ) -> Result<HostScope, SnapshotError> {
+        let table = RouteTable::compile(&self.routes).map_err(format_error)?;
+        let mut table = table.with_logins(logins);
         if let Some(policies) = policies {
             table = table.with_context(Arc::new(RouteContext {
                 policies: Arc::clone(policies),
@@ -403,7 +424,7 @@ impl HttpRuntime {
         for (settings, planned) in places.values() {
             let tried = planned
                 .iter()
-                .map(|p| p.scope(None))
+                .map(|p| p.scope(None, &[]))
                 .collect::<Result<Vec<_>, _>>()
                 .and_then(|scopes| core_listener(settings, scopes));
             if let Err(e) = tried {
@@ -434,11 +455,17 @@ impl HttpRuntime {
             })
             .map_err(|first| if all.is_empty() { vec![first] } else { all })?;
         self.dial.configure(snapshot);
+        // Cookies do not know ports, so a login is hidden on every listener with its host.
+        let logins: Vec<LoginCookies> = places
+            .values()
+            .flat_map(|(_, planned)| planned)
+            .flat_map(|p| LoginCookies::of(p.hostname.as_deref(), &p.routes))
+            .collect();
         let mut next = HashMap::new();
         for (place, (settings, planned)) in places {
             let scopes = planned
                 .iter()
-                .map(|p| p.scope(Some(&policies)))
+                .map(|p| p.scope(Some(&policies), &logins))
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| vec![e])?;
             next.insert(place, (settings, scopes));
@@ -520,13 +547,8 @@ impl HttpRuntime {
         used: &mut Used,
     ) -> Result<(ConnectionSettings, Planned), String> {
         let http = l.http.as_ref().ok_or("no HTTP settings")?;
-        let settings = ConnectionSettings {
-            port: l.port,
-            http: http.clone(),
-            idle_ms: l.limits.idle_timeout_ms,
-            write_stall_ms: l.limits.write_stall_ms,
-            drain_ms: snapshot.settings.drain.flush_ms,
-        };
+        let drain_ms = snapshot.settings.drain.flush_ms;
+        let settings = ConnectionSettings::new(l.port, http, &l.limits, drain_ms);
         let mut routes = Vec::new();
         for r in &snapshot.http_routes {
             let Some(at) = r.attachments.iter().find(|a| a.listener == l.id) else {
@@ -554,7 +576,6 @@ impl HttpRuntime {
             options: Arc::new(ListenerOptions {
                 cache: caches.of(l.id),
                 sources: self.source_filter(&l.limits),
-                client_memory_percent: Some(l.limits.memory_percent_per_source()),
                 ..listener_options(&settings)
             }),
             routes,
@@ -844,6 +865,7 @@ fn listener_options(s: &ConnectionSettings) -> ListenerOptions {
                 },
             },
         },
+        client_memory_percent: Some(s.memory_percent),
         ..ListenerOptions::default()
     }
 }
@@ -944,6 +966,16 @@ impl MemoryBudget for PodMemory {
             .try_reserve_for(client, percent, bytes)
             .map(|r| Box::new(r) as Reservation)
     }
+
+    fn count_for(&self, client: IpAddr, percent: u8, bytes: u64) -> Option<Reservation> {
+        self.0
+            .count_for(client, percent, bytes)
+            .map(|r| Box::new(r) as Reservation)
+    }
+
+    fn is_short(&self) -> bool {
+        self.0.is_short()
+    }
 }
 
 /// Connections to backends, with the timeout and the socket buffers of the current snapshot.
@@ -1036,5 +1068,102 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use fastwaf_gw_model::http::{Http3Ir, ListenerCacheIr};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    /// Settings of a listener that something other than the connection applies.
+    const ELSEWHERE: &[&str] = &[
+        // The rules.
+        "/http/timeouts/requestMs",
+        "/http/timeouts/backendRequestMs",
+        // The response cache.
+        "/http/cache/",
+        // The door of the listener: TCP, TLS and QUIC connections before HTTP.
+        "/http/http3/maxConnections",
+        "/http/http3/maxConcurrentStreams",
+        "/http/clientAddress/proxyProtocol",
+        "/limits/maxConnections",
+        "/limits/maxConnectionsPerSource",
+        "/limits/connRatePerSource",
+        "/limits/allowCidrs",
+        "/limits/denyCidrs",
+        "/limits/maxSilentPerSource",
+        "/limits/socketBufferBytes",
+    ];
+
+    fn leaves(at: &str, value: &Value, out: &mut Vec<String>) {
+        match value {
+            Value::Object(map) => {
+                for (name, v) in map {
+                    leaves(&format!("{at}/{name}"), v, out);
+                }
+            }
+            _ => out.push(at.to_owned()),
+        }
+    }
+
+    fn options(settings: &Value) -> String {
+        let http: HttpListenerIr = serde_json::from_value(settings["http"].clone()).unwrap();
+        let limits: ListenerLimitsIr = serde_json::from_value(settings["limits"].clone()).unwrap();
+        let settings = ConnectionSettings::new(443, &http, &limits, 1000);
+        let connection = core_listener(&settings, Vec::new()).unwrap();
+        format!("{connection:?}")
+    }
+
+    /// Every setting of a listener changes how its connections are served, or is known to be
+    /// applied elsewhere. HTTP/1.1, HTTP/2 and HTTP/3 take their settings from the same value.
+    #[test]
+    fn every_setting_reaches_the_connections() {
+        let http = HttpListenerIr {
+            http3: Some(Http3Ir {
+                advertised_seconds: 60,
+                advertised_port: Some(8443),
+                ..Http3Ir::default()
+            }),
+            cache: Some(ListenerCacheIr::default()),
+            ..HttpListenerIr::default()
+        };
+        let limits = ListenerLimitsIr {
+            max_memory_percent_per_source: Some(25),
+            max_silent_per_source: Some(16),
+            socket_buffer_bytes: Some(32768),
+            ..ListenerLimitsIr::default()
+        };
+        let mut all = json!({"http": http, "limits": limits});
+        all["http"]["relaxations"] = json!([]);
+        all["http"]["webSocketOverHttp2"] = json!(false);
+        all["http"]["clientAddress"] = json!({
+            "header": {"type": "X_FORWARDED_FOR"},
+            "trustedProxies": ["198.51.100.0/24"],
+            "trustedHops": 1,
+            "proxyProtocol": false,
+        });
+        let before = options(&all);
+        let mut names = Vec::new();
+        leaves("", &all, &mut names);
+        assert!(names.len() > 25, "{names:?}");
+        for name in names {
+            if ELSEWHERE.iter().any(|e| name.starts_with(e)) {
+                continue;
+            }
+            let mut changed = all.clone();
+            let value = changed.pointer_mut(&name).unwrap();
+            *value = match (name.as_str(), &*value) {
+                ("/http/relaxations", _) => json!(["CHUNK_EXTENSIONS"]),
+                ("/http/clientAddress/trustedProxies", _) => json!(["203.0.113.0/24"]),
+                ("/http/clientAddress/header/type", _) => json!("FORWARDED"),
+                (_, Value::Bool(b)) => json!(!b),
+                (_, Value::Number(n)) => json!(n.as_u64().unwrap() + 1),
+                (_, other) => panic!("{name}: say how to change {other}"),
+            };
+            assert_ne!(options(&changed), before, "{name} is not used");
+        }
     }
 }

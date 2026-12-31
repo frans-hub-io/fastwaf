@@ -35,7 +35,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::body::{BodyError, ClientBody, ReplyBody, Source};
+use crate::body::{BodyError, ClientBody, ReplyBody, Source, Stall};
 use crate::canonical::{ConnectionInfo, RawRequest, TlsScope};
 use crate::framing::{Reject, content_length, expects_continue, forbidden_trailer};
 use crate::headers::head_size;
@@ -578,7 +578,8 @@ impl Serving {
         let Some(_held) = held else {
             let seen = (request.method(), request.uri());
             let response = self.proxy.overloaded(&conn, seen, request.headers());
-            return match answer(&mut send, response, true, timeouts.write_stall()).await {
+            let mut stall = self.proxy.stall(timeouts.write_stall());
+            return match answer(&mut send, response, true, &mut stall).await {
                 Ok(()) => StreamEnd::Answered,
                 Err(_) => StreamEnd::Reset,
             };
@@ -604,7 +605,8 @@ impl Serving {
         };
         let stall = response.body().stall;
         let stall = stall.unwrap_or_else(|| timeouts.write_stall());
-        let sending = answer(&mut send, response, head_only, stall);
+        let mut stall = self.proxy.stall(stall);
+        let sending = answer(&mut send, response, head_only, &mut stall);
         let sent = tokio::select! {
             biased;
             sent = sending => sent,
@@ -796,28 +798,37 @@ enum Unsent {
     Client,
 }
 
+/// Sends `bytes` of a response unless the client takes nothing for too long.
+async fn within<T, E>(
+    stall: &mut Stall,
+    bytes: usize,
+    sending: impl Future<Output = Result<T, E>>,
+) -> Result<T, Unsent> {
+    tokio::pin!(sending);
+    let sent = std::future::poll_fn(|cx| match sending.as_mut().poll(cx) {
+        Poll::Ready(sent) => Poll::Ready(sent.ok()),
+        Poll::Pending => stall.poll_expired(cx).map(|()| None),
+    })
+    .await;
+    stall.progress(bytes);
+    sent.ok_or(Unsent::Client)
+}
+
 async fn answer(
     send: &mut Responder,
     response: Response<ReplyBody>,
     head_only: bool,
-    stall: Duration,
+    stall: &mut Stall,
 ) -> Result<(), Unsent> {
-    async fn within<T, E>(
-        stall: Duration,
-        sending: impl Future<Output = Result<T, E>>,
-    ) -> Result<T, Unsent> {
-        let sent = tokio::time::timeout(stall, sending).await;
-        sent.ok().and_then(Result::ok).ok_or(Unsent::Client)
-    }
     let (mut parts, mut body) = response.into_parts();
     let end = head_only || body.is_end_stream();
     if let (false, Some(n)) = (end, body.size_hint().exact()) {
         parts.headers.insert(header::CONTENT_LENGTH, n.into());
     }
     let head = Response::from_parts(parts, ());
-    within(stall, send.send_response(head)).await?;
+    within(stall, 0, send.send_response(head)).await?;
     if end {
-        return within(stall, send.finish()).await;
+        return within(stall, 0, send.finish()).await;
     }
     loop {
         let frame = match body.next().await {
@@ -829,17 +840,17 @@ async fn answer(
             Ok(mut data) => {
                 while !data.is_empty() {
                     let piece = data.split_to(data.len().min(PIECE));
-                    within(stall, send.send_data(piece)).await?;
+                    within(stall, piece.len(), send.send_data(piece)).await?;
                 }
             }
             Err(frame) => {
                 let trailers = frame.into_trailers().unwrap_or_else(|_| HeaderMap::new());
-                within(stall, send.send_trailers(trailers)).await?;
+                within(stall, 0, send.send_trailers(trailers)).await?;
                 break;
             }
         }
     }
-    within(stall, send.finish()).await
+    within(stall, 0, send.finish()).await
 }
 
 /// A small HTTP/3 client for the tests of crates that may not use the libraries themselves.
@@ -863,11 +874,27 @@ pub mod client {
             name: &str,
             tls: &rustls::ClientConfig,
         ) -> Result<Self, String> {
+            Client::connect_with(from, to, name, tls, None).await
+        }
+
+        /// [`Client::connect`] with a window for each answer.
+        pub async fn connect_with(
+            from: SocketAddr,
+            to: SocketAddr,
+            name: &str,
+            tls: &rustls::ClientConfig,
+            window: Option<u32>,
+        ) -> Result<Self, String> {
             let text = |e: &dyn std::fmt::Display| e.to_string();
             let mut tls = tls.clone();
             tls.alpn_protocols = vec![b"h3".to_vec()];
             let tls = quinn::crypto::rustls::QuicClientConfig::try_from(tls);
-            let config = quinn::ClientConfig::new(Arc::new(tls.map_err(|e| text(&e))?));
+            let mut config = quinn::ClientConfig::new(Arc::new(tls.map_err(|e| text(&e))?));
+            if let Some(window) = window {
+                let mut transport = TransportConfig::default();
+                transport.stream_receive_window(window.into());
+                config.transport_config(Arc::new(transport));
+            }
             let endpoint = quinn::Endpoint::client(from).map_err(|e| text(&e))?;
             let connecting = endpoint.connect_with(config, to, name);
             let quic = connecting.map_err(|e| text(&e))?.await;
@@ -896,6 +923,17 @@ pub mod client {
                 body.extend_from_slice(&data.copy_to_bytes(data.remaining()));
             }
             Ok((head.status().as_u16(), head.headers().clone(), body))
+        }
+
+        /// Sends a `GET` and reads nothing but the head of the answer. The answer stays open as
+        /// long as the returned value.
+        pub async fn open(&mut self, url: &str) -> Result<(u16, impl Send + use<>), String> {
+            let request = Request::get(url).body(()).map_err(|e| e.to_string())?;
+            let sent = self.send.send_request(request).await;
+            let mut stream = sent.map_err(|e| e.to_string())?;
+            stream.finish().await.map_err(|e| e.to_string())?;
+            let head = stream.recv_response().await.map_err(|e| e.to_string())?;
+            Ok((head.status().as_u16(), stream))
         }
 
         /// Waits until the connection is closed.

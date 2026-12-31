@@ -20,7 +20,7 @@
 | Client certificate chain | 8 certificates (the client's own included) and 16 KiB in DER | fixed |
 | Names in a client certificate (common names, DNS and URI names) | 256, and 8 KiB together | fixed |
 | Connections per source with no byte yet in either direction | 16 (the oldest is closed for a new one) | `gateway.proxy.limits.maxSilentConnectionsPerSource`, then `limits.maxSilentConnectionsPerSource` |
-| Memory that the HTTP requests of one client may hold | 25 % of the pod's budget | `gateway.proxy.limits.maxMemoryPercentPerSource`, then `limits.maxMemoryPercentPerSource` |
+| Memory that one client of HTTP and HTTPS listeners may hold | 25 % of the pod's budget | `gateway.proxy.limits.maxMemoryPercentPerSource`, then `limits.maxMemoryPercentPerSource` |
 | Kernel send and receive buffer per socket | 32 KiB asked, 64 KiB used by the kernel | `gateway.proxy.limits.socketBufferBytes`, then `limits.socketBufferBytes` |
 | MQTT CONNECT deadline | 5 s from the transport | fixed |
 | MQTT packet size before and after CONNACK | 16 KiB, 256 KiB | fixed |
@@ -127,7 +127,8 @@ A UDP listener that holds `maxSessions`, or finds the memory budget spent, follo
 
 The proxy sets the kernel send and receive buffers (`SO_SNDBUF`, `SO_RCVBUF`) of the client sockets it accepts and of
 its upstream TCP sockets to `socketBufferBytes`, and `SO_RCVBUF` of the upstream socket of every UDP session. This
-stops the kernel from growing them without a bound. The kernel doubles the value, so the default of 32 KiB gives 64 KiB
+stops the kernel from growing them without a bound. The connections to HTTP and gRPC backends are shared by all listeners
+of a Gateway, so they have the value of `gateway.proxy.limits.socketBufferBytes`, not that of a listener policy. The kernel doubles the value, so the default of 32 KiB gives 64 KiB
 per buffer.
 
 Kernel buffers are bounded but not reserved from the pod memory budget. A raw TCP connection can hold up to four
@@ -172,7 +173,8 @@ Each proxy pod has a memory budget of 70 % of its container memory limit (`gatew
 1 GiB by default). Every connection reserves a fixed amount when it is accepted (32 KiB) and more when it buffers a
 large packet; MQTT sessions also reserve their topic alias tables and pending subscriptions as they grow. A connection
 on a listener that terminates TLS reserves 40 KiB more for its TLS state when its handshake starts, so its fixed part
-is 72 KiB.
+is 72 KiB. HTTP/2 and HTTP/3 connections reserve about 64 KiB more, and each open stream what may wait for the client and,
+while a request body arrives, for the backend: up to about 192 KiB.
 
 With client certificates, a connection also reserves twice the size of the certificate chain the client presents, less
 3 KiB: nothing for an ECDSA certificate with one intermediate, about 10 KiB for five RSA-4096 certificates. The chain is
@@ -190,10 +192,20 @@ reserved as well; a certificate with more names than the limit in the table is r
 - Without such a connection the new one is closed: `fastwaf_gw_admission_refused_total` and
   `fastwaf_gw_connections_total{result="admission"}` count it. At most 256 connections of a pod wait at once, 8 of
   one source; the others are refused.
-- The HTTP requests of one client (an IPv4 address, or an IPv6 /64) hold at most `maxMemoryPercentPerSource` of the
-  budget with their bodies, streams and messages; one that needs more gets 503, and other clients are served as before.
-  Behind a load balancer or a CDN, set `http.clientAddress` in a [listener policy](../reference/listenerpolicy.md), otherwise all its requests count
-  as one client; if that is not possible, set 100, which means no limit.
+- One client (an IPv4 address, or an IPv6 /64) of the HTTP and HTTPS listeners holds at most `maxMemoryPercentPerSource`
+  of the budget. Its connections count, the bodies, streams and messages of its requests, and what a backend has sent for
+  it that it has not read yet. A request that needs more gets 503 and a new connection is closed (`admission`), while
+  other clients are served as before. Behind a load balancer or a CDN, set `http.clientAddress` in a
+  [listener policy](../reference/listenerpolicy.md): a request then counts for the client it names, and the connections
+  of the load balancer for nobody. Otherwise everything counts as one client; if that cannot be changed, set 100, which
+  means no limit.
+- A client may read a response as slowly as it likes. Only while less than 15 % of the budget is left, a response of
+  which the client takes nothing for a third of `writeStallTimeout`, or less than 1 KiB a second over the whole of it,
+  ends.
+- With `bodyLimits.bodyMode: Streamed` the WAF keeps the text of a request body until its end, decompressed. That counts for
+  the client too, until the WAF has decided.
+- A response with a `Content-Encoding` whose body the WAF inspects reserves the memory for decompressing it. Without
+  room for that the client gets 503.
 - A connection that forwards a lot of data gets larger buffers (up to 60 KiB more per direction) while the budget has
   room and no connection waits for memory, and gives them back after 5 seconds without data.
 - An open connection that needs more pauses reading until bytes are free, and closes after 30 seconds (`budget`).

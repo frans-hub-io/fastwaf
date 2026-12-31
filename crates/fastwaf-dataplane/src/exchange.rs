@@ -126,6 +126,10 @@ pub trait Inspect: Phases + Send + 'static {
     }
     /// The response has no body whatever its headers say.
     fn set_response_bodyless(&mut self) {}
+    /// Bytes of the request body kept until its next part. A wrapper has to pass it on.
+    fn request_held(&self) -> u64 {
+        0
+    }
     /// The verdict, when a response phase changed the request's.
     fn response_verdict(&self) -> Option<Verdict> {
         None
@@ -209,6 +213,9 @@ impl Inspect for Transaction {
     }
     fn set_response_bodyless(&mut self) {
         Transaction::set_response_bodyless(self);
+    }
+    fn request_held(&self) -> u64 {
+        Transaction::request_held(self)
     }
     fn response_verdict(&self) -> Option<Verdict> {
         self.response_decided()

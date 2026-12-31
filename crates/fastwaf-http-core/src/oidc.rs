@@ -101,7 +101,8 @@ pub struct OidcConfig {
     /// The absolute URL the browser goes to after the logout; the provider must know it. The
     /// start page of the host when absent.
     pub after_logout: Option<String>,
-    /// The longest time until the next login. A session without a refresh token ends with its
+    /// The longest time until the next login, also for a session that a rule with the same
+    /// provider and client began. A session without a refresh token ends with its
     /// ID token.
     pub session_lifetime: Duration,
     /// Claims for the backend.
@@ -201,6 +202,8 @@ struct Session {
     expires: u64,
     /// When the user has to log in again.
     ends: u64,
+    /// When the user logged in; a cookie from before 0.5.1 does not tell.
+    began: Option<u64>,
     refresh: Option<String>,
     access: Option<String>,
 }
@@ -211,6 +214,7 @@ impl Session {
             "c": self.claims.as_map(),
             "e": self.expires,
             "x": self.ends,
+            "b": self.began,
             "r": self.refresh,
             "a": self.access,
         })
@@ -225,6 +229,7 @@ impl Session {
             claims: Arc::new(Claims::new(claims)),
             expires: value["e"].as_u64()?,
             ends: value["x"].as_u64()?,
+            began: value["b"].as_u64(),
             refresh: text(&value["r"]),
             access: text(&value["a"]),
         })
@@ -284,6 +289,12 @@ pub(crate) struct Admitted {
     session: Session,
     /// `Set-Cookie` for a session that was refreshed.
     pub(crate) cookies: Vec<HeaderValue>,
+}
+
+/// Whether the cookie `name` belongs to the login with the session cookie `cookie`.
+pub(crate) fn owns(cookie: &str, name: &str) -> bool {
+    let rest = name.strip_prefix(cookie);
+    rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
 }
 
 fn now() -> u64 {
@@ -439,7 +450,7 @@ impl OidcLogin {
             return failed(AuthError::Malformed);
         };
         let now = now();
-        if session.ends <= now || session.expires <= now && session.refresh.is_none() {
+        if self.is_over(&session, now) || session.expires <= now && session.refresh.is_none() {
             return failed(AuthError::Expired);
         }
         let claims = Arc::clone(&session.claims);
@@ -447,6 +458,23 @@ impl OidcLogin {
             Visit::Pass(Box::new(Pass(session))),
             Authentication::Verified(claims),
         )
+    }
+
+    /// Whether the user has to log in again. Rules with the same provider and client accept the
+    /// sessions of each other, each for its own `session_lifetime` at most.
+    fn is_over(&self, session: &Session, now: u64) -> bool {
+        let longest = self.config.session_lifetime.as_secs();
+        let own = match session.began {
+            Some(began) => began.saturating_add(longest),
+            None if session.ends.saturating_sub(now) > longest => now,
+            None => session.ends,
+        };
+        session.ends.min(own) <= now
+    }
+
+    /// The name of the session cookie; the other cookies of the login start with it and a dot.
+    pub(crate) fn cookie(&self) -> &str {
+        &self.cookie
     }
 
     /// Does what `visit` found after the inspection. An error is the answer to the request.
@@ -491,9 +519,9 @@ impl OidcLogin {
     }
 
     /// Prepares the headers of a request for the backend, which never sees the cookies of the
-    /// login.
+    /// login. On the other rules of the host [`RouteTable`](crate::RouteTable) removes them.
     pub(crate) fn admit(&self, admitted: &Admitted, headers: &mut HeaderMap) {
-        remove_cookies(headers, |n| self.owns(n));
+        remove_cookies(headers, |n| owns(&self.cookie, n));
         let claims = Some(&*admitted.session.claims);
         if !admitted.cookies.is_empty() {
             crate::jwt::write_claims(&self.config.claim_headers, claims, headers);
@@ -506,11 +534,6 @@ impl OidcLogin {
                 headers.insert(header::AUTHORIZATION, value);
             }
         }
-    }
-
-    fn owns(&self, name: &str) -> bool {
-        let rest = name.strip_prefix(&self.cookie);
-        rest.is_some_and(|r| r.is_empty() || r.starts_with('.'))
     }
 
     fn aad(&self) -> Aad<Vec<u8>> {
@@ -691,8 +714,9 @@ impl OidcLogin {
             Err(Refreshed::Refused) => return done(response(StatusCode::FORBIDDEN, AGAIN)),
             Err(_) => return done(unavailable()),
         };
-        let ends = now() + self.config.session_lifetime.as_secs();
-        let session = tokens.session(self, ends, |claims| {
+        let began = now();
+        let ends = began + self.config.session_lifetime.as_secs();
+        let session = tokens.session(self, (Some(began), ends), |claims| {
             claims.text("nonce") == Some(nonce.as_str())
         });
         let session = match session.await {
@@ -730,7 +754,7 @@ impl OidcLogin {
             None => after.unwrap_or(&start).clone(),
         };
         let mut out = redirect(&url);
-        for (name, _) in cookies(&head.headers).filter(|(n, _)| self.owns(n)) {
+        for (name, _) in cookies(&head.headers).filter(|(n, _)| owns(&self.cookie, n)) {
             out.headers
                 .extend(Self::set_cookie(name, "", 0).map(|c| (header::SET_COOKIE, c)));
         }
@@ -886,13 +910,14 @@ impl OidcLogin {
                 claims: Arc::clone(&old.claims),
                 expires: now() + lifetime,
                 ends: old.ends,
+                began: old.began,
                 refresh,
                 access: tokens.access.filter(|_| self.config.forward_access_token),
             }));
         }
         tokens.refresh = refresh;
         let same = |c: &Claims| c.subject() == old.claims.subject();
-        match tokens.session(self, old.ends, same).await {
+        match tokens.session(self, (old.began, old.ends), same).await {
             Ok(session) => Refreshed::New(Box::new(session)),
             Err(AuthError::Unavailable) => Refreshed::Unavailable,
             Err(_) => Refreshed::Refused,
@@ -929,7 +954,7 @@ impl Tokens {
     async fn session(
         self,
         login: &OidcLogin,
-        ends: u64,
+        (began, ends): (Option<u64>, u64),
         check: impl FnOnce(&Claims) -> bool,
     ) -> Result<Session, AuthError> {
         let config = &login.config;
@@ -962,6 +987,7 @@ impl Tokens {
             claims: Arc::new(Claims::new(kept)),
             expires,
             ends,
+            began,
             refresh: self.refresh,
             access: self.access.filter(|_| config.forward_access_token),
         })

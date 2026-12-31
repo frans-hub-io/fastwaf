@@ -421,15 +421,8 @@ fn passing_requests() {
     let o = drive(&p, req("POST", "/v1/orders").json(body));
     assert_eq!(o.verdict.action, Action::Allow, "{:?}", classes(&o));
     assert_eq!(o.steps, vec!["need_body"]);
-    let free: Vec<(String, String)> =
-        o.tx.body_free_text()
-            .iter()
-            .map(|f| (f.pointer(), f.value().to_owned()))
-            .collect();
-    assert_eq!(
-        free,
-        vec![("/note".to_owned(), "leave at the door".to_owned())]
-    );
+    let free: Vec<String> = o.tx.body_free_text().iter().map(|f| f.pointer()).collect();
+    assert_eq!(free, vec!["/note".to_owned()]);
 }
 
 #[test]
@@ -687,12 +680,8 @@ fn form_bodies_use_the_same_validator() {
         req("POST", "/v1/orders").chunks(ct, &[b"qty=5&note=hi+there"]),
     );
     assert_eq!(o.verdict.action, Action::Allow, "{:?}", classes(&o));
-    let free: Vec<String> =
-        o.tx.body_free_text()
-            .iter()
-            .map(|f| f.value().to_owned())
-            .collect();
-    assert_eq!(free, vec!["hi there".to_owned()]);
+    let free: Vec<String> = o.tx.body_free_text().iter().map(|f| f.pointer()).collect();
+    assert_eq!(free, vec!["/note".to_owned()]);
     let o = drive(&p, req("POST", "/v1/orders").chunks(ct, &[b"qty=abc"]));
     assert_eq!(
         classes(&o),

@@ -1348,6 +1348,7 @@ impl Transaction {
         self.verdict = Some(v.clone());
         self.phase = TxPhase::Done;
         self.body = None;
+        self.release_body();
         if self
             .policy
             .as_ref()

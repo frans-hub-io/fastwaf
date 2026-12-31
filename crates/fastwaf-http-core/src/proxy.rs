@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::body::{BodyError, ClientBody, ReplyBody};
+use crate::body::{BodyError, ClientBody, ReplyBody, Stall};
 use crate::cache::{self, ListenerCache, Lookup};
 use crate::canonical::{
     ConnectionInfo, RawRequest, RequestHead, SourceFilter, address, canonicalize, is_grpc,
@@ -25,7 +25,7 @@ use crate::headers::strip_hop_by_hop;
 use crate::http3::AltSvc;
 use crate::inspect::{
     ClientMemory, DenyResponse, Ending, HookFailure, Inspector, MemoryBudget, Refused, RequestEnd,
-    open, wants,
+    Reservation, open, wants,
 };
 use crate::jwt::{self, Authentication};
 use crate::mirror::{self, MirrorStats, Mirrors};
@@ -151,15 +151,13 @@ impl Listener {
     }
 
     /// The most memory one connection takes outside the [`MemoryBudget`], for the caller's
-    /// reservation per connection: heads, windows and copy buffers, without TLS. The streams of
-    /// an HTTP/2 connection are not part of it: each reserves its own share of the budget.
+    /// reservation per connection: heads and copy buffers, without TLS. The streams of an
+    /// HTTP/2 connection and its window are not part of it: each stream reserves its own share
+    /// of the budget. The caller counts it for the client, see [`Proxy::count_connection`].
     pub fn connection_reserve(&self, http2: bool) -> u64 {
         let head = 2 * self.options.limits.max_bytes as u64;
         if http2 {
-            let o = &self.options.http2;
-            u64::from(o.connection_window)
-                + 2 * u64::from(o.max_frame_size.max(MIN_FRAME_SIZE))
-                + head
+            2 * u64::from(self.options.http2.max_frame_size.max(MIN_FRAME_SIZE)) + head
         } else {
             head + 4 * 64 * 1024
         }
@@ -295,8 +293,21 @@ impl Proxy {
         memory
     }
 
-    pub(crate) fn budget(&self) -> &dyn MemoryBudget {
-        &*self.0.budget
+    /// Counts `bytes`, which the caller has reserved for a connection of `peer`, as memory of
+    /// that client; `None` when the client then holds more than its share
+    /// ([`ListenerOptions::client_memory_percent`]). A trusted proxy has no share of its own.
+    pub fn count_connection(
+        &self,
+        listener: &Listener,
+        peer: IpAddr,
+        bytes: u64,
+    ) -> Option<Reservation> {
+        self.memory_of_peer(&listener.options, peer).count(bytes)
+    }
+
+    /// The limit of a client that takes nothing.
+    pub(crate) fn stall(&self, limit: Duration) -> Stall {
+        Stall::new(limit, Arc::clone(&self.0.budget))
     }
 
     /// The answer to a request there is no memory for.
@@ -424,12 +435,31 @@ impl Proxy {
             }
         };
 
+        let memory = self.memory_of(options.client_memory_percent, head.client);
+        let own = &listener.options;
+        // The connection of a trusted proxy counts for nobody, so its request does for the
+        // client it names.
+        let named = own.client_addr.trusts(conn.peer.ip().to_canonical(), 1);
+        let held = if named {
+            let bytes = match head.version {
+                Version::HTTP_2 | Version::HTTP_3 => own.http2.max_send_buffer as u64,
+                _ => listener.connection_reserve(false),
+            };
+            let Some(held) = memory.count(bytes) else {
+                return fail(watch, StatusCode::SERVICE_UNAVAILABLE, "no_memory");
+            };
+            Some(held)
+        } else {
+            None
+        };
+
         let preflight = scope.routes.preflight(&head);
         let answered = preflight.is_some();
         let Some(selected) = preflight.or_else(|| scope.routes.select(&head)) else {
             return fail(watch, StatusCode::NOT_FOUND, "no_route");
         };
         let rule = Arc::clone(&selected.rule);
+        scope.routes.hide_logins(&rule, &mut head);
         let mut guarded = Vec::new();
         if let ClientAddressSource::Single(name) = &options.client_addr.header {
             guarded.push(name.clone());
@@ -538,7 +568,6 @@ impl Proxy {
         };
         watch.routed(head.client, || opened.observer());
         let state = body.state();
-        let memory = self.memory_of(options.client_memory_percent, head.client);
         let inspected = opened.run(body, body_mode, &memory);
         let approved = match by(deadline, inspected).await {
             Some(Ok(approved)) => approved,
@@ -685,7 +714,7 @@ impl Proxy {
                 messages = Some(Messages {
                     options: sizes,
                     hook,
-                    budget: Arc::new(self.memory_of(options.client_memory_percent, head.client)),
+                    budget: Arc::new(memory.clone()),
                 });
             }
         }
@@ -697,6 +726,8 @@ impl Proxy {
             shape,
             write_stall: options.timeouts.write_stall(),
             cookies,
+            memory: &memory,
+            held,
         };
         let lookup = options.cache.as_ref().zip(rule.cache.as_ref());
         let lookup = lookup.and_then(|(cache, rule)| {
@@ -707,7 +738,7 @@ impl Proxy {
             return way.deliver(self, reply, ending).await;
         }
         if !rule.mirrors.is_empty() {
-            mirror::start(&self.0, &selected, &mut outgoing);
+            mirror::start(&self.0, &selected, &mut outgoing, &memory);
         }
         let upstream = &self.0.upstream;
         let sent = upstream.send(
@@ -782,7 +813,7 @@ impl Proxy {
                     body: ReplyBody::full(Bytes::new()),
                 };
                 match self
-                    .inspect_response(options, head.client, &ending, reply)
+                    .inspect_response(options, &memory, &ending, reply)
                     .await
                 {
                     Ok(reply) => *response.headers_mut() = reply.headers,
@@ -799,6 +830,7 @@ impl Proxy {
                     ending,
                     idle: stream_idle,
                     messages,
+                    _held: way.held.take(),
                 };
                 Outcome::Tunnel(response, tunnel)
             }
@@ -810,6 +842,17 @@ impl Proxy {
                     || parts.version == Version::HTTP_2
                     || parts.headers.contains_key(header::TRANSFER_ENCODING);
                 clean_response(&mut parts.headers);
+                // Of an HTTP/1.1 connection the caller has reserved this already.
+                let waits = match head.version {
+                    Version::HTTP_2 | Version::HTTP_3 => body.read_ahead(),
+                    _ => 0,
+                };
+                let Some(ahead) = memory.try_reserve(waits) else {
+                    watch.note("no_memory");
+                    ending.set(RequestEnd::GatewayError);
+                    let response = shape.status(StatusCode::SERVICE_UNAVAILABLE);
+                    return Outcome::Reply(finish(response, ending));
+                };
                 let mut reply = Reply {
                     status: parts.status,
                     headers: parts.headers,
@@ -817,11 +860,12 @@ impl Proxy {
                     head_only: shape.head_only,
                     body: ReplyBody::backend(body, stream_idle, deadline),
                 };
+                reply.body.held.push(ahead);
                 if let Some(cache) = &options.cache {
                     cache::invalidate(cache, &head, reply.status);
                 }
                 if let Some(lookup) = lookup {
-                    lookup.fill(&mut reply, delimited, &self.0.budget);
+                    lookup.fill(&mut reply, delimited, &memory);
                 }
                 way.deliver(self, reply, ending).await
             }
@@ -831,7 +875,7 @@ impl Proxy {
     async fn inspect_response(
         &self,
         options: &ListenerOptions,
-        client: IpAddr,
+        memory: &ClientMemory,
         ending: &Ending,
         reply: Reply,
     ) -> Result<Reply, Refused> {
@@ -840,12 +884,11 @@ impl Proxy {
         let Some(on_failure) = wants(session, timeout, |i| i.response()).await? else {
             return Ok(reply);
         };
-        let memory = self.memory_of(options.client_memory_percent, client);
         let inspecting = Inspecting {
             session,
             timeout,
             on_failure,
-            budget: &memory,
+            budget: memory,
         };
         inspecting.run(reply).await
     }
@@ -861,6 +904,9 @@ struct Way<'a> {
     write_stall: Duration,
     /// Cookies of the proxy itself.
     cookies: Vec<HeaderValue>,
+    memory: &'a ClientMemory,
+    /// Memory of the exchange as a whole.
+    held: Option<Reservation>,
 }
 
 impl Way<'_> {
@@ -877,9 +923,9 @@ impl Way<'_> {
     }
 
     /// Inspects a response and applies the rule to it.
-    async fn deliver(&self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
+    async fn deliver(mut self, proxy: &Proxy, reply: Reply, mut ending: Ending) -> Outcome {
         let rule = &self.selected.rule;
-        let inspected = proxy.inspect_response(self.options, self.head.client, &ending, reply);
+        let inspected = proxy.inspect_response(self.options, self.memory, &ending, reply);
         let mut reply = match inspected.await {
             Ok(reply) => reply,
             Err(refused) => {
@@ -895,13 +941,14 @@ impl Way<'_> {
             cors.apply(request, &mut reply.headers);
         }
         if let Some(compression) = &rule.compression {
-            compression.apply(&self.head.method, request, &mut reply, proxy.budget());
+            compression.apply(&self.head.method, request, &mut reply, self.memory);
         }
         if let Some(length) = reply.length.filter(|_| self.shape.head_only) {
             reply.headers.insert(header::CONTENT_LENGTH, length.into());
         }
         self.add_cookies(&mut reply.headers);
         reply.body.stall = Some(self.write_stall);
+        reply.body.held.extend(self.held.take());
         let mut response = Response::new(reply.body.ending(Some(ending)));
         *response.status_mut() = reply.status;
         *response.headers_mut() = reply.headers;

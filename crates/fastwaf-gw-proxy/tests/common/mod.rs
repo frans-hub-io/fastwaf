@@ -90,7 +90,7 @@ pub fn source_rule(name: &str, not: &[&str], asns: &[u32], block: bool) -> Sourc
     }
 }
 
-fn start_proxy_with(waf: fastwaf_gw_proxy::WafOptions) -> (Proxy, AuditLog) {
+pub fn start_proxy_with(waf: fastwaf_gw_proxy::WafOptions) -> (Proxy, AuditLog) {
     let log: AuditLog = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&log);
     let proxy = Proxy::new(ProxyOptions {

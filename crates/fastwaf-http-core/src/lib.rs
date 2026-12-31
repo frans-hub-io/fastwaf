@@ -89,8 +89,8 @@ pub use response::{
     ResponseTrailersDecision,
 };
 pub use routes::{
-    BackendTarget, BodyMode, Filter, MatchSpec, PathMatch, PathModifier, Redirect, RouteError,
-    RouteSpec, RouteTable, RuleSpec, RuleTimeouts, StringMatch, WeightedBackend,
+    BackendTarget, BodyMode, Filter, LoginCookies, MatchSpec, PathMatch, PathModifier, Redirect,
+    RouteError, RouteSpec, RouteTable, RuleSpec, RuleTimeouts, StringMatch, WeightedBackend,
 };
 pub use scopes::{HostScope, ScopeError};
 pub use upstream::{

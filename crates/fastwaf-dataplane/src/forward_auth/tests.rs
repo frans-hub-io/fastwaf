@@ -124,6 +124,27 @@ async fn external_auth_path_suffix_ignores_forwarded_uri() {
 }
 
 #[tokio::test]
+async fn external_auth_checks_the_start_page_and_a_cut_body() {
+    let (shared, _) = setup(FailureMode::FailClosed);
+    let addr = serve(shared).await;
+    let call = |rest: &str, extra: &str, body: &str| {
+        let n = body.len();
+        format!(
+            "POST /v1/check/demo/ea{rest} HTTP/1.1\r\nHost: www.example.com\r\nConnection: close\r\nContent-Type: text/plain\r\n{extra}Content-Length: {n}\r\n\r\n"
+        )
+    };
+    for (rest, status) in [("/", 200), ("/?q=1", 200), ("/?q=1%27%20or%201%3D1--", 403)] {
+        let (got, _, _) = http(addr, &call(rest, "", ""), b"").await;
+        assert_eq!(got, status, "{rest}");
+    }
+    for (value, status) in [("false", 200), ("true", 413)] {
+        let extra = format!("X-Envoy-Auth-Partial-Body: {value}\r\n");
+        let (got, _, _) = http(addr, &call("/a", &extra, "abc"), b"abc").await;
+        assert_eq!(got, status, "{value}");
+    }
+}
+
+#[tokio::test]
 async fn oversize_body_and_no_snapshot() {
     let (shared, _) = setup(FailureMode::FailClosed);
     let mut cfg = shared.cfg.clone();

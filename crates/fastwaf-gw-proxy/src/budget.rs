@@ -70,6 +70,9 @@ pub fn pod_budget(pod_bytes: Option<u64>, memory_limit: Option<u64>) -> u64 {
         .unwrap_or(DEFAULT_POD_BUDGET)
 }
 
+/// From this share of the limit on, the budget is short.
+const SHORT_PERCENT: u64 = 85;
+
 /// Bytes held by each source; sources without any have no entry.
 type Sources = Mutex<HashMap<IpAddr, u64>>;
 
@@ -197,6 +200,20 @@ impl Budget {
         percent: u8,
         bytes: u64,
     ) -> Option<SourceReservation> {
+        // From here on, dropping it gives the bytes of the source back.
+        let mut r = self.count_for(ip, percent, bytes)?;
+        r._pod = Some(self.try_reserve(bytes)?);
+        Some(r)
+    }
+
+    /// Counts bytes for the source of `ip` that something else has reserved from the budget
+    /// already: `None` when the source would then hold more than `percent` of the limit.
+    pub fn count_for(
+        self: &Arc<Self>,
+        ip: IpAddr,
+        percent: u8,
+        bytes: u64,
+    ) -> Option<SourceReservation> {
         let source = source_key(ip);
         let most = self.limit() / 100 * u64::from(percent);
         {
@@ -205,15 +222,19 @@ impl Budget {
             let next = before.checked_add(bytes).filter(|n| *n <= most)?;
             held.insert(source, next);
         }
-        // From here on, dropping it gives the bytes of the source back.
-        let mut r = SourceReservation {
+        Some(SourceReservation {
             budget: Arc::clone(self),
             source,
             bytes,
             _pod: None,
-        };
-        r._pod = Some(self.try_reserve(bytes)?);
-        Some(r)
+        })
+    }
+
+    /// Whether the budget is nearly spent, counts as spent, or somebody waits for a part of it.
+    pub fn is_short(&self) -> bool {
+        self.waiting.load(Ordering::Acquire) > 0
+            || self.ceiling.load(Ordering::Acquire) != u64::MAX
+            || self.used() >= self.limit() / 100 * SHORT_PERCENT
     }
 
     fn shard(&self, source: IpAddr) -> MutexGuard<'_, HashMap<IpAddr, u64>> {
@@ -348,6 +369,27 @@ mod tests {
         assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 250).is_some());
         let sources: usize = b.sources.iter().map(|s| s.lock().unwrap().len()).sum();
         assert_eq!(sources, 2);
+    }
+
+    #[test]
+    fn bytes_counted_for_a_source_take_its_share_only() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let b = Budget::new(1000);
+        let counted = b.count_for(ip("203.0.113.1"), 25, 200).unwrap();
+        assert_eq!(b.used(), 0);
+        assert!(b.count_for(ip("203.0.113.1"), 25, 51).is_none());
+        assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 51).is_none());
+        assert!(b.try_reserve_for(ip("203.0.113.2"), 25, 250).is_some());
+        drop(counted);
+        assert!(b.try_reserve_for(ip("203.0.113.1"), 25, 250).is_some());
+        assert!(!b.is_short());
+        let held = b.try_reserve(850).unwrap();
+        assert!(b.is_short());
+        drop(held);
+        b.hold(0);
+        assert!(b.is_short());
+        b.release_hold();
+        assert!(!b.is_short());
     }
 
     #[cfg(target_os = "linux")]

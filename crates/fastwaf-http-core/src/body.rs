@@ -19,7 +19,7 @@ use tokio_util::sync::WaitForCancellationFutureOwned;
 use crate::framing::{Reject, forbidden_trailer, imitates_header};
 use crate::h1::Shared;
 use crate::http3::RequestBody;
-use crate::inspect::{Ending, Gated, Refused, RequestEnd};
+use crate::inspect::{Ending, Gated, MemoryBudget, Refused, RequestEnd, Reservation};
 use crate::mirror::Tap;
 use crate::upstream::BackendBody;
 
@@ -108,6 +108,78 @@ impl IdleTimer {
 
     pub(crate) fn reset(&mut self) {
         self.0 = None;
+    }
+}
+
+/// The least a client takes of its responses while memory is short.
+const SLOWEST: u64 = 1024;
+
+/// How long a client may take nothing of what waits for it. While memory is short that is a
+/// third of the usual time, and over the whole of it the client has to take [`SLOWEST`] bytes
+/// per second.
+pub(crate) struct Stall {
+    limit: Duration,
+    budget: Arc<dyn MemoryBudget>,
+    timer: IdleTimer,
+    since: Option<Instant>,
+    /// Time spent waiting for the client, and what it took meanwhile.
+    waited: Duration,
+    taken: u64,
+}
+
+impl Stall {
+    pub(crate) fn new(limit: Duration, budget: Arc<dyn MemoryBudget>) -> Self {
+        Stall {
+            limit,
+            budget,
+            timer: IdleTimer::default(),
+            since: None,
+            waited: Duration::ZERO,
+            taken: 0,
+        }
+    }
+
+    /// The client took `bytes`.
+    pub(crate) fn progress(&mut self, bytes: usize) {
+        self.taken = self.taken.saturating_add(bytes as u64);
+        if let Some(since) = self.since.take() {
+            self.timer.reset();
+            self.waited += since.elapsed();
+            if self.waited >= self.limit && !self.is_too_slow(self.waited) {
+                self.waited = Duration::ZERO;
+                self.taken = 0;
+            }
+        }
+    }
+
+    fn is_too_slow(&self, waited: Duration) -> bool {
+        waited >= self.limit && self.taken / SLOWEST < waited.as_secs()
+    }
+
+    /// Ready when the client has to go. Called while it takes nothing.
+    pub(crate) fn poll_expired(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let early = self.limit / 3;
+        let since = *self.since.get_or_insert_with(Instant::now);
+        loop {
+            let now = since.elapsed();
+            if now >= self.limit {
+                return Poll::Ready(());
+            }
+            let slow = now >= early || self.is_too_slow(self.waited + now);
+            if slow && self.budget.is_short() {
+                return Poll::Ready(());
+            }
+            let next = if now < early {
+                early - now
+            } else {
+                (self.limit - now).min(early / 10)
+            };
+            ready!(
+                self.timer
+                    .poll_expired(cx, next.max(Duration::from_millis(1)))
+            );
+            self.timer.reset();
+        }
     }
 }
 
@@ -440,6 +512,8 @@ pub(crate) struct ReplyBody {
     pub(crate) stall: Option<Duration>,
     /// Released when the exchange is over.
     pub(crate) in_flight: Option<InFlight>,
+    /// Memory that the exchange takes until then.
+    pub(crate) held: Vec<Reservation>,
 }
 
 /// Runs a callback on drop: tells the connection that a response is finished.
@@ -496,6 +570,7 @@ impl ReplyBody {
             ending: None,
             stall: None,
             in_flight: None,
+            held: Vec::new(),
         }
     }
 
@@ -588,4 +663,63 @@ fn clean_trailers(mut trailers: HeaderMap) -> HeaderMap {
         trailers.remove(name);
     }
     trailers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Budget(AtomicBool);
+
+    impl MemoryBudget for Budget {
+        fn try_reserve(&self, _: u64) -> Option<Reservation> {
+            Some(Box::new(()))
+        }
+
+        fn is_short(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Seconds until a client that takes `bytes` every `pause` has to go, 200 at most.
+    async fn patience(short: bool, bytes: usize, pause: Duration) -> u64 {
+        let budget = Arc::new(Budget(AtomicBool::new(short)));
+        let mut stall = Stall::new(Duration::from_secs(30), budget);
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(200) {
+            let expired = std::future::poll_fn(|cx| stall.poll_expired(cx));
+            if tokio::time::timeout(pause, expired).await.is_ok() {
+                break;
+            }
+            stall.progress(bytes);
+        }
+        start.elapsed().as_secs().min(200)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_takes_nothing_goes_earlier_while_memory_is_short() {
+        let never = Duration::from_secs(1000);
+        assert_eq!(patience(false, 0, never).await, 30);
+        assert_eq!(patience(true, 0, never).await, 10);
+        // Slow, but it takes something.
+        let second = Duration::from_secs(1);
+        assert_eq!(patience(true, 4096, second).await, 200);
+        assert_eq!(patience(true, 40_000, Duration::from_secs(9)).await, 200);
+        assert_eq!(patience(false, 1, second).await, 200);
+        let trickle = patience(true, 1, second).await;
+        assert!((30..=31).contains(&trickle), "{trickle}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn memory_that_gets_short_while_a_client_waits_counts() {
+        let budget = Arc::new(Budget(AtomicBool::new(false)));
+        let mut stall = Stall::new(Duration::from_secs(30), budget.clone());
+        let start = Instant::now();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(15)).await;
+            budget.0.store(true, Ordering::SeqCst);
+        });
+        std::future::poll_fn(|cx| stall.poll_expired(cx)).await;
+        assert!((15..=16).contains(&start.elapsed().as_secs()));
+    }
 }

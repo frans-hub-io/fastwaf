@@ -16,6 +16,10 @@ use crate::metrics::{AdapterLabels, KindLabels};
 /// step blocks.
 pub type ResponseStep = (Step, ResponseChanges);
 
+/// The most that one part of a streamed body may become for a gateway that takes a single
+/// answer for each part.
+const MAX_JOINED: usize = 4 * 1024 * 1024;
+
 /// Content codings the engine decodes.
 const DECODABLE: [&[u8]; 4] = [b"gzip", b"x-gzip", b"deflate", b"br"];
 
@@ -43,6 +47,14 @@ fn decodable_encodings(headers: &HeaderList) -> Vec<u8> {
 }
 
 impl Exchange {
+    /// Bytes the engine keeps of the request body until its next part.
+    pub fn request_held(&self) -> u64 {
+        match &self.slot {
+            Slot::Idle(tx) => tx.request_held(),
+            _ => 0,
+        }
+    }
+
     /// Whether the policy inspects the response of this request.
     pub fn wants_response(&self) -> bool {
         self.verdict
@@ -92,9 +104,44 @@ impl Exchange {
         (step, changes)
     }
 
-    /// A response body part; `last_delivery` as for the request. Large parts run on the
-    /// blocking pool.
+    /// A response body part with all it became, for a gateway that takes a single answer for
+    /// each part. A part that becomes more than [`MAX_JOINED`] is treated as one over
+    /// `maxRatio`.
     pub async fn response_body(
+        &mut self,
+        data: impl AsRef<[u8]> + Send + 'static,
+        end_of_stream: bool,
+        last_delivery: bool,
+        deadline: Instant,
+    ) -> ResponseStep {
+        let (mut step, mut changes) = self
+            .response_piece(data, end_of_stream, last_delivery, deadline)
+            .await;
+        if !changes.more {
+            return (step, changes);
+        }
+        let mut joined = changes.body.take().unwrap_or_default().to_vec();
+        while changes.more {
+            let too_far = joined.len() > MAX_JOINED;
+            let set = std::mem::take(&mut changes.set_headers);
+            let remove = std::mem::take(&mut changes.remove_headers);
+            (step, changes) = self
+                .response_piece(Vec::new(), false, too_far, deadline)
+                .await;
+            changes.set_headers.splice(0..0, set);
+            changes.remove_headers.splice(0..0, remove);
+            if matches!(&step, Step::Done(v) if v.action == Action::Block) {
+                return (step, changes);
+            }
+            joined.extend_from_slice(&changes.body.take().unwrap_or_default());
+        }
+        changes.body = Some(joined.into());
+        (step, changes)
+    }
+
+    /// A response body part; `last_delivery` as for the request. Large parts run on the
+    /// blocking pool. After [`ResponseChanges::more`] an empty part gives the next piece.
+    pub async fn response_piece(
         &mut self,
         data: impl AsRef<[u8]> + Send + 'static,
         end_of_stream: bool,
@@ -286,3 +333,6 @@ mod tests {
         assert_eq!(enc(&["zstd, gzip;q=0.5", "BR"]), "gzip;q=0.5, BR");
     }
 }
+
+#[cfg(test)]
+mod event_tests;

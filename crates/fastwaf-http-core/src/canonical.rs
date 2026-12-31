@@ -10,7 +10,7 @@ use http::{Method, Version};
 
 use crate::client_addr::{self, ClientAddrOptions, ClientAddressSource, ClientSource};
 use crate::framing::{Reject, te_trailers, tokens};
-use crate::headers::{is_reserved, strip_hop_by_hop};
+use crate::headers::{ORIGINAL_REQUEST, is_reserved, strip_hop_by_hop};
 use crate::jwt::Authentication;
 use crate::path::{PathOptions, clean_query, normalize_path};
 
@@ -329,7 +329,9 @@ pub(crate) fn canonicalize(
         }
         let forwarded: Vec<HeaderName> = headers
             .keys()
-            .filter(|n| n.as_str().starts_with("x-forwarded-"))
+            .filter(|n| {
+                n.as_str().starts_with("x-forwarded-") || ORIGINAL_REQUEST.contains(&n.as_str())
+            })
             .cloned()
             .collect();
         for name in forwarded {
@@ -379,6 +381,7 @@ fn drop_lookalikes(headers: &mut HeaderMap, source: &ClientAddressSource) {
                 name.starts_with("x-forwarded-")
                     || name.starts_with("x-fastwaf-")
                     || matches!(name.as_str(), "x-real-ip" | "x-request-id")
+                    || ORIGINAL_REQUEST.contains(&name.as_str())
                     || matches!(source, ClientAddressSource::Single(s) if *s != n.as_str()
                         && s.as_str().replace('_', "-") == name)
                     || HeaderName::from_bytes(name.as_bytes()).is_ok_and(|n| is_reserved(&n))
@@ -509,6 +512,15 @@ mod tests {
         let chain = &head.headers[&X_FORWARDED_FOR];
         assert_eq!(chain, "203.0.113.9, 198.51.100.1");
 
+        let original: &[(&str, &[u8])] = &[
+            ("x-forwarded-for", b"203.0.113.9"),
+            ("x-original-url", b"/a"),
+            ("x_original_url", b"/b"),
+        ];
+        let head = with(ClientAddressSource::XForwardedFor, original).unwrap();
+        assert_eq!(head.header("x-original-url"), Some("/a"));
+        assert!(!head.headers.contains_key("x_original_url"));
+
         let own = || ClientAddressSource::Single(HeaderName::from_static("x-client"));
         let address = ("x-client", &b"203.0.113.9"[..]);
         assert!(with(own(), &[address, ("connection", b"close")]).is_ok());
@@ -565,6 +577,10 @@ mod tests {
                 ("x-forwarded_user", "admin"),
                 ("content_length", "9"),
                 ("x_request_id", "forged"),
+                ("x-original-url", "/other"),
+                ("x_original_url", "/other"),
+                ("x-rewrite-url", "/other"),
+                ("x-original-host", "other.example"),
             ],
         )
         .unwrap();

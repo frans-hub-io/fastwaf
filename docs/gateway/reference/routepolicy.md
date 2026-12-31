@@ -24,6 +24,25 @@ authentication, session affinity, compression, caching and limits for WebSocket 
 
 A rule whose policy cannot be applied answers 500. It is never served without the authentication the policy asks for.
 
+### Authentication for one path only
+
+A policy with `sectionName` protects the requests that its rule matches, and no others. The proxy matches a path as the
+Gateway API describes. It decodes `%XX`, removes dot segments and merges slashes first, and then compares exactly:
+
+| Path of the request, with a rule for `/admin` and one for `/` | Rule |
+|---|---|
+| `/admin`, `/admin/users`, `//admin`, `/%61dmin`, `/shop/../admin` | `/admin` |
+| `/Admin`, `/ADMIN/users`, `/admin;v=1`, `/admin.`, `/administrator` | `/` |
+
+Some servers ignore letter case or what follows a `;`, and serve the second line like the first. The same goes for a rule
+that matches a `method`: `delete` is not `DELETE`. So when the rule beside it leads to the same backend:
+
+- Put the authentication on the whole route, with a policy without `sectionName`. This is the safe choice, because every
+  spelling then needs it. A policy of a rule can replace that authentication, not remove it.
+- If some paths have to stay open, put them in an `HTTPRoute` of their own that names exactly those paths, and
+  protect the route with `/`. What nobody thought of then falls on the protected side.
+- Let the backend check for itself who may use its administration.
+
 ## spec
 
 | Field | Default | Description |
@@ -84,7 +103,7 @@ browsers accept only over HTTPS, so the route must be on an `HTTPS` listener.
 | `cookieName` | `fastwaf-session` | |
 | `callbackPath`, `logoutPath` | `/oauth2/callback`, `/oauth2/logout` | |
 | `afterLogoutUrl` | | where the browser goes after the logout |
-| `sessionDuration` | `8h` | `1m` to `720h`, whole seconds |
+| `sessionDuration` | `8h` | the time until the next login, `1m` to `720h`, whole seconds |
 | `claimHeaders`, `forwardAccessToken` | | as for tokens; the access token goes in `Authorization` |
 
 Register `https://<host><callbackPath>` at the provider. A rule of the route with the same login must match `GET` of both
@@ -97,6 +116,16 @@ head -c 32 /dev/urandom > cookie-key
 kubectl -n shop create secret generic shop-login --type=fastwaf.franshub.io/oidc \
   --from-file=client-secret=./client-secret --from-file=cookie-key=./cookie-key
 ```
+
+Rules with the same `issuer`, `clientId` and Secret accept each other's sessions. Each of them accepts a session only for
+its own `sessionDuration` since the login.
+
+No backend gets the cookies of a login. The proxy also removes them from requests to the other rules, with or without
+authentication, of every HTTP and HTTPS listener of the Gateway that serves the hostname.
+
+The session is in the cookie alone, and the proxy keeps no list of them. A logout removes the cookie from the browser and
+ends the session at the provider; a copy of the cookie works until the access token has to be renewed and the provider
+refuses that, at the longest for `sessionDuration`. For sensitive applications choose a short one.
 
 To change the cookie key without ending the sessions, keep the old one as `cookie-key-previous` for as long as
 `sessionDuration`.
@@ -123,7 +152,10 @@ kubectl -n shop create secret generic shop-users --type=fastwaf.franshub.io/basi
 ```
 
 Checking a password takes time on purpose. When too many wait for that, the proxy answers 503 with `Retry-After`. To
-limit how often a client may fail, use [login protection](../../guides/login-protection.md) or a rate limit.
+limit how often a client may fail, use [login protection](../../guides/login-protection.md) or a rate limit. Every route with
+`basic` that the internet can reach should have a rate limit for each client address: without it, one client that keeps
+sending wrong passwords can make others wait for their first login, or get the 503. Users whose password was checked
+recently are not affected.
 
 ## Authentication by your own service
 

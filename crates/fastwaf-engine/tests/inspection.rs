@@ -1874,12 +1874,6 @@ fn xml_text_and_attribute_values_reach_signatures() {
         "XML names are not body.names (CRS ARGS_NAMES): {:?}",
         o.rules()
     );
-    assert!(
-        o.tx.body_free_text()
-            .names()
-            .any(|n| n.value() == "java.lang.Runtime" && n.pointer() == "/r/java.lang.Runtime"),
-        "names stay available in the free-text set"
-    );
 }
 
 #[test]

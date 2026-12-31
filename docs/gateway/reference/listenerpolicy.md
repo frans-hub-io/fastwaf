@@ -86,10 +86,10 @@ allow more.
 | `denyCIDRs` | []string | `[]` | maxItems 64; CIDRs | Sources refused right after accept (`denied`); checked before `allowCIDRs`. |
 | `sourceRules` | []object | none | maxItems 16; unique names | [Rules on the country and network](#rules-on-the-country-and-network) of the client. |
 | `idleTimeout` | duration | `10m` | `1s` to `24h` | A TCP or TLS connection with no byte in either direction for this long is closed (`idle`). An MQTT session gets at least 1.5 × its Keep Alive. On a [full listener](../operations/limits.md#full-listeners), a connection may make room for a new one after half of this time, at most 90 seconds, and after 10 seconds when the listener stays full. |
-| `writeStallTimeout` | duration | `30s` | `1s` to `10m` | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time. |
+| `writeStallTimeout` | duration | `30s` | `1s` to `10m` | A connection whose queued bytes make no write progress for this long is closed (`stalled`). An HTTP response the client takes nothing of ends after the same time, and [earlier when memory is short](../operations/limits.md#memory). |
 | `maxSilentConnectionsPerSource` | integer | `16` | 1 to 1 000 000 | A source (IPv4 address or IPv6 /64) keeps at most this many silent connections (no byte in either direction yet) per listener and proxy pod. A new connection beyond it closes the source's oldest silent connection once that one has been silent for 2 seconds (`evicted`). Raise it when many clients reach the Gateway from one address, for example behind a NAT or a load balancer that does not keep the client address. |
-| `maxMemoryPercentPerSource` | integer | `25` | 1 to 100 | Percent of the pod's [memory budget](../operations/limits.md#memory) that the HTTP requests of one client (IPv4 address or IPv6 /64) may hold: bodies, HTTP/2 and HTTP/3 streams, and WebSocket messages. A request that needs more gets 503. 100 sets no limit. |
-| `socketBufferBytes` | integer | `32768` | 4096 to 4 194 304 | `SO_SNDBUF` and `SO_RCVBUF` the proxy asks for on the listener's accepted client sockets and its upstream TCP sockets, and `SO_RCVBUF` on the upstream sockets of UDP sessions. The kernel doubles the value (the default gives 64 KiB per buffer). Kernel buffers are bounded, not reserved from the pod memory budget. |
+| `maxMemoryPercentPerSource` | integer | `25` | 1 to 100 | Percent of the pod's [memory budget](../operations/limits.md#memory) that one client (IPv4 address or IPv6 /64) of an HTTP or HTTPS listener may hold: connections, bodies, HTTP/2 and HTTP/3 streams, responses it has not read, and WebSocket messages. A request that needs more gets 503, and a new connection is closed. 100 sets no limit. |
+| `socketBufferBytes` | integer | `32768` | 4096 to 4 194 304 | `SO_SNDBUF` and `SO_RCVBUF` the proxy asks for on the listener's accepted client sockets and on the upstream sockets of TCP and TLS routes, and `SO_RCVBUF` on those of UDP sessions. Connections to HTTP backends serve all listeners and have the value of the chart. The kernel doubles the value (the default gives 64 KiB per buffer). Kernel buffers are bounded, not reserved from the pod memory budget. |
 
 `allowCIDRs`, `denyCIDRs` and `connectionRatePerSource` also apply to UDP listeners (per new session). A change to
 `allowCIDRs`, `denyCIDRs` or `sourceRules` also closes open connections whose source is refused now (see
@@ -141,7 +141,7 @@ limits:
 | `timeouts.requestHeader` | duration | `10s` | `1ms` to `24h` | From the first byte of a request to the end of its header fields. |
 | `timeouts.bodyIdle` | duration | `30s` | `1ms` to `24h` | The longest pause while a request body is read. |
 | `timeouts.keepAlive` | duration | `1m` | `1ms` to `24h` | A connection without a request in progress is closed after this long. |
-| `timeouts.request` | duration | `0s` | `0s` to `24h` | The whole request, for rules without `timeouts.request`; `0s` is no limit. |
+| `timeouts.request` | duration | `0s` | `0s` to `24h` | The whole request, for rules without `timeouts.request`; `0s` is no limit. Set one when clients on the internet may send bodies, see [below](#a-limit-for-the-whole-request). |
 | `timeouts.backendRequest` | duration | `0s` | at most `request`, unless that is `0s` | One request to a backend, for rules without `timeouts.backendRequest`; `0s` is no limit. |
 | `http2.maxConcurrentStreams` | integer | `100` | 1 to 1000 | Open streams per connection. |
 | `http2.streamWindowBytes` | integer | `65535` | 65 535 to 16 777 216 | Receive window of one stream. |
@@ -197,6 +197,14 @@ Without `trustedProxies`, the client address is the peer of the connection and n
 | `header` | string | none | `None`, `XForwardedFor`, `Forwarded`, `XRealIp`, `Custom`; needs `trustedProxies` | Request header with the client address. `None` on a listener undoes the setting of the Gateway. |
 | `customHeader` | string | | required with `Custom`, not allowed otherwise | Header name. |
 | `trustedHops` | integer | `0` | 0 to 16; needs `header` | Hops trusted by position, counting the peer as the first. |
+
+## A limit for the whole request
+
+`timeouts.bodyIdle` ends a request whose body has stopped, not one whose body arrives very slowly. By default nothing
+limits how long the whole request may take, because only you know your longest upload, download or stream. Set
+`timeouts.request` to a little more than that, for example `5m`, and give the few rules that need longer, such as those for
+WebSocket, server-sent events, gRPC streams or large files, their own `timeouts.request` in the `HTTPRoute`. Until then the
+number of connections of a client is what limits such requests: `maxConnectionsPerSource`, and `maxConnections` for all.
 
 ## Several listeners on one port
 

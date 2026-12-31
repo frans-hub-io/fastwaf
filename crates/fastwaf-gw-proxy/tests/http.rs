@@ -1,23 +1,21 @@
 //! HTTP and HTTPS listeners end to end: gateway snapshots in, real sockets, the real WAF engine.
 
 mod common;
+#[path = "common/site.rs"]
+mod site;
 
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
-use fastwaf_core::{Digest, RouteKind};
+use fastwaf_core::Digest;
+use fastwaf_gw_model::RouteId;
 use fastwaf_gw_model::http::*;
 use fastwaf_gw_model::ir::*;
-use fastwaf_gw_model::{ListenerId, RouteId};
 use fastwaf_http_core::http3_client::Client;
-use fastwaf_ir::{
-    BindingTableIr, ExtensionIr, ExtensionRef, PolicyIr, RouteBindingIr, SettingsIr, TestModeIr,
-    UnmappedAction, UnmappedBindingIr, to_canonical_vec,
-};
-use fastwaf_snapshot::{Manifest, ObjectKind};
+use fastwaf_ir::ExtensionIr;
+use site::Site;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -60,158 +58,6 @@ async fn web_with(name: &'static str, headers: &'static str) -> (SocketAddr, See
         }
     });
     (addr, seen)
-}
-
-struct Site {
-    world: World,
-    /// The policy names a rule set that is not in the snapshot.
-    broken: bool,
-    bound: Vec<&'static str>,
-    extensions: Vec<ExtensionIr>,
-}
-
-impl Site {
-    fn new() -> Self {
-        Site {
-            world: World::new(),
-            broken: false,
-            bound: Vec::new(),
-            extensions: Vec::new(),
-        }
-    }
-
-    fn http_listener(&mut self, id: u32, port: u16, protocol: L4Protocol, host: Option<&str>) {
-        let l = self.world.listener(id, &format!("l{id}"), port, protocol);
-        l.hostname = host.map(str::to_owned);
-        l.http = Some(HttpListenerIr::default());
-    }
-
-    /// A route `name` for every path on `listener`, with a policy.
-    fn route(&mut self, id: u32, name: &'static str, listener: u32, host: &str, to: SocketAddr) {
-        let endpoints = self.world.endpoints(name, to);
-        self.world.http_routes.retain(|r| r.id != RouteId(id));
-        self.world.http_routes.push(HttpRouteIr {
-            id: RouteId(id),
-            kind: RouteKindIr::Http,
-            namespace: "shop".into(),
-            name: name.into(),
-            attachments: vec![HttpAttachmentIr {
-                listener: ListenerId(listener),
-                hostnames: vec![host.into()],
-            }],
-            rules: vec![HttpRuleIr {
-                index: 0,
-                name: None,
-                matches: vec![HttpMatchIr {
-                    path: HttpPathIr::Prefix { value: "/".into() },
-                    method: None,
-                    headers: vec![],
-                    query: vec![],
-                }],
-                request_headers: None,
-                response_headers: None,
-                rewrite: None,
-                timeouts: RuleTimeoutsIr::default(),
-                connect_retries: None,
-                features: None,
-                action: HttpActionIr::Forward {
-                    backends: vec![HttpBackendIr {
-                        weight: 1,
-                        target: HttpTargetIr::Service {
-                            endpoints,
-                            protocol: AppProtocolIr::Http1,
-                            tls: None,
-                        },
-                    }],
-                },
-            }],
-        });
-        self.world.http_routes.sort_by_key(|r| r.id);
-        if !self.bound.contains(&name) {
-            self.bound.push(name);
-        }
-    }
-
-    /// The optional features of the only rule of route `id`.
-    fn features(&mut self, id: u32) -> &mut RuleFeaturesIr {
-        let route = self
-            .world
-            .http_routes
-            .iter_mut()
-            .find(|r| r.id == RouteId(id));
-        route.unwrap().rules[0].features.get_or_insert_default()
-    }
-
-    /// Adds the WAF part: the base rules for every route in `bound`, nothing for others.
-    fn policies(&mut self) {
-        let b = &mut self.world.builder;
-        let mut add = |kind, bytes: Vec<u8>| b.add_waf(kind, bytes.into(), None).unwrap();
-        let rules = fastwaf_rules::load_rule_set_yaml(
-            fastwaf_rules::BASE_RULES_YAML.as_bytes(),
-            &fastwaf_rules::LoadLimits::default(),
-        )
-        .unwrap()
-        .rule_set;
-        let rules = add(ObjectKind::Ruleset, to_canonical_vec(&rules).unwrap());
-        let mut policy = PolicyIr::with_defaults(if self.broken {
-            Digest::from_bytes([7; 32])
-        } else {
-            rules
-        });
-        for e in &self.extensions {
-            let bytes = to_canonical_vec(e).unwrap().into();
-            let digest = b.add_waf(ObjectKind::Extension, bytes, Some(&e.plugin));
-            policy.extensions.push(ExtensionRef {
-                plugin: e.plugin.clone(),
-                digest: digest.unwrap(),
-            });
-        }
-        let mut add = |kind, bytes: Vec<u8>| b.add_waf(kind, bytes.into(), None).unwrap();
-        let policy = add(ObjectKind::Policy, to_canonical_vec(&policy).unwrap());
-        let mut names = self.bound.clone();
-        names.sort_unstable();
-        let bindings = BindingTableIr {
-            routes: names
-                .iter()
-                .map(|name| RouteBindingIr {
-                    kind: RouteKind::HttpRoute,
-                    namespace: "shop".into(),
-                    name: (*name).into(),
-                    rule: None,
-                    policy,
-                })
-                .collect(),
-            glue: vec![],
-            unmapped: UnmappedBindingIr {
-                action: UnmappedAction::FailClosed,
-                policy: None,
-            },
-        };
-        let settings = SettingsIr {
-            unmapped_action: UnmappedAction::FailClosed,
-            baseline_policy: policy,
-            allow_sample_permille: 0,
-            test_mode: TestModeIr::default(),
-            runtime: None,
-        };
-        self.world.settings.waf = Some(WafRefIr {
-            settings: add(ObjectKind::Settings, to_canonical_vec(&settings).unwrap()),
-            bindings: add(ObjectKind::Bindings, to_canonical_vec(&bindings).unwrap()),
-        });
-    }
-
-    fn seal(&mut self) -> (Manifest, HashMap<Digest, Arc<[u8]>>) {
-        let without_waf = self.world.builder.clone();
-        self.policies();
-        let sealed = self.world.seal();
-        self.world.builder = without_waf;
-        sealed
-    }
-
-    async fn apply(&mut self, proxy: &fastwaf_gw_proxy::Proxy) {
-        let (manifest, objects) = self.seal();
-        assert!(proxy.apply(&manifest, &objects).await.unwrap().is_empty());
-    }
 }
 
 /// Sends a request on an open connection and reads one answer with its `Content-Length`.
@@ -871,6 +717,30 @@ async fn a_login_sends_the_browser_to_the_provider() {
     assert!(raw.contains("https://id.example.com/authorize?"), "{raw}");
     assert!(raw.contains("client_id=shop") && !raw.contains("hidden"));
     assert!(seen.lock().unwrap().is_empty());
+
+    // Another port of the host has no login, and does not get its cookies either.
+    let plain = free_port();
+    site.http_listener(2, plain, L4Protocol::Http, None);
+    site.route(2, "open", 2, "a.example.com", to);
+    site.route(3, "elsewhere", 2, "b.example.com", to);
+    site.apply(&proxy).await;
+    for (host, cookies) in [
+        ("a.example.com", "cookie: mine=1\r\n"),
+        ("b.example.com", "cookie: mine=1; __host-session=x\r\n"),
+    ] {
+        let mut c = tokio::net::TcpStream::connect((LOCAL, plain))
+            .await
+            .unwrap();
+        let request = format!(
+            "GET / HTTP/1.1\r\nHost: {host}\r\nCookie: mine=1; __Host-session=x\r\nConnection: close\r\n\r\n"
+        );
+        c.write_all(request.as_bytes()).await.unwrap();
+        let mut raw = String::new();
+        let _ = tokio::time::timeout(Duration::from_secs(10), c.read_to_string(&mut raw)).await;
+        assert!(raw.starts_with("HTTP/1.1 200"), "{raw}");
+        let got = seen.lock().unwrap().pop().unwrap();
+        assert!(got.contains(cookies), "{got}");
+    }
 }
 
 #[tokio::test]

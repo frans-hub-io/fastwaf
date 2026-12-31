@@ -36,10 +36,13 @@ use rustls::{DigitallySignedStruct, DistinguishedName, ServerConfig, SignatureSc
 use tokio_util::sync::CancellationToken;
 
 use crate::Ctx;
-use crate::conn::{BindKey, CLIENT_CERT_EXPIRED, ConnInfo, ListenerState, SourceSlot, source_key};
+use crate::budget::SourceReservation;
+use crate::conn::{
+    BindKey, CLIENT_CERT_EXPIRED, ConnInfo, ListenerState, Refusal, SourceSlot, source_key,
+};
 use crate::listeners::{
     Admitted, CLOSE_GRACE, admit, client_cert_expired, close_at_expiry, first_on,
-    hold_peer_for_recheck, override_audit, refused_on, take_slot, unix_now,
+    hold_peer_for_recheck, override_audit, refuse, refused_on, take_slot, unix_now,
 };
 use crate::metrics::l2;
 use crate::mqtt::{ClientAuthState, PeerTls};
@@ -128,13 +131,18 @@ impl QuicAdmission for Door {
             } else {
                 0
             };
+        let limits = self.key.listeners(&snap).map(|l| &l.ir.limits);
+        let percent = limits.map(|l| l.memory_percent_per_source()).max();
+        // The core counts the windows and the streams.
+        let Some(share) = ctx.budget.count_for(ip, percent.unwrap_or(100), bytes) else {
+            refuse(ctx, &first.ir.name, ip, Refusal::Admission);
+            return refused;
+        };
         let Some(adm) = admit(ctx, &snap, slot, ctx.budget.try_reserve(bytes)) else {
             return refused;
         };
         // The name the client asks for comes later.
         let streams = http3().map(|h| h.max_concurrent_streams).min();
-        let limits = self.key.listeners(&snap).map(|l| &l.ir.limits);
-        let percent = limits.map(|l| l.memory_percent_per_source()).max();
         let options = Http3Options {
             handshake_timeout: Duration::from_millis(u64::from(tls.handshake_ms)),
             max_concurrent_streams: streams.unwrap_or(1),
@@ -157,6 +165,7 @@ impl QuicAdmission for Door {
             visit: Some(Visit {
                 ctx: Arc::clone(ctx),
                 adm,
+                _share: share,
                 label: "tls",
                 watch: None,
             }),
@@ -458,6 +467,7 @@ fn watch(ctx: &Arc<Ctx>, conn: &Arc<ConnInfo>, expires: Option<i64>) -> tokio::t
 struct Visit {
     ctx: Arc<Ctx>,
     adm: Admitted,
+    _share: SourceReservation,
     label: &'static str,
     watch: Option<tokio::task::AbortHandle>,
 }

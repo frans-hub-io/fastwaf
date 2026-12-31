@@ -2,11 +2,11 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
-use std::task::{Context, Poll, ready};
-use std::time::Duration;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Waker, ready};
 
-use bytes::{Bytes, BytesMut};
+use bytes::{Buf, Bytes, BytesMut};
 use h2::server::SendResponse;
 use h2::{Reason, RecvStream, SendStream};
 use http::header::{self, HeaderMap, HeaderValue};
@@ -18,11 +18,12 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::body::{ClientBody, IdleTimer, ReplyBody, Source};
+use crate::body::{ClientBody, ReplyBody, Source, Stall};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{HeadLimits, Reject, content_length, expects_continue, tokens};
+use crate::h1::within;
 use crate::headers::head_size;
-use crate::inspect::{MemoryBudget as _, Reservation};
+use crate::inspect::{ClientMemory, MemoryBudget as _, Reservation};
 use crate::proxy::{Listener, Outcome, Proxy};
 use crate::tunnel::Tunnel;
 use crate::websocket;
@@ -78,6 +79,166 @@ enum StreamEnd {
     Reset,
 }
 
+/// Frames of one response that wait at most.
+const MAX_QUEUED: usize = 256;
+/// A smaller piece is copied, so that it does not keep the buffer it was read into.
+const COPIED: usize = 4 * 1024;
+
+/// What a stream holds, until its last byte went to the client.
+struct Queue {
+    _held: Reservation,
+    frames: AtomicUsize,
+    waiting: Mutex<Option<Waker>>,
+}
+
+impl Queue {
+    fn new(held: Reservation) -> Arc<Self> {
+        Arc::new(Queue {
+            _held: held,
+            frames: AtomicUsize::new(0),
+            waiting: Mutex::default(),
+        })
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Option<Waker>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Ready while another frame may wait.
+    fn poll_room(&self, cx: &mut Context<'_>) -> Poll<()> {
+        let full = || self.frames.load(Ordering::Acquire) >= MAX_QUEUED;
+        if full() {
+            *self.waiting() = Some(cx.waker().clone());
+            if full() {
+                return Poll::Pending;
+            }
+        }
+        Poll::Ready(())
+    }
+}
+
+/// Response bytes on their way through the library, which keeps them until they are written.
+struct Piece {
+    data: Bytes,
+    queue: Arc<Queue>,
+}
+
+impl Piece {
+    fn new(data: Bytes, queue: &Arc<Queue>) -> Self {
+        queue.frames.fetch_add(1, Ordering::AcqRel);
+        Piece {
+            data: if data.len() < COPIED {
+                Bytes::copy_from_slice(&data)
+            } else {
+                data
+            },
+            queue: Arc::clone(queue),
+        }
+    }
+}
+
+impl Drop for Piece {
+    fn drop(&mut self) {
+        if self.queue.frames.fetch_sub(1, Ordering::AcqRel) == MAX_QUEUED
+            && let Some(waker) = self.queue.waiting().take()
+        {
+            waker.wake();
+        }
+    }
+}
+
+impl Buf for Piece {
+    fn remaining(&self) -> usize {
+        self.data.len()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        &self.data
+    }
+
+    fn advance(&mut self, n: usize) {
+        self.data.advance(n);
+    }
+}
+
+/// The part of the connection's window that is reserved: one stream window for each request
+/// whose body may still come, up to the window of the connection.
+struct Window {
+    held: Vec<Reservation>,
+    unit: u32,
+    most: usize,
+    open: Arc<()>,
+}
+
+impl Window {
+    fn new(limits: &Http2Options) -> Self {
+        let unit = limits
+            .stream_window
+            .clamp(1, limits.connection_window.max(1));
+        Window {
+            held: Vec::new(),
+            unit,
+            most: limits.connection_window.div_ceil(unit) as usize,
+            open: Arc::new(()),
+        }
+    }
+
+    /// The token of one more body; `None` without memory for it.
+    fn open(&mut self, memory: &ClientMemory) -> Option<Arc<()>> {
+        let body = Arc::clone(&self.open);
+        if self.held.len() < self.wanted() {
+            self.held.push(memory.try_reserve(self.unit.into())?);
+        }
+        Some(body)
+    }
+
+    fn wanted(&self) -> usize {
+        (Arc::strong_count(&self.open) - 1).min(self.most)
+    }
+
+    fn give_back(&mut self) {
+        self.held.truncate(self.wanted());
+    }
+}
+
+/// The socket of a connection. A client that takes nothing at all loses it.
+struct Writes<S> {
+    io: S,
+    stall: Stall,
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Writes<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Writes<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.io).poll_write(cx, buf);
+        within(&mut me.stall, cx, r, |n| *n)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let me = self.get_mut();
+        let r = Pin::new(&mut me.io).poll_flush(cx);
+        within(&mut me.stall, cx, r, |()| 0)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 /// Serves an HTTP/2 connection to its end and returns the number of requests.
 pub(crate) async fn serve<S>(
     proxy: Proxy,
@@ -104,7 +265,10 @@ where
         .max_send_buffer_size(limits.max_send_buffer)
         .max_pending_accept_reset_streams(limits.max_pending_resets)
         .max_local_error_reset_streams(Some(limits.max_error_resets))
-        .handshake::<_, Bytes>(io);
+        .handshake::<_, Piece>(Writes {
+            io,
+            stall: proxy.stall(options.timeouts.write_stall()),
+        });
     let Ok(Ok(mut connection)) = tokio::time::timeout(options.timeouts.head, handshake).await
     else {
         return 0;
@@ -112,6 +276,7 @@ where
     // The tasks end with this function.
     let mut streams: JoinSet<StreamEnd> = JoinSet::new();
     let most = limits.max_concurrent_streams as usize * 2;
+    let mut window = Window::new(&limits);
     let mut requests = 0;
     let mut resets = 0_u32;
     let mut stop_at: Option<Instant> = None;
@@ -143,6 +308,7 @@ where
             }
             Some(end) = streams.join_next(), if !streams.is_empty() => {
                 idle_since = Instant::now();
+                window.give_back();
                 match end {
                     Ok(StreamEnd::Answered) => resets = resets.saturating_sub(1),
                     _ => resets += 1,
@@ -163,7 +329,14 @@ where
                     continue;
                 }
                 let share = stream_reserve(&request, limits.max_send_buffer);
-                let Some(held) = proxy.memory_of_peer(options, conn.peer.ip()).try_reserve(share) else {
+                let memory = proxy.memory_of_peer(options, conn.peer.ip());
+                let held = memory.try_reserve(share).and_then(|held| {
+                    if request.body().is_end_stream() {
+                        return Some((held, None));
+                    }
+                    Some((held, Some(window.open(&memory)?)))
+                });
+                let Some((held, receiving)) = held else {
                     let seen = (request.method(), request.uri());
                     let response = proxy.overloaded(&conn, seen, request.headers());
                     let response = response.map(|_| ());
@@ -172,6 +345,7 @@ where
                 };
                 streams.spawn(stream(
                     held,
+                    receiving,
                     proxy.clone(),
                     Arc::clone(&listener),
                     Arc::clone(&conn),
@@ -222,15 +396,18 @@ fn stream_reserve(request: &Request<RecvStream>, send_buffer: usize) -> u64 {
     (2 * head_size(request.headers(), target) + send_buffer) as u64
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream(
-    _held: Reservation,
+    held: Reservation,
+    _receiving: Option<Arc<()>>,
     proxy: Proxy,
     listener: Arc<Listener>,
     conn: Arc<ConnectionInfo>,
     request: Request<RecvStream>,
-    mut respond: SendResponse<Bytes>,
+    mut respond: SendResponse<Piece>,
     drain: CancellationToken,
 ) -> StreamEnd {
+    let queue = Queue::new(held);
     let head_only = request.method() == Method::HEAD;
     let (go, mut wants_continue) = oneshot::channel();
     let exchange = exchange(&proxy, &listener, &conn, request, go);
@@ -260,7 +437,7 @@ async fn stream(
             let Ok(send) = respond.send_response(response, false) else {
                 return StreamEnd::Reset;
             };
-            let io = StreamIo::new(recv, send);
+            let io = StreamIo::new(recv, send, queue);
             let deadline = listener.options.timeouts.drain;
             tunnel.run(io, BytesMut::new(), &drain, deadline).await;
             return StreamEnd::Answered;
@@ -280,7 +457,12 @@ async fn stream(
     }
     let stall = body.stall;
     let stall = stall.unwrap_or_else(|| listener.options.timeouts.write_stall());
-    send_body(send, body, stall).await
+    let way = Sending {
+        send,
+        queue,
+        stall: proxy.stall(stall),
+    };
+    way.body(body).await
 }
 
 enum Exchange {
@@ -363,15 +545,17 @@ async fn exchange(
 /// A stream as the two directions of a connection.
 struct StreamIo {
     recv: RecvStream,
-    send: SendStream<Bytes>,
+    send: SendStream<Piece>,
+    queue: Arc<Queue>,
     unread: Bytes,
 }
 
 impl StreamIo {
-    fn new(recv: RecvStream, send: SendStream<Bytes>) -> Self {
+    fn new(recv: RecvStream, send: SendStream<Piece>, queue: Arc<Queue>) -> Self {
         StreamIo {
             recv,
             send,
+            queue,
             unread: Bytes::new(),
         }
     }
@@ -406,6 +590,7 @@ impl AsyncWrite for StreamIo {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
+        ready!(self.queue.poll_room(cx));
         self.send.reserve_capacity(buf.len());
         while self.send.capacity() == 0 {
             match ready!(self.send.poll_capacity(cx)) {
@@ -415,7 +600,7 @@ impl AsyncWrite for StreamIo {
             }
         }
         let n = self.send.capacity().min(buf.len());
-        let data = Bytes::copy_from_slice(&buf[..n]);
+        let data = Piece::new(Bytes::copy_from_slice(&buf[..n]), &self.queue);
         let sent = self.send.send_data(data, false);
         Poll::Ready(sent.map(|()| n).map_err(io::Error::other))
     }
@@ -425,85 +610,100 @@ impl AsyncWrite for StreamIo {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let _ = self.send.send_data(Bytes::new(), true);
+        let last = Piece::new(Bytes::new(), &self.queue);
+        let _ = self.send.send_data(last, true);
         Poll::Ready(Ok(()))
     }
 }
 
-/// Sends the response body; the stream is reset when the body fails.
-async fn send_body(mut send: SendStream<Bytes>, mut body: ReplyBody, stall: Duration) -> StreamEnd {
-    loop {
-        let frame = tokio::select! {
-            biased;
-            _ = std::future::poll_fn(|cx| send.poll_reset(cx)) => return StreamEnd::Reset,
-            frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)) => frame,
-        };
-        let frame = match frame {
-            None => {
-                let _ = send.send_data(Bytes::new(), true);
-                return StreamEnd::Answered;
-            }
-            Some(Err(_)) => {
-                send.send_reset(Reason::INTERNAL_ERROR);
-                return StreamEnd::Answered;
-            }
-            Some(Ok(frame)) => frame,
-        };
-        match frame.into_data() {
-            Ok(data) => {
-                let end = body.is_end_stream();
-                if !send_data(&mut send, data, end, stall).await {
-                    return StreamEnd::Reset;
+/// The way of a response body to the client.
+struct Sending {
+    send: SendStream<Piece>,
+    queue: Arc<Queue>,
+    stall: Stall,
+}
+
+impl Sending {
+    /// Sends the response body; the stream is reset when the body fails.
+    async fn body(mut self, mut body: ReplyBody) -> StreamEnd {
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = std::future::poll_fn(|cx| self.send.poll_reset(cx)) => return StreamEnd::Reset,
+                frame = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)) => frame,
+            };
+            let frame = match frame {
+                None => {
+                    let _ = self.piece(Bytes::new(), true);
+                    return StreamEnd::Answered;
                 }
-                if end {
+                Some(Err(_)) => {
+                    self.send.send_reset(Reason::INTERNAL_ERROR);
+                    return StreamEnd::Answered;
+                }
+                Some(Ok(frame)) => frame,
+            };
+            match frame.into_data() {
+                Ok(data) => {
+                    let end = body.is_end_stream();
+                    if !self.data(data, end).await {
+                        return StreamEnd::Reset;
+                    }
+                    if end {
+                        return StreamEnd::Answered;
+                    }
+                }
+                Err(frame) => {
+                    let trailers = frame.into_trailers().unwrap_or_else(|_| HeaderMap::new());
+                    let _ = self.send.send_trailers(trailers);
                     return StreamEnd::Answered;
                 }
             }
-            Err(frame) => {
-                let trailers = frame.into_trailers().unwrap_or_else(|_| HeaderMap::new());
-                let _ = send.send_trailers(trailers);
-                return StreamEnd::Answered;
-            }
         }
     }
-}
 
-async fn send_data(
-    send: &mut SendStream<Bytes>,
-    mut data: Bytes,
-    end: bool,
-    stall: Duration,
-) -> bool {
-    if data.is_empty() {
-        return !end || send.send_data(data, true).is_ok();
+    fn piece(&mut self, data: Bytes, end: bool) -> bool {
+        let piece = Piece::new(data, &self.queue);
+        self.send.send_data(piece, end).is_ok()
     }
-    while !data.is_empty() {
-        send.reserve_capacity(data.len());
-        let mut timer = IdleTimer::default();
-        let granted = std::future::poll_fn(|cx| {
-            if send.capacity() > 0 {
-                return Poll::Ready(send.capacity());
+
+    async fn data(&mut self, mut data: Bytes, end: bool) -> bool {
+        if data.is_empty() {
+            return !end || self.piece(data, true);
+        }
+        while !data.is_empty() {
+            self.send.reserve_capacity(data.len());
+            let granted = std::future::poll_fn(|cx| self.poll_granted(cx)).await;
+            if granted == 0 {
+                self.send.send_reset(Reason::CANCEL);
+                return false;
             }
-            match send.poll_capacity(cx) {
-                Poll::Ready(Some(Ok(n))) if n > 0 => Poll::Ready(n),
+            self.stall.progress(granted.min(data.len()));
+            let part = data.split_to(granted.min(data.len()));
+            let last = end && data.is_empty();
+            if !self.piece(part, last) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// How much the client takes now; 0 when it is gone or took nothing for too long.
+    fn poll_granted(&mut self, cx: &mut Context<'_>) -> Poll<usize> {
+        if self.queue.poll_room(cx).is_ready() {
+            if self.send.capacity() > 0 {
+                return Poll::Ready(self.send.capacity());
+            }
+            match self.send.poll_capacity(cx) {
+                Poll::Ready(Some(Ok(n))) if n > 0 => return Poll::Ready(n),
                 Poll::Ready(Some(Ok(_))) => {
                     cx.waker().wake_by_ref();
-                    Poll::Pending
+                    return Poll::Pending;
                 }
-                Poll::Ready(_) => Poll::Ready(0),
-                Poll::Pending => timer.poll_expired(cx, stall).map(|()| 0),
+                Poll::Ready(_) => return Poll::Ready(0),
+                Poll::Pending => {}
             }
-        })
-        .await;
-        if granted == 0 {
-            send.send_reset(Reason::CANCEL);
-            return false;
         }
-        let part = data.split_to(granted.min(data.len()));
-        let last = end && data.is_empty();
-        if send.send_data(part, last).is_err() {
-            return false;
-        }
+        self.stall.poll_expired(cx).map(|()| 0)
     }
-    true
 }

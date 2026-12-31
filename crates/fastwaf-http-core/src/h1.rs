@@ -22,7 +22,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::sync::CancellationToken;
 
-use crate::body::{ClientBody, IdleTimer, InFlight, ReplyBody, Source};
+use crate::body::{ClientBody, IdleTimer, InFlight, ReplyBody, Source, Stall};
 use crate::canonical::{ConnectionInfo, RawRequest};
 use crate::framing::{Framing, FramingFilter, Head, Reject, Step};
 use crate::proxy::{Listener, Outcome, Proxy};
@@ -81,7 +81,6 @@ impl Shared {
 struct Times {
     head: Duration,
     idle: Duration,
-    write: Duration,
 }
 
 struct FilterIo<S> {
@@ -94,7 +93,7 @@ struct FilterIo<S> {
     wait: IdleTimer,
     /// The wait timer measures a started head, not an idle connection.
     in_head: bool,
-    stalled: IdleTimer,
+    stalled: Stall,
     eof: bool,
     half_close: bool,
 }
@@ -212,15 +211,22 @@ impl<S: AsyncRead + AsyncWrite + Unpin> FilterIo<S> {
         self.raw.extend_from_slice(buf.filled());
         Poll::Ready(Ok(buf.filled().len()))
     }
+}
 
-    fn progress<T>(&mut self, cx: &mut Context<'_>, r: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-        if r.is_ready() {
-            self.stalled.reset();
-            return r;
-        }
-        ready!(self.stalled.poll_expired(cx, self.times.write));
-        Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
+/// Passes on how a write went, and breaks the connection off when the client takes nothing for
+/// too long.
+pub(crate) fn within<T>(
+    stall: &mut Stall,
+    cx: &mut Context<'_>,
+    r: Poll<io::Result<T>>,
+    taken: impl FnOnce(&T) -> usize,
+) -> Poll<io::Result<T>> {
+    if let Poll::Ready(r) = r {
+        stall.progress(r.as_ref().map_or(0, taken));
+        return Poll::Ready(r);
     }
+    ready!(stall.poll_expired(cx));
+    Poll::Ready(Err(io::ErrorKind::TimedOut.into()))
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for FilterIo<S> {
@@ -245,13 +251,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for FilterIo<S> {
     ) -> Poll<io::Result<usize>> {
         let me = self.get_mut();
         let r = Pin::new(&mut me.io).poll_write(cx, buf);
-        me.progress(cx, r)
+        within(&mut me.stalled, cx, r, |n| *n)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let me = self.get_mut();
         let r = Pin::new(&mut me.io).poll_flush(cx);
-        me.progress(cx, r)
+        within(&mut me.stalled, cx, r, |()| 0)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -359,11 +365,10 @@ where
         times: Times {
             head: options.timeouts.head,
             idle: options.timeouts.idle,
-            write: options.timeouts.write_stall(),
         },
         wait: IdleTimer::default(),
         in_head: false,
-        stalled: IdleTimer::default(),
+        stalled: proxy.stall(options.timeouts.write_stall()),
         eof: false,
         half_close: options.allow_half_close,
     };

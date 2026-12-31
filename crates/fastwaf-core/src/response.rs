@@ -174,6 +174,12 @@ pub struct ResponseChanges {
     /// part, and the head leaves before it. Otherwise head and body are held back until the
     /// whole body is inspected.
     pub streamed: bool,
+    /// `body` is only the beginning of what this part of a streamed body became. The adapter
+    /// asks for the next piece with an empty part before it passes on anything else.
+    pub more: bool,
+    /// Bytes the engine keeps for this body between two calls: the state of a decoder, what is
+    /// not decoded yet, and what a processor holds back.
+    pub held: u64,
 }
 
 impl ResponseChanges {

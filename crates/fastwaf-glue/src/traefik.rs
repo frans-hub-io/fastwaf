@@ -13,7 +13,7 @@
 //! data-plane pod without a snapshot (503 under `noSnapshotAction: gateway` or `failClosed`)
 //! fails closed on every route. `X-Request-Id` and `X-Fastwaf-Tags` come back to the backend
 //! through `authResponseHeaders`, and `authResponseHeadersRegex` ([`STRIP_REGEX`]) covers every
-//! other `X-Fastwaf-*` name: Traefik deletes listed and matching headers from the client request
+//! other `X-Fastwaf-*` name and the headers for the original path: Traefik deletes listed and matching headers from the client request
 //! before copying the data plane's values (§12 T1, confirmed on kind), so a client-sent
 //! `X-Fastwaf-Tags` never reaches the backend even when the data plane answers no tags.
 //!
@@ -46,9 +46,10 @@ pub const API_VERSION: &str = "traefik.io/v1alpha1";
 pub const REQUEST_ID_HEADER: &str = "X-Request-Id";
 /// Header carrying Tag action values back to the backend.
 pub const TAGS_HEADER: &str = "X-Fastwaf-Tags";
-/// `authResponseHeadersRegex`: client-sent `X-Fastwaf-*` headers are removed (Traefik matches
-/// canonical header names), as the ext_proc path does.
-pub const STRIP_REGEX: &str = "^X-Fastwaf-";
+/// `authResponseHeadersRegex`: client-sent `X-Fastwaf-*` headers and those that name the
+/// original path of a request are removed, also spelled with `_`, as the ext_proc path does.
+/// Traefik writes a name with `_` in lower case after the first letter, so case is ignored.
+pub const STRIP_REGEX: &str = "(?i)^x[-_](fastwaf[-_]|original[-_]ur[il]$|rewrite[-_]url$)";
 /// Largest `filters` list of an HTTPRoute rule (Gateway API v1.7 CRD `maxItems`).
 pub const MAX_RULE_FILTERS: usize = 16;
 

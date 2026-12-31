@@ -50,7 +50,7 @@ async fn messages_are_passed_one_by_one_under_a_buffered_policy() {
     let part = Bytes::from(vec![b'a'; 700]);
     for _ in 0..3 {
         let d = tx.body(part.clone(), false).await.expect("part");
-        assert!(matches!(d, BodyDecision::Continue), "{d:?}");
+        assert!(matches!(d, BodyDecision::Continue { .. }), "{d:?}");
     }
     let attack = Bytes::from_static(b"1' UNION SELECT password FROM users--");
     let d = tx.body(attack, false).await.expect("part");

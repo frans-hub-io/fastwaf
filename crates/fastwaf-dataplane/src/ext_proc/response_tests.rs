@@ -52,9 +52,9 @@ impl Stream {
         }
     }
 
-    async fn body(&mut self, data: &str, end: bool) -> (bool, ProcessingResponse) {
+    async fn body(&mut self, data: impl AsRef<[u8]>, end: bool) -> (bool, ProcessingResponse) {
         self.send(Req::ResponseBody(HttpBody {
-            body: data.as_bytes().to_vec(),
+            body: data.as_ref().to_vec(),
             end_of_stream: end,
             ..Default::default()
         }))
@@ -64,6 +64,13 @@ impl Stream {
 
 /// A stream after the request and the response head.
 async fn responding(mode: ResponseBodyMode) -> (Stream, ProcessingMode) {
+    responding_with(mode, &[]).await
+}
+
+async fn responding_with(
+    mode: ResponseBodyMode,
+    more: &[(&str, &str)],
+) -> (Stream, ProcessingMode) {
     let (_, snapshot) = words_snapshot(mode);
     let (shared, _) = shared(DataPlaneConfig::default(), Some(snapshot));
     let mut s = Stream {
@@ -87,7 +94,7 @@ async fn responding(mode: ResponseBodyMode) -> (Stream, ProcessingMode) {
     assert_eq!(first.request_body_mode, BodySendMode::None as i32);
     let (closed, r) = s
         .send(Req::ResponseHeaders(HttpHeaders {
-            headers: map(&[(":status", "200"), ("content-type", "text/plain")]),
+            headers: map(&[&[(":status", "200"), ("content-type", "text/plain")], more].concat()),
             ..Default::default()
         }))
         .await;
@@ -145,5 +152,58 @@ async fn trailers_cannot_carry_held_back_bytes() {
             trailers: map(&[("x-checksum", "1")]),
         }))
         .await;
+    assert!(closed);
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(data).expect("gzip");
+    e.finish().expect("gzip")
+}
+
+/// The gateway takes one answer for a part, so everything the part became is in it.
+#[tokio::test]
+async fn a_part_that_expands_is_answered_as_a_whole() {
+    let mut x = 1_u64;
+    let mut list = String::new();
+    for _ in 0..33_000 {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let id = (x >> 40) % 97;
+        list += &format!(
+            "{{\"id\":{id},\"state\":\"active\",\"owner\":null,\"tags\":[],\"createdBy\":\"system\",\"visible\":true,\"deleted\":false}},\n"
+        );
+    }
+    let coded = gzip(list.as_bytes());
+    assert!(coded.len() <= 65_536 && list.len() / coded.len() >= 50);
+    let coding = [("content-encoding", "gzip")];
+    let (mut s, _) = responding_with(ResponseBodyMode::Streamed, &coding).await;
+    let (closed, r) = s.body(&coded, true).await;
+    assert!(!closed, "{r:?}");
+    assert!(body_of(&r).as_deref() == Some(list.as_bytes()));
+}
+
+#[tokio::test]
+async fn a_part_that_expands_too_far_breaks_the_response_off() {
+    let mut x = 1_u64;
+    let noise = std::iter::repeat_with(|| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        b"0123456789abcdef"[(x >> 60) as usize]
+    });
+    let mut text: Vec<u8> = noise.take(600_000).collect();
+    text.resize(text.len() + (12 << 20), b'0');
+    let coded = gzip(&text);
+    let coding = [("content-encoding", "gzip")];
+    let (mut s, _) = responding_with(ResponseBodyMode::Streamed, &coding).await;
+    let mut closed = false;
+    for part in coded.chunks(64 * 1024) {
+        let r;
+        (closed, r) = s.body(part, false).await;
+        if closed {
+            assert!(matches!(r.response, Some(Resp::ImmediateResponse(_))));
+            break;
+        }
+        assert!(body_of(&r).is_none_or(|b| b.len() <= (4 << 20) + 128 * 1024));
+    }
     assert!(closed);
 }
