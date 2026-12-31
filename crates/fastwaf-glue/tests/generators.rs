@@ -395,11 +395,12 @@ fn traefik_warns_about_what_forward_auth_cannot_do() {
         fa["authResponseHeaders"],
         json!(["X-Request-Id", "X-Fastwaf-Tags"])
     );
-    assert_eq!(fa["authResponseHeadersRegex"], "^X-Fastwaf-");
+    assert_eq!(fa["authResponseHeadersRegex"], STRIP_REGEX);
 }
 
 #[test]
 fn traefik_strips_client_fastwaf_headers_in_every_middleware() {
+    let strip = regex::Regex::new(STRIP_REGEX).unwrap();
     for settings in [
         GlueSettings::default(),
         GlueSettings {
@@ -419,20 +420,22 @@ fn traefik_strips_client_fastwaf_headers_in_every_middleware() {
                 .filter_map(|v| v.as_str())
                 .collect();
             assert!(listed.contains(&"X-Fastwaf-Tags"), "{listed:?}");
-            assert_eq!(fa["authResponseHeadersRegex"], "^X-Fastwaf-");
-            let prefix = STRIP_REGEX.strip_prefix('^').unwrap();
-            assert!(
-                prefix
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
-            );
+            assert_eq!(fa["authResponseHeadersRegex"], STRIP_REGEX);
             for (name, stripped) in [
                 ("X-Fastwaf-Tags", true),
                 ("X-Fastwaf-Binding", true),
+                ("X_fastwaf_tags", true),
+                ("X-Fastwaf_tags", true),
+                ("X-Original-Url", true),
+                ("X_original_url", true),
+                ("X-Original-Uri", true),
+                ("X-Rewrite-Url", true),
+                ("X-Original-Urls", false),
+                ("X-Http-Method-Override", false),
                 ("X-Request-Id", false),
                 ("X-Forwarded-For", false),
             ] {
-                assert_eq!(name.starts_with(prefix), stripped, "{name}");
+                assert_eq!(strip.is_match(name), stripped, "{name}");
             }
         }
     }

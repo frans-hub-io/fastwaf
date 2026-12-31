@@ -12,6 +12,17 @@ pub const REQUEST_ID_HEADER: &str = "x-request-id";
 pub const TAGS_HEADER: &str = "x-fastwaf-tags";
 /// Inbound request headers with this prefix are always removed.
 pub const RESERVED_HEADER_PREFIX: &str = "x-fastwaf-";
+/// Headers in which a proxy in front tells the original path, method or host, and which some
+/// frameworks prefer to the request line. Only a trusted proxy may send them, like
+/// `X-Forwarded-*`.
+pub const ORIGINAL_REQUEST_HEADERS: [&str; 6] = [
+    "x-original-url",
+    "x-original-uri",
+    "x-original-method",
+    "x-original-host",
+    "x-rewrite-url",
+    "x-http-host-override",
+];
 /// ext_proc `dynamic_metadata` namespace.
 pub const METADATA_NAMESPACE: &str = "fastwaf.franshub.io";
 /// ext_proc `ImmediateResponse.details` prefix (`fastwaf_<reason>`).

@@ -43,6 +43,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 fastwaf-testkit.workspace = true
+flate2.workspace = true
 fastwaf-rules.workspace = true
 tonic-prost.workspace = true
 proptest.workspace = true

@@ -19,6 +19,7 @@ serde_json.workspace = true
 [dev-dependencies]
 k8s-openapi = { workspace = true, features = ["v1_35"] }
 envoy-types.workspace = true
+regex.workspace = true
 fastwaf-dataplane.workspace = true
 serde-saphyr.workspace = true
 tonic.workspace = true

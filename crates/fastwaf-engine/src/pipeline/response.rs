@@ -2,8 +2,10 @@
 //! that describe an edited body, and the decision.
 //!
 //! Buffered: the body is collected (at most `response.maxBodyBytes`, as sent and decoded) and
-//! passed to the sessions once. Streamed: every part is decoded and passed on as a window; what
-//! the sessions hold back leaves with a later part. When a processor of an enforcing policy may
+//! passed to the sessions once. Streamed: every part is decoded and passed on in windows of at
+//! most 64 KiB, however far it expands; what the sessions hold back leaves with a later part.
+//! When the adapter has to send the decoded bytes, each window is a call of its own
+//! ([`ResponseChanges::more`]), and all calls for a part share its CPU budget. When a processor of an enforcing policy may
 //! edit a streamed body, the head already announces the decoded body without a length, because
 //! it leaves before the body is known. A `text/event-stream` response never ends, so it is
 //! always streamed.
@@ -26,10 +28,14 @@ use fastwaf_core::{
 };
 use fastwaf_ir::{OversizeAction, ResponseBodyMode};
 
-use super::Transaction;
+use super::{BodyParser, Transaction};
 use crate::decompress::{DecodeError, DecodeLimits, Decoder, parse_content_encoding};
 use crate::normalize::MediaType;
 use crate::policy::CompiledPolicy;
+use crate::schema::FreeTextSet;
+
+/// Decoded bytes after which a window is complete; the decoder adds at most 32 KiB.
+const WINDOW: usize = 32 * 1024;
 
 /// Headers that describe the bytes of a body, dropped when the body changes.
 const BODY_VALIDATORS: [&str; 7] = [
@@ -78,6 +84,12 @@ pub(super) struct ResponseState {
     rewriting: bool,
     decoder: Option<Box<Decoder>>,
     coded: bool,
+    /// Coded bytes of a streamed body whose turn comes with the next call.
+    rest: Vec<u8>,
+    /// The last part of a streamed body is here.
+    ended: bool,
+    /// The last call left output of its part for this one.
+    more: bool,
     buf: Vec<u8>,
     received: u64,
     declared: Option<u64>,
@@ -109,6 +121,9 @@ impl ResponseState {
             rewriting: false,
             decoder: None,
             coded: false,
+            rest: Vec::new(),
+            ended: false,
+            more: false,
             buf: Vec::new(),
             received: 0,
             declared: None,
@@ -204,6 +219,36 @@ impl ResponseState {
             data = next;
         }
         Ok((data, changed))
+    }
+
+    /// Bytes kept until the next call.
+    fn held(&self) -> u64 {
+        let carried: usize = self.stages.iter().map(|s| s.carry.capacity()).sum();
+        let decoder = self.decoder.as_ref().map_or(0, |d| d.held());
+        (carried + self.rest.capacity() + self.buf.capacity()) as u64 + decoder
+    }
+
+    /// Decodes the next window of a streamed body; true when there is more of `input` to
+    /// decode. The end of the body is checked with the last window.
+    fn next_window(
+        &mut self,
+        input: &mut &[u8],
+        ended: bool,
+    ) -> Result<(Vec<u8>, bool), DecodeError> {
+        if !self.coded {
+            return Ok((std::mem::take(input).to_vec(), false));
+        }
+        let decoder = self.decoder.as_mut().ok_or(DecodeError::Corrupt)?;
+        let mut out = Vec::new();
+        let mut emit = |chunk: &[u8]| -> Result<(), ()> {
+            out.extend_from_slice(chunk);
+            Ok(())
+        };
+        let more = decoder.feed_some(input, WINDOW, &mut emit)?;
+        if ended && !more {
+            decoder.finish(&mut emit)?;
+        }
+        Ok((out, more))
     }
 
     fn drop_header(&mut self, name: &str) {
@@ -449,11 +494,18 @@ impl Transaction {
             Some(s) => s,
             None => Box::new(ResponseState::new(&policy)),
         };
-        self.renew_budget();
+        if !std::mem::take(&mut state.more) {
+            self.renew_budget();
+        }
         state.changes = ResponseChanges::default();
         self.enter();
         let step = f(self, &mut state);
         self.leave();
+        if !matches!(step, Step::NeedBody) {
+            state.rest = Vec::new();
+            state.decoder = None;
+        }
+        state.changes.held = state.held();
         self.response_changes = std::mem::take(&mut state.changes);
         self.response = Some(state);
         step
@@ -634,25 +686,12 @@ impl Transaction {
         let end = chunk.end_of_stream;
         match state.progress {
             Progress::Body => {}
-            Progress::Pass if state.rewriting && state.coded => {
-                let decoded = state
-                    .decoder
-                    .as_mut()
-                    .map(|d| decode(d, chunk.data, end))
-                    .unwrap_or(Err(DecodeError::Corrupt));
-                return match decoded {
-                    Ok(d) => {
-                        state.changes.body = Some(Bytes::from(d));
-                        if end { Step::Continue } else { Step::NeedBody }
-                    }
-                    Err(e) => {
-                        state.decoder = None;
-                        self.fail_response(state, Reason::InternalError, e.code(), Vec::new())
-                    }
-                };
-            }
+            Progress::Pass if state.rewriting && state.coded => {}
             Progress::Pass if state.rewriting && !end => return Step::NeedBody,
             _ => return Step::Continue,
+        }
+        if state.streamed {
+            return self.response_stream(state, chunk);
         }
         state.received = state.received.saturating_add(chunk.data.len() as u64);
         let Some(policy) = self.policy.clone() else {
@@ -661,10 +700,10 @@ impl Transaction {
         let Some((ir, _)) = policy.response_body.as_ref() else {
             return Step::Continue;
         };
-        if !state.streamed && state.received > ir.max_body_bytes {
+        if state.received > ir.max_body_bytes {
             return self.cut_response(state, chunk.data, ir.oversize_action);
         }
-        let cut = !state.streamed && chunk.last_delivery && !end;
+        let cut = chunk.last_delivery && !end;
         let complete = end || (cut && state.declared == Some(state.received));
         if cut && !complete {
             return self.cut_response(state, chunk.data, ir.oversize_action);
@@ -683,9 +722,6 @@ impl Transaction {
                 return self.fail_response(state, Reason::InternalError, e.code(), Vec::new());
             }
         };
-        if state.streamed {
-            return self.response_window(state, &decoded, end);
-        }
         state.buf.extend_from_slice(&decoded);
         if state.buf.len() as u64 > ir.max_body_bytes {
             return self.response_oversize(state, ir.oversize_action);
@@ -695,6 +731,50 @@ impl Transaction {
         }
         let body = std::mem::take(&mut state.buf);
         self.response_window(state, &body, true)
+    }
+
+    /// A part of a streamed body, or an empty one that asks for the rest of the last. A body
+    /// that is only read goes through at once, window by window. With `last_delivery` before
+    /// the end the adapter cannot take more of a part: it expanded too far.
+    fn response_stream(&mut self, state: &mut ResponseState, chunk: BodyChunk<'_>) -> Step {
+        state.ended |= chunk.end_of_stream;
+        let mut kept = std::mem::take(&mut state.rest);
+        let mut input = chunk.data;
+        if !kept.is_empty() {
+            kept.extend_from_slice(input);
+            input = &kept;
+        }
+        let too_far = chunk.last_delivery && !chunk.end_of_stream;
+        loop {
+            let decoded = if too_far {
+                Err(DecodeError::Ratio)
+            } else {
+                state.next_window(&mut input, state.ended)
+            };
+            let (window, more) = match decoded {
+                Ok(d) => d,
+                Err(e) => {
+                    state.decoder = None;
+                    return self.fail_response(state, Reason::InternalError, e.code(), Vec::new());
+                }
+            };
+            let last = state.ended && !more;
+            let step = if state.progress == Progress::Body {
+                self.response_window(state, &window, last)
+            } else {
+                state.changes.body = Some(Bytes::from(window));
+                if last { Step::Continue } else { Step::NeedBody }
+            };
+            if !more || !matches!(step, Step::NeedBody) {
+                return step;
+            }
+            if state.rewriting {
+                state.rest = input.to_vec();
+                state.more = true;
+                state.changes.more = true;
+                return step;
+            }
+        }
     }
 
     /// Inspects a window; `end`: the last one.
@@ -878,5 +958,100 @@ impl Transaction {
         fastwaf_core::BlockResponse::fail_closed(reason, &self.meta.request_id, flavor)
             .and_then(|r| Verdict::fail_closed(reason, r))
             .unwrap_or_else(|_| self.failure_verdict(reason, 0, 0))
+    }
+}
+
+/// More and longer names than an audit event has.
+const KEPT_NAMES: usize = 256;
+const KEPT_NAME_BYTES: usize = 1024;
+/// The longest name an audit event has uncut.
+const LISTED_NAME_BYTES: usize = 128;
+
+fn kept(name: &str) -> &str {
+    let end = name.floor_char_boundary(KEPT_NAME_BYTES);
+    name.get(..end).unwrap_or(name)
+}
+
+/// What a free-text field or a member name takes besides its text: its entry and its pointer.
+const FIELD_BYTES: usize = 64;
+
+fn text_held(text: &FreeTextSet) -> usize {
+    // A buffer that grows has up to twice the room.
+    2 * text.text_bytes() + FIELD_BYTES * (text.len() + text.names_len())
+}
+
+impl Transaction {
+    /// Frees the text of the request body once it was judged: the response can take long.
+    /// The first field names stay for [`Transaction::body_names`].
+    pub(super) fn release_body(&mut self) {
+        let mut free = FreeTextSet::default();
+        let mut seen = Vec::new();
+        for f in self.body_free.iter() {
+            if seen.len() >= KEPT_NAMES {
+                break;
+            }
+            if seen.contains(&f.node()) {
+                continue;
+            }
+            seen.push(f.node());
+            let pointer = f.pointer();
+            let node = match pointer.strip_prefix('/') {
+                Some(rest) => free.push_node(FreeTextSet::ROOT, kept(rest)),
+                None => FreeTextSet::ROOT,
+            };
+            free.push_field(node, "");
+        }
+        self.body_free = free;
+        let mut names: Vec<(String, Vec<u8>)> = Vec::new();
+        for (name, _) in std::mem::take(&mut self.body_text) {
+            if names.len() >= KEPT_NAMES {
+                break;
+            }
+            // A long name is listed as often as it comes, because it is listed cut.
+            if name.len() > LISTED_NAME_BYTES || !names.iter().any(|(n, _)| *n == name) {
+                names.push((kept(&name).to_owned(), Vec::new()));
+            }
+        }
+        self.body_text = names;
+        self.body_raw = None;
+        self.raw_body = None;
+        self.part_values = None;
+    }
+
+    /// Bytes kept of the request body between two of its parts, for the memory budget of a
+    /// proxy: what the parsers and the decoders collect until the body ends. An estimate that
+    /// is rather too high. A message stream is not in it: its decoder bounds what it keeps.
+    pub fn request_held(&self) -> u64 {
+        let Some(body) = &self.body else {
+            return 0;
+        };
+        let decoded = usize::try_from(body.decoded).unwrap_or(usize::MAX);
+        let parsed = match &body.parser {
+            BodyParser::Json { tok, val, .. } => {
+                // The tokenizer keeps the room of the last string.
+                let text = val.free_text();
+                let last = tok.unfinished_string().map_or(0, <[u8]>::len);
+                text_held(text) + text.text_bytes() + 2 * last
+            }
+            BodyParser::Buffer { buf, .. } => buf.capacity(),
+            BodyParser::Multipart { parser, .. } => {
+                let parts = parser.parts().iter();
+                let (size, kept) = parts.fold((0, 0), |(size, kept), p| {
+                    (size + p.size, kept + p.data.capacity())
+                });
+                // Headers, and what is outside of the parts.
+                let rest = body.decoded.saturating_sub(size);
+                kept + usize::try_from(rest).unwrap_or(usize::MAX)
+            }
+            BodyParser::Ndjson(nd) => nd.line.capacity() + text_held(&nd.free),
+            BodyParser::Count | BodyParser::Skip => 0,
+        };
+        let copies = [&body.tee, &body.raw].into_iter().flatten();
+        let copies: usize = copies.map(Vec::capacity).sum();
+        // A decoder that is not made for streams collects the body as well.
+        let decoders = self.decoders.iter().filter(|d| !d.unbounded_stream());
+        let decoders = decoders.count().saturating_mul(decoded);
+        let decoder = body.decoder.as_ref().map_or(0, |d| d.held());
+        parsed.saturating_add(copies).saturating_add(decoders) as u64 + decoder
     }
 }

@@ -125,6 +125,8 @@ impl Inspector for WafInspector {
             running: None,
             response: false,
             messages: None,
+            request_held: 0,
+            response_held: 0,
         })
     }
 
@@ -148,6 +150,10 @@ struct WafInspection {
     /// The policy inspects the response.
     response: bool,
     messages: Option<MessageStream>,
+    /// What the engine keeps of the request body.
+    request_held: u64,
+    /// What the engine keeps of the response body.
+    response_held: u64,
 }
 
 impl WafInspection {
@@ -276,7 +282,7 @@ fn head_changes(changes: HeadChanges, request_id: &str) -> Result<HeaderChanges,
 
 fn body_decision(d: embedded::BodyDecision) -> Result<BodyDecision, http::Error> {
     Ok(match d {
-        embedded::BodyDecision::Continue => BodyDecision::Continue,
+        embedded::BodyDecision::Continue { .. } => BodyDecision::Continue,
         embedded::BodyDecision::Allow(t) => BodyDecision::Allow(tags(t)?),
         embedded::BodyDecision::Deny(b) => BodyDecision::Deny(deny(&b)?),
     })
@@ -338,8 +344,17 @@ impl Inspection for WafInspection {
     fn body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, BodyDecision> {
         Box::pin(async move {
             let running = self.running()?;
-            Ok(body_decision(running.body(data, end).await?)?)
+            let decision = running.body(data, end).await?;
+            self.request_held = match &decision {
+                embedded::BodyDecision::Continue { held } => *held,
+                _ => 0,
+            };
+            Ok(body_decision(decision)?)
         })
+    }
+
+    fn request_held(&self) -> u64 {
+        self.request_held
     }
 
     fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision> {
@@ -390,11 +405,21 @@ impl Inspection for WafInspection {
 
     fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
         Box::pin(async move {
-            Ok(match self.running()?.response_body(data, end).await? {
-                embedded::ResponseBodyDecision::Continue(None) => ResponseBodyDecision::Continue,
-                embedded::ResponseBodyDecision::Continue(Some(with)) => {
-                    ResponseBodyDecision::Substitute(with)
+            let decision = self.running()?.response_body(data, end).await?;
+            self.response_held = match &decision {
+                embedded::ResponseBodyDecision::Continue { held, .. } => *held,
+                _ => 0,
+            };
+            Ok(match decision {
+                embedded::ResponseBodyDecision::Continue {
+                    with, more: true, ..
+                } => ResponseBodyDecision::More(with.unwrap_or_default()),
+                embedded::ResponseBodyDecision::Continue { with: None, .. } => {
+                    ResponseBodyDecision::Continue
                 }
+                embedded::ResponseBodyDecision::Continue {
+                    with: Some(with), ..
+                } => ResponseBodyDecision::Substitute(with),
                 embedded::ResponseBodyDecision::Allow(e, None) => {
                     ResponseBodyDecision::Pass(response_changes(&e)?.0)
                 }
@@ -404,6 +429,10 @@ impl Inspection for WafInspection {
                 embedded::ResponseBodyDecision::Deny(b) => ResponseBodyDecision::Deny(deny(&b)?),
             })
         })
+    }
+
+    fn response_held(&self) -> u64 {
+        self.response_held
     }
 
     fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseTrailersDecision> {

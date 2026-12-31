@@ -9,7 +9,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf, Wr
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::inspect::{Ending, RequestEnd};
+use crate::inspect::{Ending, RequestEnd, Reservation};
 use crate::upstream::Upgraded;
 use crate::websocket::{self, Messages};
 
@@ -22,6 +22,8 @@ pub(crate) struct Tunnel {
     pub(crate) idle: Duration,
     /// Set when the messages are checked; otherwise bytes are copied.
     pub(crate) messages: Option<Messages>,
+    /// Memory that belongs to it.
+    pub(crate) _held: Option<Reservation>,
 }
 
 impl Tunnel {

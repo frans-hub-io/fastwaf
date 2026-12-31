@@ -28,7 +28,7 @@ use envoy_types::pb::envoy::service::auth::v3::{
 };
 use envoy_types::pb::envoy::r#type::v3::HttpStatus;
 use envoy_types::pb::google::rpc;
-use fastwaf_core::names::{REQUEST_ID_HEADER, RESERVED_HEADER_PREFIX, TAGS_HEADER};
+use fastwaf_core::names::{REQUEST_ID_HEADER, TAGS_HEADER};
 use fastwaf_core::{
     Action, AdapterKind, GatewayKind, HeaderList, Reason, RequestHead, RequestId, RequestIdSource,
     Step, StreamEnd, Verdict,
@@ -37,7 +37,7 @@ use tonic::{Request, Response, Status};
 
 use crate::client_ip::PeerKind;
 use crate::exchange::{Exchange, Facts, no_snapshot_status};
-use crate::ext_proc::{acquire, dynamic_metadata, note_resolution};
+use crate::ext_proc::{acquire, dynamic_metadata, note_resolution, removed_headers};
 use crate::mapping::{ExtAuthzAdapter, MappingInput, resolve};
 use crate::metrics::ActiveGuard;
 use crate::state::Shared;
@@ -144,14 +144,10 @@ impl Authorization for ExtAuthzService {
             .and_then(|r| r.http.as_ref())
             .ok_or_else(|| Status::invalid_argument("check request without HTTP attributes"))?;
         let mut headers = HeaderList::new();
-        let mut reserved: Vec<String> = Vec::new();
-        let mut push = |k: &str, v: &[u8], headers: &mut HeaderList| {
+        let push = |k: &str, v: &[u8], headers: &mut HeaderList| {
             let key = k.to_ascii_lowercase();
             if key.starts_with(':') {
                 return;
-            }
-            if key.starts_with(RESERVED_HEADER_PREFIX) && !reserved.contains(&key) {
-                reserved.push(key.clone());
             }
             headers.push(key.into_bytes(), v.to_vec());
         };
@@ -214,6 +210,7 @@ impl Authorization for ExtAuthzService {
             peer,
             &headers,
         );
+        let reserved = removed_headers(&headers, client.source.as_ref());
         let gateway_id = headers
             .first(REQUEST_ID_HEADER.as_bytes())
             .map(<[u8]>::to_vec);

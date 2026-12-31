@@ -63,6 +63,7 @@ const XF_SET: [&str; 5] = [XF_METHOD, XF_URI, XF_HOST, XF_PROTO, XF_FOR];
 pub fn router(shared: Arc<Shared>) -> Router {
     Router::new()
         .route("/v1/check/{namespace}/{name}", any(check))
+        .route("/v1/check/{namespace}/{name}/", any(check))
         .route("/v1/check/{namespace}/{name}/{*original}", any(check))
         .fallback(not_found)
         .with_state(shared)
@@ -312,7 +313,7 @@ fn timed_out(shared: &Shared, ex: Exchange) -> Response {
 }
 
 async fn handle(shared: Arc<Shared>, req: Request) -> Response {
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let accept = parts.headers.get("accept").map(|v| v.as_bytes().to_vec());
     let path = parts.uri.path().to_owned();
     let Some(cp) = parse_check_path(&path) else {
@@ -431,6 +432,14 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             })
         })
         .unwrap_or(ForwardSource::XForwardedHeaders);
+    // Envoy says when it sent only the first part of the body. The length is that of the part.
+    let cut = parts
+        .headers
+        .get("x-envoy-auth-partial-body")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
+    if cut {
+        parts.headers.remove("content-length");
+    }
     let gateway_id = parts
         .headers
         .get(REQUEST_ID_HEADER)
@@ -464,7 +473,7 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
     )
     .await;
     let (data, overflow, body_timed_out) = match body {
-        Ok(Ok((d, o))) => (d, o, false),
+        Ok(Ok((d, o))) => (d, o || cut, false),
         Ok(Err(())) => return bad_request(&shared, &rid, accept.as_deref()),
         Err(_) => (Vec::new(), false, true),
     };

@@ -137,7 +137,10 @@ pub enum HeadDecision {
 #[derive(Clone, Debug)]
 pub enum BodyDecision {
     /// No final decision yet.
-    Continue,
+    Continue {
+        /// Bytes of the body the WAF keeps until the next part.
+        held: u64,
+    },
     /// Forward the request without further inspection, with the tags header when present.
     Allow(Option<Bytes>),
     /// Answer with this response and stop forwarding.
@@ -178,9 +181,15 @@ pub enum ResponseDecision {
 /// Decision after a response body part.
 #[derive(Clone, Debug)]
 pub enum ResponseBodyDecision {
-    /// Streamed: send this instead of the part (`None`: the part as it is) and pass the next
-    /// one.
-    Continue(Option<Bytes>),
+    /// Streamed: go on with the next part.
+    Continue {
+        /// Send this instead of the part; `None` sends the part as it is.
+        with: Option<Bytes>,
+        /// The part became more than this: send it, then pass an empty part for the next piece.
+        more: bool,
+        /// Bytes the engine keeps for the body until the next call.
+        held: u64,
+    },
     /// The inspection of the body ended: send this instead of the part, or of the whole
     /// buffered body, and the rest of the body without passing it. The edit applies to a
     /// head that was held back.
@@ -599,11 +608,11 @@ fn tags(v: &Verdict) -> Option<Bytes> {
 
 /// The response of a blocking verdict. A block without a response cannot be answered as the
 /// policy asks, so the caller gets no decision and refuses the request itself.
-fn body_decision(step: &Step) -> Option<BodyDecision> {
+fn body_decision(step: &Step, held: u64) -> Option<BodyDecision> {
     match step {
         Step::Done(v) if v.action == Action::Block => v.block.clone().map(BodyDecision::Deny),
         Step::Done(v) => Some(BodyDecision::Allow(tags(v))),
-        _ => Some(BodyDecision::Continue),
+        _ => Some(BodyDecision::Continue { held }),
     }
 }
 
@@ -613,6 +622,9 @@ struct ResponseSide {
     streamed: bool,
     /// The body is still inspected.
     open: bool,
+    /// The time that is left for the pieces of a part. The time in which the client takes a
+    /// piece does not count.
+    left: Option<Duration>,
 }
 
 impl ResponseSide {
@@ -723,12 +735,25 @@ impl ResponseSide {
             return Some(ResponseBodyDecision::Allow(ResponseEdit::default(), None));
         }
         let last = end_of_stream || !self.streamed;
-        let (step, mut changes) = ex.response_body(data, end_of_stream, last, deadline).await;
+        let started = Instant::now();
+        let deadline = match self.left.take() {
+            Some(left) => started + left,
+            None => deadline,
+        };
+        let (step, mut changes) = ex.response_piece(data, end_of_stream, last, deadline).await;
         let edit = ResponseEdit::take(&mut changes);
         let decision = match step {
             Step::Done(v) if v.action == Action::Block => v.block.map(ResponseBodyDecision::Deny),
-            Step::NeedBody if last => None,
-            Step::NeedBody => return Some(ResponseBodyDecision::Continue(changes.body)),
+            Step::NeedBody if last && !changes.more => None,
+            Step::NeedBody => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                self.left = changes.more.then_some(left);
+                return Some(ResponseBodyDecision::Continue {
+                    with: changes.body,
+                    more: changes.more,
+                    held: changes.held,
+                });
+            }
             _ => Some(ResponseBodyDecision::Allow(edit, changes.body)),
         };
         self.open = false;
@@ -899,7 +924,7 @@ async fn run(
         if last && !decided {
             break StreamEnd::GatewayError;
         }
-        let Some(decision) = body_decision(&step) else {
+        let Some(decision) = body_decision(&step, ex.request_held()) else {
             break StreamEnd::GatewayError;
         };
         let _ = reply.send(decision);

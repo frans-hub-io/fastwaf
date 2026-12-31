@@ -43,12 +43,12 @@ use envoy_types::pb::envoy::service::ext_proc::v3::{
 use envoy_types::pb::envoy::r#type::v3::HttpStatus;
 use envoy_types::pb::google::protobuf::{Struct, Value, value::Kind};
 use fastwaf_core::names::{
-    IMMEDIATE_RESPONSE_DETAILS_PREFIX, METADATA_NAMESPACE, REQUEST_ID_HEADER,
-    RESERVED_HEADER_PREFIX, TAGS_HEADER,
+    IMMEDIATE_RESPONSE_DETAILS_PREFIX, METADATA_NAMESPACE, ORIGINAL_REQUEST_HEADERS,
+    REQUEST_ID_HEADER, RESERVED_HEADER_PREFIX, TAGS_HEADER,
 };
 use fastwaf_core::{
-    Action, AdapterKind, BindingResolution, GatewayKind, HeaderList, RequestHead, RequestId,
-    RequestIdSource, ResponseChanges, ResponseHead, RouteKind, Step, StreamEnd, Verdict,
+    Action, AdapterKind, BindingResolution, ClientIpSource, GatewayKind, HeaderList, RequestHead,
+    RequestId, RequestIdSource, ResponseChanges, ResponseHead, RouteKind, Step, StreamEnd, Verdict,
 };
 use fastwaf_ir::BodyMode;
 use fastwaf_ir::plugins::ids::GRPC;
@@ -137,8 +137,6 @@ pub struct ParsedHead {
     pub protocol: Option<Vec<u8>>,
     /// Headers without pseudo-headers.
     pub headers: HeaderList,
-    /// Names of inbound `x-fastwaf-*` headers (removed upstream).
-    pub reserved: Vec<String>,
 }
 
 fn header_bytes(h: &HeaderValue) -> &[u8] {
@@ -147,6 +145,35 @@ fn header_bytes(h: &HeaderValue) -> &[u8] {
     } else {
         &h.raw_value
     }
+}
+
+/// The headers of a client that must not reach the backend, named as they were sent: the
+/// reserved ones, and [`ORIGINAL_REQUEST_HEADERS`] unless a trusted proxy is in front. A name
+/// with `_` for `-` counts too, because some backends cannot tell them apart.
+pub(crate) fn removed_headers(
+    headers: &HeaderList,
+    client: Option<&ClientIpSource>,
+) -> Vec<String> {
+    let behind_proxy = !matches!(
+        client,
+        None | Some(ClientIpSource::Peer | ClientIpSource::ProxyProtocol)
+    );
+    let mut out: Vec<String> = Vec::new();
+    for h in headers.iter() {
+        if !h.name.starts_with(b"x") {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&h.name);
+        let plain = name.replace('_', "-");
+        let original = ORIGINAL_REQUEST_HEADERS.contains(&plain.as_str());
+        if (plain.starts_with(RESERVED_HEADER_PREFIX)
+            || original && !(behind_proxy && plain == name))
+            && !out.iter().any(|n| *n == name)
+        {
+            out.push(name.into_owned());
+        }
+    }
+    out
 }
 
 /// Splits an ext_proc header map into the request line and headers.
@@ -165,12 +192,7 @@ pub fn parse_headers(h: &HttpHeaders) -> ParsedHead {
             ":scheme" => out.scheme = value.to_vec(),
             ":protocol" => out.protocol = Some(value.to_vec()),
             k if k.starts_with(':') => {}
-            k => {
-                if k.starts_with(RESERVED_HEADER_PREFIX) && !out.reserved.iter().any(|r| r == k) {
-                    out.reserved.push(k.to_owned());
-                }
-                out.headers.push(key.clone().into_bytes(), value.to_vec());
-            }
+            _ => out.headers.push(key.into_bytes(), value.to_vec()),
         }
     }
     if out.authority.is_empty()
@@ -579,6 +601,7 @@ async fn on_headers(
         end_of_stream: h.end_of_stream,
     };
     let mut facts = Facts::from_head(&head, shared.cfg.test_mode.ftw_markers);
+    let client_source = client.source.clone();
     facts.client_ip_source = client.source;
     facts.client_ip_shared_peer = client.shared_peer;
     // Only the route kind makes it a gRPC call: any other backend may ignore the content type.
@@ -621,7 +644,7 @@ async fn on_headers(
 
     let inspect_response = ex.wants_response();
     let (more, set) = ex.response_request_headers(&parsed.headers);
-    let mut remove_headers = parsed.reserved.clone();
+    let mut remove_headers = removed_headers(&parsed.headers, client_source.as_ref());
     remove_headers.extend(more);
     let mut set_headers: Vec<HeaderValueOption> = set
         .iter()

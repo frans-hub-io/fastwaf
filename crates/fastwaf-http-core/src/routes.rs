@@ -34,9 +34,9 @@ use crate::compress::Compression;
 use crate::cors::{Cors, CorsRule};
 use crate::external::ExternalAuth;
 use crate::headers::HeaderChanges;
-use crate::jwt::JwtRule;
+use crate::jwt::{JwtRule, remove_cookies};
 use crate::mirror::Mirror;
-use crate::oidc::OidcLogin;
+use crate::oidc::{OidcLogin, owns};
 use crate::path::{PathOptions, normalize_path};
 use crate::upstream::Backend;
 use crate::websocket::WebSocketOptions;
@@ -354,7 +354,6 @@ fn query_value(query: Option<&str>, name: &str) -> Option<String> {
     })
 }
 
-/// A compiled rule.
 /// How a rule finds out who sent a request.
 #[derive(Debug)]
 pub(crate) enum Auth {
@@ -395,6 +394,54 @@ pub(crate) struct Selected {
     context: Option<RouteContext>,
 }
 
+/// The cookies of a login and the hosts it is on. A browser sends them with every request to
+/// such a host, whatever the port and the path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoginCookies {
+    /// The session cookie; the others start with it and a dot.
+    name: String,
+    /// Hosts, or suffixes with their leading dot; none is every host.
+    hosts: Vec<String>,
+}
+
+impl LoginCookies {
+    /// The logins of `routes`. Routes without hostnames are on `host`, exact or `*.suffix`, and
+    /// on every host when that is absent too.
+    pub fn of(host: Option<&str>, routes: &[RouteSpec]) -> Vec<Self> {
+        let mut all = Vec::new();
+        for route in routes {
+            let filters = route.rules.iter().flat_map(|r| &r.filters);
+            for filter in filters {
+                let Filter::Oidc(login) = filter else {
+                    continue;
+                };
+                let named = route.hostnames.iter().map(String::as_str);
+                let listener = host.filter(|_| route.hostnames.is_empty());
+                let hosts = named.chain(listener).filter_map(|name| {
+                    let (wild, host) = parse_hostname(name)?;
+                    Some(if wild { format!(".{host}") } else { host })
+                });
+                let found = LoginCookies {
+                    name: login.cookie().to_owned(),
+                    hosts: hosts.collect(),
+                };
+                if !all.contains(&found) {
+                    all.push(found);
+                }
+            }
+        }
+        all
+    }
+
+    fn is_on(&self, host: &str) -> bool {
+        let on = |h: &String| match h.starts_with('.') {
+            true => host.len() > h.len() && host.ends_with(h.as_str()),
+            false => host == h,
+        };
+        self.hosts.is_empty() || self.hosts.iter().any(on)
+    }
+}
+
 /// An immutable, compiled set of routes.
 #[derive(Debug, Default)]
 pub struct RouteTable {
@@ -405,6 +452,7 @@ pub struct RouteTable {
     context: Option<RouteContext>,
     /// A rule has a CORS filter.
     cors: bool,
+    logins: Vec<LoginCookies>,
 }
 
 /// Whether a hostname is a wildcard, and its host in lower case without `*.`; `None` when it is
@@ -640,7 +688,10 @@ impl RouteTable {
     /// Compiles `routes`. A route with an error fails the whole table, so the caller decides
     /// which routes to leave out.
     pub fn compile(routes: &[RouteSpec]) -> Result<Self, RouteError> {
-        let mut table = RouteTable::default();
+        let mut table = RouteTable {
+            logins: LoginCookies::of(None, routes),
+            ..RouteTable::default()
+        };
         for route in routes {
             table.add(route).map_err(|reason| RouteError {
                 route: route.id.clone(),
@@ -664,6 +715,37 @@ impl RouteTable {
     pub fn with_context(mut self, context: RouteContext) -> Self {
         self.context = Some(context);
         self
+    }
+
+    /// Also hides the cookies of these logins, which other tables have for the same hosts.
+    pub fn with_logins(mut self, logins: &[LoginCookies]) -> Self {
+        for login in logins {
+            if !self.logins.contains(login) {
+                self.logins.push(login.clone());
+            }
+        }
+        self
+    }
+
+    /// Removes the cookies of the logins that the host has and `rule` does not ask for.
+    pub(crate) fn hide_logins(&self, rule: &Rule, head: &mut RequestHead) {
+        let own = match &rule.auth {
+            Some(Auth::Oidc(login)) => Some(login.cookie()),
+            _ => None,
+        };
+        let on_host = |l: &&LoginCookies| own != Some(l.name.as_str()) && l.is_on(&head.host);
+        let others: Vec<&str> = self
+            .logins
+            .iter()
+            .filter(on_host)
+            .map(|l| l.name.as_str())
+            .collect();
+        if !others.is_empty() {
+            remove_cookies(&mut head.headers, |name| {
+                others.iter().any(|login| owns(login, name))
+                    && !own.is_some_and(|login| owns(login, name))
+            });
+        }
     }
 
     fn add(&mut self, route: &RouteSpec) -> Result<(), String> {

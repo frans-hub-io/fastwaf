@@ -1239,7 +1239,7 @@ async fn serve_http(
     client: SocketAddr,
 ) -> &'static str {
     let conn = &adm.guard.conn;
-    let _tls_budget = a._tls_budget;
+    let tls_budget = a._tls_budget;
     let Some(proxy) = ctx.http.proxy() else {
         return "no_route";
     };
@@ -1278,6 +1278,11 @@ async fn serve_http(
     };
     let needed = listener.connection_reserve(protocol == Protocol::Http2);
     let extra = needed.saturating_sub(adm.reservation.bytes());
+    let tls = tls_budget.as_ref().map_or(0, Reservation::bytes);
+    let Some(_share) = proxy.count_connection(&listener, client.ip(), needed + tls) else {
+        refuse(ctx, &conn.listener_name(), conn.source, Refusal::Admission);
+        return "admission";
+    };
     let Some(_reservation) =
         reserve_making_room(ctx, conn.key, &mut adm.claim.clone(), extra).await
     else {

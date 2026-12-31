@@ -37,6 +37,8 @@ enum Step {
     Continue,
     Replace,
     Rewrite,
+    /// Each part becomes this many pieces, the second of them empty, and an end.
+    Pieces(u32),
     Deny,
     Fail,
     Panic,
@@ -54,6 +56,8 @@ struct Plan {
 struct Hook {
     plan: Plan,
     log: Arc<Mutex<Vec<String>>>,
+    /// Pieces of the current part, and whether it is the last one.
+    part: (u32, bool),
 }
 
 fn mark() -> HeaderChanges {
@@ -72,6 +76,7 @@ impl Inspector for Hook {
         Box::new(Hook {
             plan: self.plan,
             log: self.log.clone(),
+            part: (0, false),
         })
     }
 }
@@ -145,6 +150,11 @@ impl Inspection for Hook {
     fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
         self.note(format!("body {} {end}", String::from_utf8_lossy(&data)));
         let step = self.plan.body.unwrap().1;
+        self.part = match !data.is_empty() || end {
+            true => (1, end),
+            false => (self.part.0 + 1, self.part.1),
+        };
+        let (pieces, last) = self.part;
         Box::pin(async move {
             trouble(step).await?;
             Ok(match step {
@@ -154,6 +164,12 @@ impl Inspection for Hook {
                     _ => "changed".into(),
                 }),
                 Step::Rewrite => ResponseBodyDecision::Replace(mark(), "end".into()),
+                Step::Pieces(n) if pieces < n => ResponseBodyDecision::More(match pieces {
+                    2 => Bytes::new(),
+                    _ => format!("<{pieces}>").into(),
+                }),
+                Step::Pieces(_) if last => ResponseBodyDecision::Replace(mark(), "end".into()),
+                Step::Pieces(_) => ResponseBodyDecision::Substitute("part".into()),
                 Step::Replace => ResponseBodyDecision::Replace(mark(), "gone".into()),
                 Step::Deny if data.windows(3).any(|w| w == b"cre") => {
                     ResponseBodyDecision::Deny(DenyResponse::new(StatusCode::BAD_GATEWAY))
@@ -166,7 +182,7 @@ impl Inspection for Hook {
 
     fn response_trailers(&mut self, t: HeaderMap) -> HookFuture<'_, ResponseTrailersDecision> {
         self.note(format!("trailers {}", t.len()));
-        let rewrites = matches!(self.plan.body, Some((_, Step::Rewrite)));
+        let rewrites = matches!(self.plan.body, Some((_, Step::Rewrite | Step::Pieces(_))));
         Box::pin(async move {
             Ok(match rewrites {
                 true => ResponseTrailersDecision::Pass {
@@ -195,6 +211,7 @@ fn start(plan: Plan, backend: Arc<Backend>) -> Running {
     let hook = Hook {
         plan,
         log: Arc::clone(&log),
+        part: (0, false),
     };
     let budget = Arc::new(Budget {
         limit: 1_000_000.into(),
@@ -430,6 +447,32 @@ async fn streams_are_rewritten() {
     let (r, log) = run(p, OK).await;
     assert!(!r.contains("secret"), "{r}");
     assert_eq!(log.last().unwrap(), "end GatewayError");
+}
+
+#[tokio::test]
+async fn a_part_can_become_several_pieces() {
+    let way = Some((REWRITTEN, Step::Pieces(4)));
+    let (r, log) = run(plan(Step::Pass, way), OK).await;
+    let chunks = "3\r\n<1>\r\n3\r\n<3>\r\n3\r\nend\r\n0\r\n\r\n";
+    assert!(r.ends_with(&format!("\r\n\r\n{chunks}")), "{r}");
+    let empty = "body  false";
+    assert_eq!(
+        log[1..],
+        ["body secret true", empty, empty, empty, "end Completed"]
+    );
+
+    const TRAILERS: &str =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nsecret\r\n0\r\nX-T: 1\r\n\r\n";
+    let (r, log) = run(plan(Step::Pass, way), TRAILERS).await;
+    let body = r.split_once("\r\n\r\n").unwrap().1;
+    assert!(body.starts_with("3\r\n<1>\r\n3\r\n<3>\r\n"), "{r}");
+    assert!(body.contains("part") && body.contains("last"), "{r}");
+    assert!(!r.contains("secret"), "{r}");
+    assert_eq!(log[log.len() - 2], "trailers 1");
+
+    // Only a rewritten body has pieces.
+    let (r, _) = run(plan(Step::Pass, Some((STREAMED, Step::Pieces(4)))), OK).await;
+    assert!(!r.contains("<1>") && !r.contains("secret"), "{r}");
 }
 
 #[tokio::test]

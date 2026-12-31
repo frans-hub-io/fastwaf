@@ -109,14 +109,20 @@ async fn a_streamed_body_ends_with_trailers() {
         .response_body("one sec".into(), false)
         .await
         .expect("part");
-    let ResponseBodyDecision::Continue(Some(first)) = d else {
+    let ResponseBodyDecision::Continue {
+        with: Some(first), ..
+    } = d
+    else {
         panic!("{d:?}")
     };
     let d = tx
         .response_body("ret two".into(), false)
         .await
         .expect("part");
-    let ResponseBodyDecision::Continue(Some(second)) = d else {
+    let ResponseBodyDecision::Continue {
+        with: Some(second), ..
+    } = d
+    else {
         panic!("{d:?}")
     };
     let d = tx

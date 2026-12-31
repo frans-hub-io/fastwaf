@@ -132,6 +132,17 @@ fn headers(pairs: &[(&str, &str)]) -> HeaderList {
 }
 
 fn request(policy: Arc<CompiledPolicy>, method: &str) -> Transaction {
+    let (tx, step) = request_of(policy, method, None);
+    assert!(matches!(step, Step::Done(_)));
+    tx
+}
+
+/// A request whose body of the type `body` follows.
+fn request_of(
+    policy: Arc<CompiledPolicy>,
+    method: &str,
+    body: Option<&str>,
+) -> (Transaction, Step) {
     let mut tx = Transaction::new(
         policy,
         TxMeta {
@@ -141,7 +152,9 @@ fn request(policy: Arc<CompiledPolicy>, method: &str) -> Transaction {
             started: Instant::now(),
         },
     );
-    let h = headers(&[("host", "www.example.com")]);
+    let mut h = vec![("host", "www.example.com")];
+    h.extend(body.map(|kind| ("content-type", kind)));
+    let h = headers(&h);
     let step = tx.on_request_headers(&RequestHead {
         method: method.as_bytes(),
         path_and_query: b"/",
@@ -151,10 +164,9 @@ fn request(policy: Arc<CompiledPolicy>, method: &str) -> Transaction {
         client_ip: "203.0.113.5".parse().ok(),
         gateway_request_id: None,
         trace_parent: None,
-        end_of_stream: true,
+        end_of_stream: body.is_none(),
     });
-    assert!(matches!(step, Step::Done(_)));
-    tx
+    (tx, step)
 }
 
 fn respond(tx: &mut Transaction, status: u16, h: &[(&str, &str)]) -> (Step, ResponseChanges) {
@@ -405,4 +417,166 @@ fn a_body_processor_needs_an_explicit_delivery() {
     let mut registry = PluginRegistry::new();
     registry.response_processors.push(Arc::new(Words));
     assert!(compile_policy(&ir, &objects, &registry, &CompileLimits::default()).is_err());
+}
+
+/// Lines that compress about 60 to 1, behind text that does not compress.
+fn growing(lines: usize) -> Vec<u8> {
+    let mut x = 1_u64;
+    let noise = std::iter::repeat_with(|| {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_"[(x >> 58) as usize]
+    });
+    let mut out: Vec<u8> = noise.take(200_000).collect();
+    for i in 0..lines {
+        let mark = if i == lines / 2 { "secret" } else { "public" };
+        out.extend(format!("{{\"level\":\"info\",\"kind\":\"{mark}\",\"ok\":true}}\n").bytes());
+    }
+    out
+}
+
+fn coded(coding: &str, data: &[u8]) -> Vec<u8> {
+    let level = flate2::Compression::best();
+    match coding {
+        "gzip" => {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), level);
+            e.write_all(data).expect("gzip");
+            e.finish().expect("gzip")
+        }
+        "deflate" => {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), level);
+            e.write_all(data).expect("deflate");
+            e.finish().expect("deflate")
+        }
+        _ => {
+            let mut out = Vec::new();
+            let mut e = brotli::CompressorWriter::new(&mut out, 4096, 5, 18);
+            e.write_all(data).expect("brotli");
+            drop(e);
+            out
+        }
+    }
+}
+
+#[test]
+fn a_streamed_part_leaves_in_windows_however_far_it_expands() {
+    let text = growing(200_000);
+    let edited = String::from_utf8(text.clone())
+        .expect("text")
+        .replace("secret", "******");
+    for coding in ["gzip", "deflate", "br"] {
+        for size in [16 * 1024, usize::MAX] {
+            let p = policy(|ir| {
+                ir.response = Some(ResponseIr::new(ResponseBodyMode::Streamed));
+                ir.timeouts.request_cpu_budget_ms = 20_000;
+            });
+            let mut tx = request(p, "GET");
+            let (step, _) = respond(&mut tx, 200, &[TEXT, ("content-encoding", coding)]);
+            assert!(matches!(step, Step::NeedBody));
+            let body = coded(coding, &text);
+            assert!(body.len() < text.len() / 20, "{coding}: {}", body.len());
+            let mut out = Vec::new();
+            let parts: Vec<&[u8]> = body.chunks(size.min(body.len())).collect();
+            for (i, data) in parts.iter().enumerate() {
+                let end = i + 1 == parts.len();
+                let (mut step, mut c) = part(&mut tx, data, end, end);
+                loop {
+                    let piece = c.body.expect("rewritten");
+                    assert!(piece.len() <= 64 * 1024 + 8, "{coding}: {}", piece.len());
+                    out.extend_from_slice(&piece);
+                    if !c.more {
+                        break;
+                    }
+                    assert!(matches!(step, Step::NeedBody));
+                    let left = data.len() as u64;
+                    assert!(c.held < 600 * 1024 + 2 * left, "{coding}: {}", c.held);
+                    (step, c) = part(&mut tx, b"", false, false);
+                }
+                assert_eq!(matches!(step, Step::Continue), end, "{coding}");
+            }
+            assert!(out == edited.as_bytes(), "{coding}: {} bytes", out.len());
+        }
+    }
+}
+
+#[test]
+fn a_streamed_body_that_is_only_read_takes_one_call_a_part() {
+    let p = policy(|ir| {
+        ir.mode = Mode::Monitor;
+        ir.response = Some(ResponseIr::new(ResponseBodyMode::Streamed));
+        ir.timeouts.request_cpu_budget_ms = 20_000;
+    });
+    let mut tx = request(p, "GET");
+    let (step, _) = respond(&mut tx, 200, &[TEXT, ("content-encoding", "gzip")]);
+    assert!(matches!(step, Step::NeedBody));
+    let mut text = growing(200_000);
+    text.extend_from_slice(b"forbidden");
+    let (step, c) = part(&mut tx, &gzip(&text), true, true);
+    assert!(matches!(step, Step::Continue));
+    assert!(c.is_empty() && !c.more);
+    let v = tx.verdict().expect("verdict");
+    assert_eq!(v.would_be, Some(Action::Block));
+}
+
+#[test]
+fn the_pieces_of_a_part_share_its_cpu_budget() {
+    let p = policy(|ir| {
+        ir.response = Some(ResponseIr::new(ResponseBodyMode::Streamed));
+        ir.timeouts.request_cpu_budget_ms = 20;
+    });
+    let mut tx = request(p, "GET");
+    respond(&mut tx, 200, &[TEXT, ("content-encoding", "gzip")]);
+    let body = gzip(&growing(2_000_000));
+    let (mut step, mut c) = part(&mut tx, &body, true, true);
+    while c.more {
+        (step, c) = part(&mut tx, b"", false, false);
+    }
+    assert!(matches!(&step, Step::Done(v) if v.reason == Reason::BudgetExceeded));
+}
+
+#[test]
+fn what_is_kept_of_a_request_body_is_known_and_freed() {
+    let words = "some words ".repeat(30_000);
+    let list = format!("[{}\"\"]", "\"ab\",".repeat(9_000));
+    let nested = format!("{{\"note\":\"{words}");
+    let form = format!("a=1&note={}", words.replace(' ', "+"));
+    let part = "--b\r\ncontent-disposition: form-data; name=\"note\"\r\n\r\n";
+    for (kind, text, end) in [
+        ("application/x-www-form-urlencoded", form, ""),
+        ("text/plain", words.clone(), ""),
+        ("application/json", nested, "\"}"),
+        ("application/json", list, ""),
+        (
+            "multipart/form-data; boundary=b",
+            format!("{part}{words}"),
+            "\r\n--b--\r\n",
+        ),
+    ] {
+        let p = policy(|ir| {
+            ir.body.mode = fastwaf_ir::BodyMode::Streamed;
+            ir.timeouts.request_cpu_budget_ms = 20_000;
+        });
+        let (mut tx, step) = request_of(p, "POST", Some(kind));
+        assert!(matches!(step, Step::NeedBody), "{kind}");
+        assert!(tx.request_held() < 1024);
+        for data in text.as_bytes().chunks(16 * 1024) {
+            let step = tx.on_request_body(BodyChunk {
+                data,
+                end_of_stream: false,
+                last_delivery: false,
+            });
+            assert!(matches!(step, Step::NeedBody), "{kind}");
+        }
+        assert!(tx.request_held() >= text.len() as u64, "{kind}");
+        assert!(tx.request_held() < 2 << 20, "{kind}");
+        let step = tx.on_request_body(BodyChunk {
+            data: end.as_bytes(),
+            end_of_stream: true,
+            last_delivery: true,
+        });
+        assert!(matches!(step, Step::Done(_)), "{kind}");
+        assert_eq!(tx.request_held(), 0);
+        let names = tx.body_names(64, 128);
+        respond(&mut tx, 200, &[TEXT]);
+        assert_eq!(tx.body_names(64, 128), names, "{kind}");
+    }
 }

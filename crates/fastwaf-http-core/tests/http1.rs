@@ -300,6 +300,7 @@ async fn a_streamed_body_is_decided_part_by_part() {
         "x-real-ip",
         "X_Real_IP",
         "x-fastwaf-score",
+        "X-Original-URL",
         "content_length",
     ] {
         let refused = p.exchange(trailers(name).as_bytes()).await;

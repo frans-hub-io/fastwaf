@@ -47,9 +47,23 @@ pub trait MemoryBudget: Send + Sync + 'static {
         let _ = (client, percent);
         self.try_reserve(bytes)
     }
+
+    /// Counts `bytes` that are reserved already for one client as well: `None` when the client
+    /// would then hold more than `percent` of the memory. The default counts nothing.
+    fn count_for(&self, client: IpAddr, percent: u8, bytes: u64) -> Option<Reservation> {
+        let _ = (client, percent, bytes);
+        Some(Box::new(()))
+    }
+
+    /// Whether so little is left that a client that takes nothing of its response has to go
+    /// earlier than usual.
+    fn is_short(&self) -> bool {
+        false
+    }
 }
 
 /// The part of a [`MemoryBudget`] that one client may hold.
+#[derive(Clone)]
 pub(crate) struct ClientMemory {
     pub(crate) budget: Arc<dyn MemoryBudget>,
     pub(crate) client: IpAddr,
@@ -62,6 +76,20 @@ impl MemoryBudget for ClientMemory {
         match self.percent {
             Some(p) => self.budget.try_reserve_for(self.client, p, bytes),
             None => self.budget.try_reserve(bytes),
+        }
+    }
+
+    fn is_short(&self) -> bool {
+        self.budget.is_short()
+    }
+}
+
+impl ClientMemory {
+    /// Counts bytes for the client that are reserved already.
+    pub(crate) fn count(&self, bytes: u64) -> Option<Reservation> {
+        match self.percent {
+            Some(p) => self.budget.count_for(self.client, p, bytes),
+            None => Some(Box::new(())),
         }
     }
 }
@@ -171,6 +199,13 @@ pub trait Inspection: Send {
     /// on the last part, which may be empty; a buffered body over its limit comes without it.
     fn body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, BodyDecision>;
 
+    /// Bytes the hook keeps for a streamed request body until its next part, asked for after
+    /// each part. They are reserved from the memory of the client. A hook around another one has
+    /// to pass this on.
+    fn request_held(&self) -> u64 {
+        0
+    }
+
     /// Decides on the trailers, in place of a last body part when the body is streamed.
     fn trailers(&mut self, trailers: HeaderMap) -> HookFuture<'_, BodyDecision>;
 
@@ -201,6 +236,12 @@ pub trait Inspection: Send {
     fn response_body(&mut self, data: Bytes, end: bool) -> HookFuture<'_, ResponseBodyDecision> {
         let _ = (data, end);
         Box::pin(async { Ok(ResponseBodyDecision::Pass(HeaderChanges::default())) })
+    }
+
+    /// Bytes the hook keeps for the response body until its next part, asked for after each
+    /// part. They are reserved from the memory of the client.
+    fn response_held(&self) -> u64 {
+        0
     }
 
     /// Decides on the trailers of the response, after its last body part.
@@ -490,7 +531,7 @@ impl Opened {
         self,
         body: ClientBody,
         mode: BodyMode,
-        budget: &dyn MemoryBudget,
+        budget: &ClientMemory,
     ) -> Result<Approved, Refused> {
         let state = body.state();
         let length = self.head.content_length;
@@ -527,6 +568,8 @@ impl Opened {
                     session: self.session,
                     timeout: self.timeout,
                     decided: false,
+                    memory: budget.clone(),
+                    held: HookMemory::default(),
                 };
                 if d == BodyDelivery::Duplex {
                     let rest = Rest::Gated(Gated::new(gate));
@@ -675,6 +718,21 @@ impl Buffer {
         Ok(())
     }
 
+    /// `data` that is in memory already, with a reservation.
+    pub(crate) fn hold(data: Bytes, budget: &dyn MemoryBudget) -> Result<Bytes, Refused> {
+        struct Whole {
+            data: Bytes,
+            _reserved: Reservation,
+        }
+        impl AsRef<[u8]> for Whole {
+            fn as_ref(&self) -> &[u8] {
+                &self.data
+            }
+        }
+        let _reserved = reserve(budget, data.len())?;
+        Ok(Bytes::from_owner(Whole { data, _reserved }))
+    }
+
     /// The bytes; the reservation lives as long as they do.
     pub(crate) fn finish(self) -> Bytes {
         if self.held.data.is_empty() {
@@ -734,6 +792,35 @@ struct Gate {
     session: Arc<Session>,
     timeout: Duration,
     decided: bool,
+    memory: ClientMemory,
+    held: HookMemory,
+}
+
+/// What a hook keeps of a body, reserved for the client. It only grows until it is dropped.
+#[derive(Default)]
+pub(crate) struct HookMemory {
+    bytes: u64,
+    reserved: Vec<Reservation>,
+}
+
+impl HookMemory {
+    pub(crate) fn new(bytes: u64, reserved: Reservation) -> Self {
+        HookMemory {
+            bytes,
+            reserved: vec![reserved],
+        }
+    }
+
+    pub(crate) fn keep(&mut self, bytes: u64, memory: &ClientMemory) -> Result<(), Refused> {
+        const STEP: u64 = 64 * 1024;
+        if bytes > self.bytes {
+            let more = (bytes - self.bytes).next_multiple_of(STEP);
+            let reserved = memory.try_reserve(more).ok_or(Refused::NoMemory)?;
+            self.reserved.push(reserved);
+            self.bytes += more;
+        }
+        Ok(())
+    }
 }
 
 struct Part {
@@ -776,7 +863,16 @@ impl Gate {
         let end = part.last && part.trailers.is_none();
         if part.data.is_some() || end {
             let data = part.data.clone().unwrap_or_default();
-            let decision = ask(&self.session, self.timeout, |i| i.body(data, end)).await?;
+            let asked = ask(&self.session, self.timeout, |i| {
+                Box::pin(async move {
+                    let decision = i.body(data, end).await?;
+                    Ok((decision, i.request_held()))
+                })
+            });
+            let (decision, held) = asked.await?;
+            if matches!(decision, BodyDecision::Continue) {
+                self.held.keep(held, &self.memory)?;
+            }
             self.settle(decision, end, &mut part)?;
         }
         if let Some(trailers) = part.trailers.clone().filter(|_| !self.decided) {
@@ -790,6 +886,7 @@ impl Gate {
         if last || !matches!(d, BodyDecision::Continue) {
             part.changes = Some(final_decision(d)?);
             self.decided = true;
+            self.held = HookMemory::default();
         }
         Ok(())
     }

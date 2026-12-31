@@ -12,14 +12,15 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{self, HeaderMap};
+use http::header::{self, HeaderMap, HeaderValue};
 use http::{HeaderName, StatusCode};
 use http_body::{Body, Frame, SizeHint};
 
 use crate::body::{BodyError, Layer, ReplyBody};
 use crate::headers::HeaderChanges;
 use crate::inspect::{
-    Buffer, DenyResponse, HookFailure, MemoryBudget, Refused, Session, ask, checked,
+    Buffer, ClientMemory, DenyResponse, HookFailure, HookMemory, MemoryBudget as _, Refused,
+    Session, ask, checked,
 };
 
 /// What follows when the inspection of a response or of a WebSocket message fails: an error, a
@@ -90,6 +91,9 @@ pub enum ResponseBodyDecision {
     /// Send this, which may be empty, in place of the part; the decision is still open. Only
     /// for a streamed body with `rewrite`, and not for its last part.
     Substitute(Bytes),
+    /// Send this, which may be empty: the part became more than one piece. The next piece is
+    /// asked for with an empty part, without `end`. Only for a streamed body with `rewrite`.
+    More(Bytes),
     /// Send everything without further inspection. Header changes take effect while the head
     /// is held back, that is for a buffered body.
     Pass(HeaderChanges),
@@ -141,7 +145,27 @@ pub(crate) struct Inspecting<'a> {
     pub(crate) session: &'a Arc<Session>,
     pub(crate) timeout: Duration,
     pub(crate) on_failure: OnFailure,
-    pub(crate) budget: &'a dyn MemoryBudget,
+    pub(crate) budget: &'a ClientMemory,
+}
+
+/// A decoder of the hook and one piece of its output.
+const DECODING: u64 = 160 * 1024;
+
+/// The content coding of a body, if it has one.
+fn coding(headers: &HeaderMap) -> Option<&HeaderValue> {
+    let coding = headers.get(header::CONTENT_ENCODING);
+    coding.filter(|c| !c.as_bytes().eq_ignore_ascii_case(b"identity"))
+}
+
+/// The most that `sent` bytes can become when the hook decodes them.
+fn decoded(headers: &HeaderMap, sent: usize, max: u64) -> u64 {
+    /// The most that deflate makes of one byte.
+    const DEFLATE: u64 = 1032;
+    match coding(headers) {
+        None => 0,
+        Some(c) if c.as_bytes().eq_ignore_ascii_case(b"br") => max,
+        Some(_) => max.min(DEFLATE.saturating_mul(sent as u64)),
+    }
 }
 
 impl Inspecting<'_> {
@@ -169,12 +193,18 @@ impl Inspecting<'_> {
                 return Ok(reply);
             }
         };
+        let coded = coding(&reply.headers).is_some();
         changes.apply(&mut reply.headers);
         match delivery {
             None => Ok(reply),
             Some(_) if !has_body => self.buffered(reply, 0).await,
             Some(ResponseDelivery::Buffered { max_bytes }) => self.buffered(reply, max_bytes).await,
             Some(ResponseDelivery::Streamed { max_bytes, rewrite }) => {
+                let first = if coded { DECODING } else { 0 };
+                let Some(reserved) = self.budget.try_reserve(first) else {
+                    self.survives(Refused::NoMemory)?;
+                    return Ok(reply);
+                };
                 if rewrite {
                     reply.length = None;
                 }
@@ -186,6 +216,9 @@ impl Inspecting<'_> {
                     left: max_bytes,
                     rewrite,
                     open: true,
+                    more: None,
+                    memory: self.budget.clone(),
+                    held: HookMemory::new(first, reserved),
                 };
                 reply.body = ReplyBody::layer(Gated::new(gate));
                 Ok(reply)
@@ -214,7 +247,12 @@ impl Inspecting<'_> {
             rest: (!read.ended)
                 .then(|| std::mem::replace(&mut reply.body, ReplyBody::full(Bytes::new()))),
         };
-        if !read.no_memory {
+        let decoded = decoded(&reply.headers, read.data.len(), max_bytes);
+        let decoding = self.budget.try_reserve(decoded);
+        if decoding.is_none() && !read.no_memory {
+            self.survives(Refused::NoMemory)?;
+        }
+        if decoding.is_some() && !read.no_memory {
             match self.judge(&read.data, read.ended, read.trailers).await {
                 Ok(Judged {
                     changes,
@@ -226,7 +264,8 @@ impl Inspecting<'_> {
                     }
                     if let Some(body) = body {
                         drop_descriptions(&mut reply.headers);
-                        reply.body = ReplyBody::full(body);
+                        drop(decoding);
+                        reply.body = ReplyBody::full(Buffer::hold(body, self.budget)?);
                         return Ok(reply);
                     }
                     kept.trailers = trailers;
@@ -359,7 +398,9 @@ impl Judged {
                 self.changes.push(checked(c)?);
                 self.body = Some(body);
             }
-            ResponseBodyDecision::Replace(..) | ResponseBodyDecision::Substitute(_) => {
+            ResponseBodyDecision::Replace(..)
+            | ResponseBodyDecision::Substitute(_)
+            | ResponseBodyDecision::More(_) => {
                 return Err(Refused::Hook(HookFailure::NotReplaceable));
             }
             ResponseBodyDecision::Continue => {
@@ -426,6 +467,11 @@ struct Gate {
     rewrite: bool,
     /// The hook has not decided on everything.
     open: bool,
+    /// The hook has more output for this part, which is what is left of it.
+    more: Option<Part>,
+    memory: ClientMemory,
+    /// What the hook keeps, and its reservations.
+    held: HookMemory,
 }
 
 #[derive(Default)]
@@ -439,6 +485,9 @@ impl Gate {
     /// The next part that may be sent. The last bytes of a body with a known length wait for
     /// the final decision, because with them the client has the whole response.
     async fn step(&mut self) -> Result<Part, BodyError> {
+        if let Some(part) = self.more.take() {
+            return self.judge(part, Bytes::new(), false).await;
+        }
         let mut part = Part::default();
         let mut next = self.body.next().await.transpose()?;
         if let Some(frame) = next.take_if(|f| f.is_data()) {
@@ -460,9 +509,40 @@ impl Gate {
         if part.data.is_some() || end {
             let data = part.data.clone().unwrap_or_default();
             self.left = self.left.saturating_sub(data.len() as u64);
-            let asked = ask(&self.session, self.timeout, |i| i.response_body(data, end)).await;
-            self.settle(asked, end, &mut part.data)?;
+            return self.judge(part, data, end).await;
         }
+        self.finish(part).await
+    }
+
+    /// Asks for the decision on `data`, which is `part` or empty for the next piece of it.
+    async fn judge(&mut self, mut part: Part, data: Bytes, end: bool) -> Result<Part, BodyError> {
+        let asked = ask(&self.session, self.timeout, |i| {
+            Box::pin(async move {
+                let decision = i.response_body(data, end).await?;
+                Ok((decision, i.response_held()))
+            })
+        });
+        let decision = match asked.await {
+            Ok((decision, held)) => self.held.keep(held, &self.memory).map(|()| decision),
+            Err(refused) => Err(refused),
+        };
+        if let Ok(ResponseBodyDecision::More(piece)) = &decision
+            && self.rewrite
+        {
+            let piece = Some(piece.clone()).filter(|p| !p.is_empty());
+            part.data = None;
+            self.more = Some(part);
+            return Ok(Part {
+                data: piece,
+                ..Part::default()
+            });
+        }
+        let last = part.last && part.trailers.is_none();
+        self.settle(decision, last, &mut part.data)?;
+        self.finish(part).await
+    }
+
+    async fn finish(&mut self, mut part: Part) -> Result<Part, BodyError> {
         if let Some(t) = part.trailers.clone().filter(|_| self.open) {
             let asked = ask(&self.session, self.timeout, |i| i.response_trailers(t)).await;
             self.settle_trailers(asked, &mut part)?;

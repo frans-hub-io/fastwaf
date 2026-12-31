@@ -456,6 +456,45 @@ async fn stream_limit_is_resource_exhausted() {
 }
 
 #[test]
+fn headers_that_only_a_proxy_may_send_are_removed() {
+    use fastwaf_core::ClientIpSource;
+    let mut headers = HeaderList::new();
+    for name in [
+        "x-fastwaf-tags",
+        "x_fastwaf-tags",
+        "x-original-url",
+        "x-original-url",
+        "x_original_url",
+        "x-rewrite-url",
+        "x-original-host",
+        "x-http-method-override",
+        "x-fastwafer",
+        "accept",
+    ] {
+        headers.push(name.as_bytes().to_vec(), b"1".to_vec());
+    }
+    let of_a_client = [
+        "x-fastwaf-tags",
+        "x_fastwaf-tags",
+        "x-original-url",
+        "x_original_url",
+        "x-rewrite-url",
+        "x-original-host",
+    ];
+    for source in [
+        None,
+        Some(ClientIpSource::Peer),
+        Some(ClientIpSource::ProxyProtocol),
+    ] {
+        assert_eq!(removed_headers(&headers, source.as_ref()), of_a_client);
+    }
+    let of_a_proxy = ["x-fastwaf-tags", "x_fastwaf-tags", "x_original_url"];
+    for source in [ClientIpSource::Gateway, ClientIpSource::XForwardedFor(1)] {
+        assert_eq!(removed_headers(&headers, Some(&source)), of_a_proxy);
+    }
+}
+
+#[test]
 fn head_parsing_helpers() {
     let h = HttpHeaders {
         headers: Some(HeaderMap {

@@ -17,6 +17,18 @@ const HOP_BY_HOP: [&str; 9] = [
     "http2-settings",
 ];
 
+/// Headers in which a proxy in front tells the original path, method or host, and which some
+/// frameworks prefer to the request line. Only a trusted peer may send them, like
+/// `X-Forwarded-*`. The adapters have the same list in `fastwaf_core::names`.
+pub(crate) const ORIGINAL_REQUEST: [&str; 6] = [
+    "x-original-url",
+    "x-original-uri",
+    "x-original-method",
+    "x-original-host",
+    "x-rewrite-url",
+    "x-http-host-override",
+];
+
 /// Whether only the proxy may write this header.
 pub(crate) fn is_reserved(name: &HeaderName) -> bool {
     HOP_BY_HOP.contains(&name.as_str())

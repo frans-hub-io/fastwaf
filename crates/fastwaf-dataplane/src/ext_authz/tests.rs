@@ -114,7 +114,13 @@ async fn ext_authz_allow_block_partial() {
             "/api/orders/1?q=hi",
             b"",
             Some("demo/ea"),
-            &[("x-fastwaf-x", "1")],
+            &[
+                ("x-fastwaf-x", "1"),
+                ("X_Fastwaf_Tags", "1"),
+                ("x-original-url", "/a"),
+                ("x_rewrite_url", "/a"),
+                ("x-http-method-override", "PUT"),
+            ],
         ))
         .await
         .expect("check")
@@ -123,7 +129,17 @@ async fn ext_authz_allow_block_partial() {
     let Some(HttpResponse::OkResponse(ok)) = r.http_response else {
         panic!("ok response expected");
     };
-    assert_eq!(ok.headers_to_remove, vec!["x-fastwaf-x"]);
+    let mut removed = ok.headers_to_remove;
+    removed.sort();
+    assert_eq!(
+        removed,
+        [
+            "x-fastwaf-x",
+            "x-original-url",
+            "x_fastwaf_tags",
+            "x_rewrite_url"
+        ]
+    );
     assert!(ok.headers.iter().any(|h| {
         h.header
             .as_ref()

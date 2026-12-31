@@ -122,6 +122,8 @@ fn stream_rule() -> Setup {
 async fn grpc_streams_both_ways_with_trailers() {
     let (backend, connections) = h2_backend(None).await;
     let p = stream_rule().start(backend).await;
+    // Each open stream holds what may wait in both directions.
+    p.budget.limit.store(4 << 20, Ordering::SeqCst);
     let c = client(p.addr).await;
     let calls = (0..10).map(|n| {
         let mut c = c.clone();
@@ -496,4 +498,53 @@ async fn tls_backends_are_verified_and_speak_what_they_declare() {
         let status = status.or_else(|| trailers.map(|t| t["grpc-status"].clone()));
         assert_eq!(status.unwrap(), want, "{name}");
     }
+}
+
+/// An HTTP/2 backend that answers every request with `size` bytes as fast as it may.
+async fn h2_downloads(size: usize) -> Arc<Backend> {
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((io, _)) = socket.accept().await {
+            tokio::spawn(async move {
+                let mut conn = h2::server::handshake(io).await.unwrap();
+                while let Some(Ok((_, mut respond))) = conn.accept().await {
+                    let mut send = respond.send_response(Response::new(()), false).unwrap();
+                    let _ = send.send_data(vec![b'd'; size].into(), true);
+                }
+            });
+        }
+    });
+    Backend::new(BackendProtocol::Http2, None, vec![addr])
+}
+
+#[tokio::test]
+async fn answers_that_nobody_reads_do_not_stop_others_of_the_same_backend() {
+    let p = stream_rule().start(h2_downloads(1 << 20).await).await;
+    p.budget.limit.store(64 << 20, Ordering::SeqCst);
+    let used = || p.budget.used.load(Ordering::SeqCst);
+    let get = || Request::get("http://a.example/").body(()).unwrap();
+    let mut silent = client(p.addr).await;
+    let mut unread = Vec::new();
+    for _ in 0..90 {
+        unread.push(silent.send_request(get(), true).unwrap().0.await.unwrap());
+        silent = silent.ready().await.unwrap();
+    }
+    let held = used();
+    assert!(held > 90 * 64 * 1024, "{held}");
+    for _ in 0..3 {
+        let mut other = client(p.addr).await;
+        let response = other.send_request(get(), true).unwrap().0;
+        let all = async { body_of(response.await.unwrap().into_body()).await.unwrap() };
+        let (body, _) = tokio::time::timeout(WAIT, all).await.unwrap();
+        assert_eq!(body.len(), 1 << 20);
+    }
+    drop((unread, silent));
+    for _ in 0..500 {
+        if used() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{} bytes are still reserved", used());
 }

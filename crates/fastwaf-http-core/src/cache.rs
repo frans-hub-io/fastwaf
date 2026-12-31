@@ -42,7 +42,7 @@ use crate::cache_control::CacheControl;
 use crate::canonical::RequestHead;
 use crate::framing::tokens;
 use crate::headers::head_size;
-use crate::inspect::{Buffer, MemoryBudget, Reservation};
+use crate::inspect::{Buffer, ClientMemory, MemoryBudget, Reservation};
 use crate::response::Reply;
 use crate::routes::Selected;
 
@@ -527,7 +527,7 @@ impl Lookup {
 
     /// Keeps a copy of a response the client is about to get, when it may be stored. `delimited`
     /// says that its end can be told from a broken connection.
-    pub(crate) fn fill(self, reply: &mut Reply, delimited: bool, budget: &Arc<dyn MemoryBudget>) {
+    pub(crate) fn fill(self, reply: &mut Reply, delimited: bool, memory: &ClientMemory) {
         let most = self.cache.options.max_entry_bytes;
         if reply.head_only || !delimited || reply.length.is_some_and(|n| n > most as u64) {
             return;
@@ -546,7 +546,7 @@ impl Lookup {
                 lookup: self,
                 entry,
                 buffer: Buffer::growing(expected.unwrap_or(most)),
-                budget: Arc::clone(budget),
+                memory: memory.clone(),
             })),
         });
     }
@@ -657,7 +657,7 @@ struct Store {
     lookup: Lookup,
     entry: Entry,
     buffer: Buffer,
-    budget: Arc<dyn MemoryBudget>,
+    memory: ClientMemory,
 }
 
 /// Copies a response body on its way to the client and stores it when it is complete.
@@ -677,7 +677,7 @@ impl Layer for Filling {
             Some(Ok(f)) => f.data_ref().is_some_and(|data| {
                 let most = store.lookup.cache.options.max_entry_bytes;
                 store.buffer.len() + data.len() <= most
-                    && store.buffer.push(data, &*store.budget).is_ok()
+                    && store.buffer.push(data, &store.memory).is_ok()
             }),
             Some(Err(_)) => false,
         };

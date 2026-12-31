@@ -135,7 +135,7 @@ async fn streamed_body_continues_until_the_attack_is_seen() {
     );
     let (a, b) = ATTACK.split_at(8);
     let d = tx.body(Bytes::from_static(a), false).await.expect("first");
-    assert!(matches!(d, BodyDecision::Continue), "{d:?}");
+    assert!(matches!(d, BodyDecision::Continue { .. }), "{d:?}");
     let d = tx.body(Bytes::from_static(b), true).await.expect("last");
     assert!(matches!(d, BodyDecision::Deny(_)), "{d:?}");
 }

@@ -451,6 +451,8 @@ pub(crate) fn words_snapshot(
                 digest,
             });
             ir.response = Some(fastwaf_ir::ResponseIr::new(mode));
+            // The tests are not built with optimization.
+            ir.timeouts.request_cpu_budget_ms = 20_000;
         },
     );
     (registry, snapshot)

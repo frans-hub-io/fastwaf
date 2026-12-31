@@ -34,8 +34,11 @@ use crate::routes::{Selected, WeightedBackend};
 
 const H1_BUFFER: usize = 64 * 1024;
 const MAX_RESPONSE_HEADERS: usize = 200;
-const H2_STREAM_WINDOW: u32 = 256 * 1024;
+/// What a stream holds when its client takes nothing. The window of the connection has room for
+/// that of every stream, so that such a stream never stops those of other clients.
+const H2_STREAM_WINDOW: u32 = 64 * 1024;
 const H2_CONNECTION_WINDOW: u32 = 1024 * 1024;
+const H2_SEND_BUFFER: usize = 64 * 1024;
 /// How long after its last request a kept connection takes one that cannot be repeated. No
 /// common server closes a connection this early.
 const FRESH: Duration = Duration::from_secs(1);
@@ -278,6 +281,8 @@ struct H1Conn {
 struct H2Conn {
     send: http2::SendRequest<ForwardBody>,
     activity: Arc<Activity>,
+    /// Streams the backend takes at a time.
+    most: Arc<AtomicUsize>,
     _tasks: DropGuard,
     _task: AbortOnDrop,
 }
@@ -320,7 +325,11 @@ impl Slot {
         conns.retain(|c| !c.send.is_closed());
         conns
             .iter()
-            .find(|c| c.activity.active.load(Ordering::Acquire) < streams)
+            .find(|c| {
+                // More than the backend takes at a time would wait for the others to end.
+                let most = streams.min(c.most.load(Ordering::Acquire));
+                c.activity.active.load(Ordering::Acquire) < most.max(1)
+            })
             .map(|c| (Arc::clone(c), c.activity.enter()))
     }
 
@@ -396,6 +405,20 @@ impl BackendBody {
 
     pub(crate) fn size_hint(&self) -> SizeHint {
         self.incoming.size_hint()
+    }
+
+    /// The most bytes of it that wait in memory, apart from what the client's side has, while
+    /// nobody reads it.
+    pub(crate) fn read_ahead(&self) -> u64 {
+        if self.is_end_stream() {
+            return 0;
+        }
+        let most = match &self.lease {
+            // One part that is read, and one behind it.
+            Some(Lease::H1 { .. }) => 2 * H1_BUFFER as u64,
+            _ => u64::from(H2_STREAM_WINDOW),
+        };
+        self.size_hint().exact().map_or(most, |n| n.min(most))
     }
 }
 
@@ -747,10 +770,14 @@ impl Upstream {
     async fn open_h2(&self, backend: &Backend, addr: SocketAddr) -> io::Result<H2Conn> {
         let io = self.stream(backend, addr).await?;
         let token = CancellationToken::new();
+        let streams = u32::try_from(self.options.http2_streams).unwrap_or(u32::MAX);
+        let window = streams.saturating_mul(H2_STREAM_WINDOW);
+        let window = window.clamp(H2_CONNECTION_WINDOW, i32::MAX as u32);
         let (send, conn) = http2::Builder::new(Tasks(token.clone()))
             .timer(TokioTimer::new())
             .initial_stream_window_size(H2_STREAM_WINDOW)
-            .initial_connection_window_size(H2_CONNECTION_WINDOW)
+            .initial_connection_window_size(window)
+            .max_send_buf_size(H2_SEND_BUFFER)
             .keep_alive_interval(Duration::from_secs(20))
             .keep_alive_timeout(Duration::from_secs(10))
             .handshake(TokioIo::new(io))
@@ -758,15 +785,24 @@ impl Upstream {
             .map_err(io::Error::other)?;
         let activity = Activity::new();
         let (watch, idle) = (Arc::clone(&activity), self.options.idle_timeout);
+        let most = Arc::new(AtomicUsize::new(usize::MAX));
+        let told = Arc::clone(&most);
         let task = tokio::spawn(async move {
+            tokio::pin!(conn);
+            let conn = std::future::poll_fn(|cx| {
+                let ended = conn.as_mut().poll(cx).map(|_| ());
+                told.store(conn.current_max_send_streams(), Ordering::Release);
+                ended
+            });
             tokio::select! {
-                _ = conn => {}
+                () = conn => {}
                 () = watch.unused_for(idle) => {}
             }
         });
         Ok(H2Conn {
             send,
             activity,
+            most,
             _tasks: token.drop_guard(),
             _task: AbortOnDrop(task),
         })

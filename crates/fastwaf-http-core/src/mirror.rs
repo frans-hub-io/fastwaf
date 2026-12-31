@@ -20,7 +20,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::body::{ForwardBody, Rest};
 use crate::canonical::RequestHead;
 use crate::headers::head_size;
-use crate::inspect::{Buffer, Reservation};
+use crate::inspect::{Buffer, ClientMemory, MemoryBudget as _, Reservation};
 use crate::proxy::Inner;
 use crate::routes::Selected;
 use crate::upstream::{Answer, Backend, Outgoing};
@@ -187,6 +187,7 @@ async fn send(proxy: &Inner, request: Outgoing, selected: &Selected, backend: &B
 /// Copies a body that is still on its way, and sends the mirrored requests when it is complete.
 pub(crate) struct Tap {
     volley: Option<Volley>,
+    memory: ClientMemory,
     buffer: Buffer,
     trailers: Option<HeaderMap>,
 }
@@ -205,7 +206,7 @@ impl Tap {
         if let Some(data) = frame.data_ref() {
             if self.buffer.len() + data.len() > volley.proxy.mirrors.options.max_body_bytes {
                 self.give_up(|m| &m.too_large);
-            } else if self.buffer.push(data, &*volley.proxy.budget).is_err() {
+            } else if self.buffer.push(data, &self.memory).is_err() {
                 self.give_up(|m| &m.busy);
             }
         } else {
@@ -229,7 +230,12 @@ impl Drop for Tap {
 
 /// Starts mirroring an allowed request: at once when its body is already there, otherwise when
 /// the last byte of it has gone to the backend.
-pub(crate) fn start(proxy: &Arc<Inner>, selected: &Selected, request: &mut Outgoing) {
+pub(crate) fn start(
+    proxy: &Arc<Inner>,
+    selected: &Selected,
+    request: &mut Outgoing,
+    memory: &ClientMemory,
+) {
     let mirrors = &proxy.mirrors;
     let chosen = selected.rule.mirrors.iter().filter(|m| {
         let at = proxy.picker.next() % u64::from(m.denominator);
@@ -248,7 +254,7 @@ pub(crate) fn start(proxy: &Arc<Inner>, selected: &Selected, request: &mut Outgo
     let mut shots = Vec::new();
     for backend in chosen {
         let permit = Arc::clone(&mirrors.permits).try_acquire_owned().ok();
-        let Some((permit, memory)) = permit.zip(proxy.budget.try_reserve(size)) else {
+        let Some((permit, memory)) = permit.zip(memory.try_reserve(size)) else {
             count(&mirrors.busy, 1);
             continue;
         };
@@ -272,9 +278,10 @@ pub(crate) fn start(proxy: &Arc<Inner>, selected: &Selected, request: &mut Outgo
         return volley.fire(&body, trailers);
     }
     let expected = request.body.length().and_then(|n| usize::try_from(n).ok());
-    match Buffer::new(expected.unwrap_or(most), &*proxy.budget) {
+    match Buffer::new(expected.unwrap_or(most), memory) {
         Ok(buffer) => request.body.tap(Tap {
             volley: Some(volley),
+            memory: memory.clone(),
             buffer,
             trailers: None,
         }),

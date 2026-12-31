@@ -34,8 +34,9 @@ filters:
 - Keep `forwardBody.maxSize` at or below **65535**: some implementations store it as a 16-bit number (Envoy Gateway
   1.10 rejects larger values in a way that breaks its HTTPRoute handling, see above). The gateway sends at most
   `maxSize` bytes of a body (Gateway API truncates larger bodies), so FastWAF cannot inspect the rest: keep the
-  policy's `maxBodyBytes` at or below `maxSize`, or use the gateway-specific glue when larger bodies must be
-  inspected.
+  policy's `maxBodyBytes` below `maxSize`, or use the gateway-specific glue when larger bodies must be
+  inspected. With both at the same value, a body that was cut looks like a complete one. Gateways built on Envoy say
+  when they cut a body (`x-envoy-auth-partial-body`); FastWAF then treats it as over the limit.
 - Without `forwardBody` the gateway sends no body, and FastWAF decides on the request line and headers alone: the
   body is not inspected. Headers the filter does not forward are not inspected either.
 - A cross-namespace `backendRef` needs a `ReferenceGrant` in `fastwaf-system`.
@@ -87,5 +88,5 @@ The filter is yours, so TLS to port 8081 is yours too. See
 | Body | as received, up to `http.maxBodyBytes` (16 MiB) |
 
 The gateway copies `X-Fastwaf-Tags` from the answer to the backend request only when the filter lists it in
-`http.allowedResponseHeaders`. FastWAF cannot remove a client-sent `X-Fastwaf-Tags` on this path, so let the backend
-trust the header only when the gateway removes it from client requests.
+`http.allowedResponseHeaders`. FastWAF cannot remove headers of the client on this path. Let the gateway remove
+`X-Fastwaf-Tags`, `X-Original-URL` and `X-Rewrite-URL` from client requests, or do not let the backend trust them.

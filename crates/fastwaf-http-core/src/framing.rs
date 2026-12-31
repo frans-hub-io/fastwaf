@@ -561,6 +561,7 @@ pub(crate) fn imitates_header(name: &HeaderName, guarded: &[HeaderName]) -> bool
     let plain = name.as_str().replace('_', "-");
     plain.starts_with("x-fastwaf-")
         || matches!(plain.as_str(), "x-real-ip" | "x-request-id")
+        || crate::headers::ORIGINAL_REQUEST.contains(&plain.as_str())
         || guarded
             .iter()
             .any(|g| g.as_str().replace('_', "-") == plain)

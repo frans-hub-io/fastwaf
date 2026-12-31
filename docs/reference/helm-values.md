@@ -422,7 +422,8 @@ Data plane:
   and pod labels of your gateway proxies;
 - ingress on 9090 (`/readyz`) from the same `gatewaySelectors`: the generated glue configures active
   health checks on `/readyz` for Envoy Gateway proxies, and without this rule every data-plane host
-  fails its health check and Envoy load-balances in panic mode;
+  fails its health check and Envoy load-balances in panic mode. The port also has `/metrics`, so the
+  gateways can read the metrics of the data plane;
 - ingress on 9444 only from the controller pods;
 - ingress on 9090 (metrics, health) from `networkPolicy.metricsFrom`; kubelet probes are not
   subject to NetworkPolicy in common CNIs;
@@ -549,7 +550,7 @@ references: [FastWAF Gateway](../gateway/index.md); tenancy settings: [Security 
 | `gateway.proxy.limits.udpMaxSessions` / `udpMaxSessionsPerSource` / `udpIdleTimeoutMs` | `10000` / `64` / `30000` | default UDP session caps per listener and proxy pod, and the idle timeout (1 s to 1 h) |
 | `gateway.proxy.limits.udpMaxUnconfirmedSessions` | `0` | default cap of UDP sessions without a two-way exchange yet, per listener and proxy pod (1 to `udpMaxSessions`); `0` means a quarter of `udpMaxSessions`, at least 1. When full, a new session closes an unconfirmed one of the source that holds the most of them |
 | `gateway.proxy.limits.maxSilentConnectionsPerSource` | `16` | default number of silent connections (no byte in either direction yet) one source (IPv4 address or IPv6 /64) may hold per listener and proxy pod (1 to 1 000 000); a new one beyond it closes the source's oldest silent connection once that has been silent for 2 s. Raise it when many clients share one address |
-| `gateway.proxy.limits.maxMemoryPercentPerSource` | `25` | default share of a proxy's memory budget, in percent, that the HTTP requests of one client address (IPv6 per /64) may hold (1 to 100); a request that needs more gets 503. 100 sets no limit |
+| `gateway.proxy.limits.maxMemoryPercentPerSource` | `25` | default share of a proxy's memory budget, in percent, that one client address (IPv6 per /64) of the HTTP and HTTPS listeners may hold with its connections, requests and unread responses (1 to 100); a request that needs more gets 503. 100 sets no limit |
 | `gateway.proxy.limits.socketBufferBytes` | `32768` | default `SO_SNDBUF` and `SO_RCVBUF` of accepted client sockets and upstream TCP sockets, and `SO_RCVBUF` of UDP session upstream sockets (4096 to 4 194 304); the kernel doubles it, so 32768 gives 64 KiB per buffer. Kernel buffers are bounded, not reserved from the proxy memory budget |
 | `gateway.proxy.limitMaxima.*` | the CRD bounds; `udpReplyRatio` `3`, `udpReplyAllowanceBytes` `4096`, `socketBufferBytes` `32768`, `maxSilentConnectionsPerSource` and `udpMaxUnconfirmedSessions` `1000000` | highest values a `FastWafListenerPolicy` may set (`maxConnections`, `maxConnectionsPerSource`, `idleTimeoutMs`, `writeStallTimeoutMs`, `maxSilentConnectionsPerSource`, `maxMemoryPercentPerSource`, `socketBufferBytes`, `udpMaxSessions`, `udpMaxSessionsPerSource`, `udpMaxUnconfirmedSessions`, `udpIdleTimeoutMs`, `udpMaxDatagramBytes`, `udpReplyRatio`, `udpReplyAllowanceBytes`, `http2MaxConcurrentStreams`, `http2StreamWindowBytes`, `http2ConnectionWindowBytes`, `http2MaxFrameBytes`, `httpHeaderBytes`, `httpCacheBytes`, `http3MaxConnections`); a policy above one is `Invalid`, with the field and the maximum in the message. Only the platform can allow larger socket buffers or a higher UDP reply ratio and allowance. The `limits` defaults must not exceed them; the chart refuses to render otherwise |
 | `gateway.proxy.resources` | 250m/256Mi, 2 CPU/1Gi | proxy containers; the memory budget for connections is 70 % of the memory limit |

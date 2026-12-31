@@ -13,8 +13,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::*;
 use fastwaf_http_core::{
-    BodyMode, ClaimHeader, Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse, Filter,
-    OidcConfig, OidcLogin,
+    Backend, BodyMode, ClaimHeader, Fetch, FetchError, FetchFuture, FetchRequest, FetchResponse,
+    Filter, LoginCookies, MatchSpec, Mirror, OidcConfig, OidcLogin, PathMatch, RouteSpec,
+    RouteTable,
 };
 use http::{HeaderName, StatusCode};
 use percent_encoding::percent_decode_str;
@@ -394,4 +395,105 @@ async fn cookie_keys_rotate() {
     }
     assert!(OidcLogin::new(config(&idp, vec![vec![1; 31]])).is_err());
     assert!(OidcLogin::new(config(&idp, vec![])).is_err());
+}
+
+const ANSWER: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+
+/// A route with the login on every path but `/open`, for `host`.
+fn beside(login: &Arc<OidcLogin>, main: Arc<Backend>, open: Arc<Backend>, host: &str) -> RouteSpec {
+    let body = BodyMode::Inspect { max_bytes: 1000 };
+    let mut guarded = rule(main, body);
+    guarded.filters = vec![Filter::Oidc(Arc::clone(login))];
+    let mut open = rule(open, body);
+    open.matches = vec![MatchSpec {
+        path: Some(PathMatch::Prefix("/open".into())),
+        ..MatchSpec::default()
+    }];
+    RouteSpec {
+        id: format!("test/{host}"),
+        created: 0,
+        hostnames: vec![host.into()],
+        rules: vec![guarded, open],
+    }
+}
+
+#[tokio::test]
+async fn the_cookies_of_a_login_stay_off_the_other_rules_of_its_host() {
+    let (b, idp, _) = start(300).await;
+    let state = b.to_provider(&idp, "/").await;
+    b.page(&format!("/oauth2/callback?code=good&state={state}"))
+        .await;
+    let mut jar = b.jar.lock().unwrap().clone();
+    jar.insert("__Host-fastwaf-session.login-x".into(), "1".into());
+    jar.insert("__Host-fastwaf-sessions".into(), "app".into());
+    *b.jar.lock().unwrap() = jar;
+
+    let login = OidcLogin::new(config(&idp, vec![vec![1; 32]])).unwrap();
+    let (main, at_main) = h1_backend(ANSWER).await;
+    let (open, at_open) = h1_backend(ANSWER).await;
+    let (copy, at_copy) = h1_backend(ANSWER).await;
+    let mut route = beside(&login, main.clone(), open.clone(), "a");
+    route.rules[1].filters = vec![Filter::Mirror(Mirror {
+        backend: copy,
+        numerator: 1,
+        denominator: 1,
+    })];
+    b.p.listener
+        .set_routes(RouteTable::compile(&[route]).unwrap());
+    assert!(b.send("GET /in", "").await.ends_with("ok"));
+    assert!(b.send("GET /open/x", "").await.ends_with("ok"));
+    let kept = ["mine=1", "__Host-fastwaf-sessions=app"];
+    for seen in [&at_main, &at_open, &at_copy] {
+        let got = eventually(seen).await;
+        assert!(kept.iter().all(|k| got.contains(k)), "{got}");
+        assert!(!got.contains("fastwaf-session="), "{got}");
+        assert!(!got.contains("fastwaf-session.login"), "{got}");
+    }
+
+    // The same for a login that another listener has, and only on its hosts.
+    let other = beside(&login, main, open.clone(), "a");
+    for (host, hidden) in [("a", true), ("b", false)] {
+        let mut r = rule(open.clone(), BodyMode::Stream);
+        r.filters = Vec::new();
+        let mut elsewhere = other.clone();
+        elsewhere.hostnames = vec![host.into()];
+        let logins = LoginCookies::of(None, &[elsewhere]);
+        b.p.listener.set_routes(table(vec![r]).with_logins(&logins));
+        assert!(b.send("GET /open/y", "").await.ends_with("ok"));
+        let got = eventually(&at_open).await;
+        assert_eq!(!got.contains("fastwaf-session="), hidden, "{got}");
+    }
+}
+
+/// The latest request that a backend saw.
+async fn eventually(seen: &Seen) -> String {
+    for _ in 0..200 {
+        if let Some(r) = seen.requests().pop() {
+            return r;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("no request")
+}
+
+#[tokio::test]
+async fn a_session_ends_by_the_duration_of_each_rule() {
+    let (b, idp, _) = start(300).await;
+    let state = b.to_provider(&idp, "/").await;
+    b.page(&format!("/oauth2/callback?code=good&state={state}"))
+        .await;
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+    let (backend, _) = h1_backend(ANSWER).await;
+    for (seconds, status) in [(3600, "200"), (1, "401"), (24 * 3600, "200")] {
+        let mut config = config(&idp, vec![vec![1; 32]]);
+        config.session_lifetime = Duration::from_secs(seconds);
+        let mut r = rule(backend.clone(), BodyMode::Stream);
+        r.filters = vec![Filter::Oidc(OidcLogin::new(config).unwrap())];
+        b.p.listener.set_routes(table(vec![r]));
+        let answer = b.send("GET /", "").await;
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status}")),
+            "{seconds}: {answer}"
+        );
+    }
 }
