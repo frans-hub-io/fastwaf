@@ -2,8 +2,10 @@
 //! that describe an edited body, and the decision.
 //!
 //! Buffered: the body is collected (at most `response.maxBodyBytes`, as sent and decoded) and
-//! passed to the sessions once. Streamed: every part is decoded and passed on in windows of at
-//! most 64 KiB, however far it expands; what the sessions hold back leaves with a later part.
+//! passed to one session after the other. Streamed: every part is decoded and passed on, however
+//! far it expands; what the sessions hold back leaves with a later part. In both modes a session
+//! gets windows of at most 64 KiB of new bytes, and the time is looked at between them and by
+//! the sessions themselves.
 //! When the adapter has to send the decoded bytes, each window is a call of its own
 //! ([`ResponseChanges::more`]), and all calls for a part share its CPU budget. When a processor of an enforcing policy may
 //! edit a streamed body, the head already announces the decoded body without a length, because
@@ -19,14 +21,17 @@
 //! a coded body that is being sent on decoded cannot continue once decoding fails, so it is
 //! broken off.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use bytes::Bytes;
 use fastwaf_core::{
-    Action, BodyChunk, Enforcement, HeaderList, HeaderPair, InspectError, MAX_RESPONSE_HOLD,
-    Reason, ResponseChanges, ResponseHead, ResponseOutput, ResponseSession, Step, TxView, Verdict,
+    Action, BodyChunk, BodyEdit, Enforcement, HeaderList, HeaderPair, InspectError,
+    MAX_RESPONSE_HOLD, Reason, ResponseChanges, ResponseHead, ResponseOutput, ResponseSession,
+    Step, TxView, Verdict,
 };
 use fastwaf_ir::{OversizeAction, ResponseBodyMode};
+use fastwaf_rules::ScanBudget;
 
 use super::{BodyParser, Transaction};
 use crate::decompress::{DecodeError, DecodeLimits, Decoder, parse_content_encoding};
@@ -34,7 +39,7 @@ use crate::normalize::MediaType;
 use crate::policy::CompiledPolicy;
 use crate::schema::FreeTextSet;
 
-/// Decoded bytes after which a window is complete; the decoder adds at most 32 KiB.
+/// Bytes after which a window is complete; a decoder adds at most 32 KiB.
 const WINDOW: usize = 32 * 1024;
 
 /// Headers that describe the bytes of a body, dropped when the body changes.
@@ -104,6 +109,93 @@ enum Stop {
     Failed(Reason, &'static str, Vec<u8>),
 }
 
+/// What a session did with one window.
+struct Passed {
+    edits: Vec<BodyEdit>,
+    whole: Option<Bytes>,
+    /// Bytes at the start of the window that the session is done with.
+    release: usize,
+}
+
+/// A body after the sessions, and whether any byte changed.
+type Output = (Vec<u8>, bool);
+
+/// What the sessions of one call work with.
+struct Call<'a> {
+    /// Changes are applied; otherwise they are only logged.
+    apply: bool,
+    tx: &'a TxView<'a>,
+    stop: &'a dyn Fn() -> bool,
+    findings: &'a mut Vec<fastwaf_core::Finding>,
+}
+
+/// Appends `window` to `out` with the edits that end in it. True when there was one.
+fn edit(window: &[u8], edits: Vec<BodyEdit>, out: &mut Vec<u8>) -> bool {
+    let mut at = 0;
+    let mut changed = false;
+    for (r, with) in edits {
+        if r.end > window.len() {
+            break;
+        }
+        out.extend_from_slice(&window[at..r.start]);
+        out.extend_from_slice(&with);
+        at = r.end;
+        changed = true;
+    }
+    out.extend_from_slice(&window[at..]);
+    changed
+}
+
+impl Stage {
+    fn pass(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        held: bool,
+        call: &mut Call<'_>,
+        changes: &mut ResponseChanges,
+    ) -> Result<Passed, Stop> {
+        let mut out = if held {
+            ResponseOutput::held_back()
+        } else {
+            ResponseOutput::default()
+        };
+        let r = self
+            .session
+            .on_body_until(window, end, call.tx, call.stop, &mut out);
+        let findings = std::mem::take(&mut out.findings);
+        call.findings.extend(findings.into_vec());
+        if let Some(d) = out.denial {
+            return Err(Stop::Denied(d.reason, d.code));
+        }
+        if let Err(e) = r {
+            let (reason, code) = failure_of(e);
+            return Err(Stop::Failed(reason, code, Vec::new()));
+        }
+        changes.set_headers.append(&mut out.set_headers);
+        changes.remove_headers.append(&mut out.remove_headers);
+        let (edits, whole, hold) = out.take_body();
+        let keep = if end {
+            0
+        } else {
+            hold.min(MAX_RESPONSE_HOLD).min(window.len())
+        };
+        let mut release = window.len() - keep;
+        if let Some((r, _)) = edits
+            .iter()
+            .find(|(r, _)| r.start < release && r.end > release && r.end <= window.len())
+            && window.len() - r.start <= MAX_RESPONSE_HOLD
+        {
+            release = r.start;
+        }
+        Ok(Passed {
+            edits,
+            whole,
+            release,
+        })
+    }
+}
+
 impl ResponseState {
     fn new(policy: &CompiledPolicy) -> Self {
         ResponseState {
@@ -134,14 +226,7 @@ impl ResponseState {
 
     /// Passes decoded bytes through every session that wants the body. Returns what leaves the
     /// last one and whether any byte changed.
-    fn run(
-        &mut self,
-        input: &[u8],
-        end: bool,
-        apply: bool,
-        tx: &TxView<'_>,
-        findings: &mut Vec<fastwaf_core::Finding>,
-    ) -> Result<(Vec<u8>, bool), Stop> {
+    fn run(&mut self, input: &[u8], end: bool, call: &mut Call<'_>) -> Result<Output, Stop> {
         let mut data = input.to_vec();
         let mut changed = false;
         for i in 0..self.stages.len() {
@@ -156,67 +241,78 @@ impl ResponseState {
                 w.extend_from_slice(&data);
                 w
             };
-            let mut out = ResponseOutput::default();
-            let r = stage.session.on_body(&window, end, tx, &mut out);
-            findings.extend(std::mem::take(&mut out.findings).into_vec());
-            if let Some(d) = out.denial {
-                return Err(Stop::Denied(d.reason, d.code));
-            }
-            if let Err(e) = r {
-                let (reason, code) = failure_of(e);
-                let mut rest = Vec::new();
-                for s in self.stages[i + 1..].iter_mut().rev() {
-                    rest.append(&mut s.carry);
+            let passed = match stage.pass(&window, end, false, call, &mut self.changes) {
+                Ok(p) => p,
+                Err(Stop::Failed(reason, code, _)) => {
+                    let mut rest = Vec::new();
+                    for s in self.stages[i + 1..].iter_mut().rev() {
+                        rest.append(&mut s.carry);
+                    }
+                    rest.extend_from_slice(&window);
+                    for s in self.stages[..i].iter_mut().rev() {
+                        rest.append(&mut s.carry);
+                    }
+                    return Err(Stop::Failed(reason, code, rest));
                 }
-                rest.extend_from_slice(&window);
-                for s in self.stages[..i].iter_mut().rev() {
-                    rest.append(&mut s.carry);
-                }
-                return Err(Stop::Failed(reason, code, rest));
-            }
-            for h in out.set_headers.drain(..) {
-                self.changes.set_headers.push(h);
-            }
-            self.changes.remove_headers.append(&mut out.remove_headers);
-            let (edits, whole, hold) = out.take_body();
-            if apply && let Some(w) = whole {
+                Err(denied) => return Err(denied),
+            };
+            if call.apply
+                && let Some(w) = passed.whole
+            {
                 data = w.to_vec();
                 changed = true;
                 continue;
             }
-            let keep = if end {
-                0
-            } else {
-                hold.min(MAX_RESPONSE_HOLD).min(window.len())
-            };
-            let mut release = window.len() - keep;
-            if let Some((r, _)) = edits
-                .iter()
-                .find(|(r, _)| r.start < release && r.end > release && r.end <= window.len())
-                && window.len() - r.start <= MAX_RESPONSE_HOLD
-            {
-                release = r.start;
-            }
+            let release = passed.release;
             stage.carry = window[release..].to_vec();
-            if !apply || edits.is_empty() {
+            if !call.apply || passed.edits.is_empty() {
                 let mut w = window;
                 w.truncate(release);
                 data = w;
                 continue;
             }
             let mut next = Vec::with_capacity(release);
-            let mut at = 0;
-            for (r, with) in edits {
-                if r.end > release {
+            changed |= edit(&window[..release], passed.edits, &mut next);
+            data = next;
+        }
+        Ok((data, changed))
+    }
+
+    /// Passes a whole body that waits for its end through one session after the other.
+    fn run_held(&mut self, body: Vec<u8>, call: &mut Call<'_>) -> Result<Output, Stop> {
+        let mut data = body;
+        let mut changed = false;
+        for stage in self.stages.iter_mut().filter(|s| s.wants_body) {
+            let mut next: Option<Vec<u8>> = None;
+            let (mut from, mut to) = (0, 0);
+            loop {
+                if (call.stop)() {
+                    let code = "response.budget";
+                    return Err(Stop::Failed(Reason::BudgetExceeded, code, Vec::new()));
+                }
+                to = data.len().min(to + WINDOW);
+                let end = to == data.len();
+                let passed = stage.pass(&data[from..to], end, true, call, &mut self.changes)?;
+                if let Some(w) = passed.whole {
+                    if call.apply {
+                        next = Some(w.to_vec());
+                        changed = true;
+                    }
                     break;
                 }
-                next.extend_from_slice(&window[at..r.start]);
-                next.extend_from_slice(&with);
-                at = r.end;
-                changed = true;
+                let released = from + passed.release;
+                if call.apply && (next.is_some() || !passed.edits.is_empty()) {
+                    let next = next.get_or_insert_with(|| data[..from].to_vec());
+                    changed |= edit(&data[from..released], passed.edits, next);
+                }
+                from = released;
+                if end {
+                    break;
+                }
             }
-            next.extend_from_slice(&window[at..release]);
-            data = next;
+            if let Some(n) = next {
+                data = n;
+            }
         }
         Ok((data, changed))
     }
@@ -228,15 +324,17 @@ impl ResponseState {
         (carried + self.rest.capacity() + self.buf.capacity()) as u64 + decoder
     }
 
-    /// Decodes the next window of a streamed body; true when there is more of `input` to
-    /// decode. The end of the body is checked with the last window.
+    /// Takes or decodes the next window of a streamed body; true when there is more of `input`.
+    /// The end of the body is checked with the last window.
     fn next_window(
         &mut self,
         input: &mut &[u8],
         ended: bool,
     ) -> Result<(Vec<u8>, bool), DecodeError> {
         if !self.coded {
-            return Ok((std::mem::take(input).to_vec(), false));
+            let (window, rest) = input.split_at(input.len().min(2 * WINDOW));
+            *input = rest;
+            return Ok((window.to_vec(), !rest.is_empty()));
         }
         let decoder = self.decoder.as_mut().ok_or(DecodeError::Corrupt)?;
         let mut out = Vec::new();
@@ -730,7 +828,7 @@ impl Transaction {
             return Step::NeedBody;
         }
         let body = std::mem::take(&mut state.buf);
-        self.response_window(state, &body, true)
+        self.response_window(state, body, true)
     }
 
     /// A part of a streamed body, or an empty one that asks for the rest of the last. A body
@@ -745,6 +843,8 @@ impl Transaction {
             input = &kept;
         }
         let too_far = chunk.last_delivery && !chunk.end_of_stream;
+        // What a part without a coding became is about as long as the part, and leaves at once.
+        let mut whole = Vec::new();
         loop {
             let decoded = if too_far {
                 Err(DecodeError::Ratio)
@@ -760,12 +860,22 @@ impl Transaction {
             };
             let last = state.ended && !more;
             let step = if state.progress == Progress::Body {
-                self.response_window(state, &window, last)
+                self.response_window(state, window, last)
             } else {
                 state.changes.body = Some(Bytes::from(window));
                 if last { Step::Continue } else { Step::NeedBody }
             };
-            if !more || !matches!(step, Step::NeedBody) {
+            let done = !more || !matches!(step, Step::NeedBody);
+            if state.rewriting && !state.coded && !matches!(step, Step::Done(_)) {
+                whole.extend_from_slice(&state.changes.body.take().unwrap_or_default());
+                if done {
+                    whole.extend_from_slice(input);
+                    state.changes.body = Some(Bytes::from(whole));
+                    return step;
+                }
+                continue;
+            }
+            if done {
                 return step;
             }
             if state.rewriting {
@@ -778,19 +888,9 @@ impl Transaction {
     }
 
     /// Inspects a window; `end`: the last one.
-    fn response_window(&mut self, state: &mut ResponseState, data: &[u8], end: bool) -> Step {
+    fn response_window(&mut self, state: &mut ResponseState, data: Vec<u8>, end: bool) -> Step {
         let apply = self.enforcing() && (state.rewriting || !state.streamed);
-        let mut findings = Vec::new();
-        let r = self
-            .with_view(|tx| state.run(data, end, apply, tx, &mut findings))
-            .unwrap_or_else(|| {
-                Err(Stop::Failed(
-                    Reason::InternalError,
-                    "response.processor",
-                    data.to_vec(),
-                ))
-            });
-        self.note_response_findings(findings);
+        let r = self.run_sessions(state, data, end, apply);
         if !apply {
             state.changes.set_headers.clear();
             state.changes.remove_headers.clear();
@@ -839,6 +939,46 @@ impl Transaction {
         }
     }
 
+    /// Passes `data` to the sessions within the time of this call; `end`: the last of the body.
+    fn run_sessions(
+        &mut self,
+        state: &mut ResponseState,
+        data: Vec<u8>,
+        end: bool,
+        apply: bool,
+    ) -> Result<Output, Stop> {
+        if !state.streamed {
+            self.grow_budget(0, data.len() as u64);
+        }
+        let mut findings = Vec::new();
+        let budget = std::mem::replace(&mut self.budget, ScanBudget::unlimited());
+        let mut data = Some(data);
+        let r = self.with_view(|tx| {
+            let mut call = Call {
+                apply,
+                tx,
+                stop: &|| budget.is_over(),
+                findings: &mut findings,
+            };
+            let data = data.take().unwrap_or_default();
+            if state.streamed {
+                state.run(&data, end, &mut call)
+            } else {
+                state.run_held(data, &mut call)
+            }
+        });
+        self.budget = budget;
+        self.note_response_findings(findings);
+        r.unwrap_or_else(|| {
+            let rest = data.unwrap_or_default();
+            Err(Stop::Failed(
+                Reason::InternalError,
+                "response.processor",
+                rest,
+            ))
+        })
+    }
+
     /// A buffered body that is longer than the limit, or that the gateway cut: what arrived is
     /// inspected first, then the oversize action applies. Edits to a part whose rest will pass
     /// as sent are possible only without a content coding.
@@ -856,40 +996,29 @@ impl Transaction {
             None => decoded.extend_from_slice(data),
             Some(d) => decoded.extend(decode(d, data, false).unwrap_or_default()),
         }
-        let mut findings = Vec::new();
         let apply = self.enforcing();
-        let r = self.with_view(|tx| state.run(&decoded, true, apply, tx, &mut findings));
-        self.note_response_findings(findings);
-        match r {
-            Some(Err(Stop::Denied(reason, code))) => {
+        match self.run_sessions(state, decoded, true, apply) {
+            Err(Stop::Denied(reason, code)) => {
                 let step = self.refuse_response(state, reason, code);
                 if matches!(step, Step::Done(_)) {
                     return step;
                 }
             }
-            Some(Ok((_, true))) if state.coded => {
+            Ok((_, true)) if state.coded => {
                 return self.refuse_response(
                     state,
                     Reason::ResponseViolation,
                     "response.partialEdit",
                 );
             }
-            Some(Ok((out, true))) => {
+            Ok((out, true)) => {
                 state.describe_changed_body(None);
                 state.changes.body = Some(Bytes::from(out));
             }
-            Some(Err(Stop::Failed(reason, code, _))) => {
+            Err(Stop::Failed(reason, code, _)) => {
                 return self.fail_response(state, reason, code, Vec::new());
             }
-            Some(Ok(_)) => {}
-            None => {
-                return self.fail_response(
-                    state,
-                    Reason::InternalError,
-                    "response.processor",
-                    Vec::new(),
-                );
-            }
+            Ok(_) => {}
         }
         if !apply {
             state.changes.set_headers.clear();
@@ -961,6 +1090,8 @@ impl Transaction {
     }
 }
 
+/// Names of body fields up to this size stay as they are.
+const KEPT_BYTES: usize = 16 * 1024;
 /// More and longer names than an audit event has.
 const KEPT_NAMES: usize = 256;
 const KEPT_NAME_BYTES: usize = 1024;
@@ -984,35 +1115,28 @@ impl Transaction {
     /// Frees the text of the request body once it was judged: the response can take long.
     /// The first field names stay for [`Transaction::body_names`].
     pub(super) fn release_body(&mut self) {
-        let mut free = FreeTextSet::default();
-        let mut seen = Vec::new();
-        for f in self.body_free.iter() {
-            if seen.len() >= KEPT_NAMES {
-                break;
+        self.body_free
+            .release_text(KEPT_BYTES, KEPT_NAMES, KEPT_NAME_BYTES);
+        let size = |(n, _): &(String, Vec<u8>)| n.len() + FIELD_BYTES;
+        if self.body_text.iter().map(size).sum::<usize>() <= KEPT_BYTES {
+            for (_, value) in &mut self.body_text {
+                *value = Vec::new();
             }
-            if seen.contains(&f.node()) {
-                continue;
+        } else {
+            let mut seen = HashSet::new();
+            let mut names: Vec<(String, Vec<u8>)> = Vec::new();
+            for (name, _) in std::mem::take(&mut self.body_text) {
+                if names.len() >= KEPT_NAMES {
+                    break;
+                }
+                // A long name is listed as often as it comes, because it is listed cut.
+                let long = name.len() > LISTED_NAME_BYTES;
+                if long || seen.insert(name.clone()) {
+                    names.push((kept(&name).to_owned(), Vec::new()));
+                }
             }
-            seen.push(f.node());
-            let pointer = f.pointer();
-            let node = match pointer.strip_prefix('/') {
-                Some(rest) => free.push_node(FreeTextSet::ROOT, kept(rest)),
-                None => FreeTextSet::ROOT,
-            };
-            free.push_field(node, "");
+            self.body_text = names;
         }
-        self.body_free = free;
-        let mut names: Vec<(String, Vec<u8>)> = Vec::new();
-        for (name, _) in std::mem::take(&mut self.body_text) {
-            if names.len() >= KEPT_NAMES {
-                break;
-            }
-            // A long name is listed as often as it comes, because it is listed cut.
-            if name.len() > LISTED_NAME_BYTES || !names.iter().any(|(n, _)| *n == name) {
-                names.push((kept(&name).to_owned(), Vec::new()));
-            }
-        }
-        self.body_text = names;
         self.body_raw = None;
         self.raw_body = None;
         self.part_values = None;

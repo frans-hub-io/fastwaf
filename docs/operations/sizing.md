@@ -131,9 +131,12 @@ long field, and a multipart body with eight text parts. Use it for relative sizi
 - Each step from paranoia 1 to 2 adds a fifth to a third; paranoia 4 costs about 1.3 to 1.4 times paranoia 1.
 - Values that repeat within a request (JSON member names of an array of objects, enumerations, tags) are inspected
   once while no rule has matched; such bodies cost less than bodies of the same size with distinct values.
-- A large JSON body with the CRS can use most of the default 50 ms CPU budget on a slow core. If you accept such
-  bodies, raise `timeouts.requestCpuBudget`, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose
-  bodies are validated by an OpenAPI schema.
+- Long text without spaces, such as a file in base64 inside JSON or a form, costs the most: about 100 to 160 ms for 1 MiB
+  with the CRS on a fast core, and two to three times that on a slow one. The CPU budget grows with the body
+  ([budgets](../concepts/pipeline.md#budgets)), but an evaluation also ends at the message deadline, 150 ms by default. If
+  you accept such bodies, raise `timeouts.messageTimeout` and, on slow cores, `timeouts.requestCpuBudget`, send files as
+  parts of a multipart form, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose bodies are validated
+  by an OpenAPI schema.
 
 To measure on your own hardware, run the ignored latency harness, which prints p50, p99 and throughput per input
 class and rule set:
@@ -146,7 +149,8 @@ cargo test --release -p fastwaf-engine --test latency -- --ignored --nocapture
 adds a per-section breakdown (transform chains, automaton scans, single rules, detectors).
 
 Scale data-plane replicas horizontally; they share nothing. The per-request CPU budget (`timeouts.requestCpuBudget`, default
-50 ms) bounds the worst case for any single request. It counts CPU time, so it does not depend on load.
+50 ms, and 10 ms more for each 64 KiB of body) bounds the worst case for any single request. It counts CPU time, so it does
+not depend on load.
 
 Each pod evaluates at most one request per CPU of its limit at a time (`dataplane.config.evaluation.maxConcurrent`,
 detected from the cgroup CPU quota) and queues the rest for up to `queueTimeoutMillis` (100 ms). Queueing keeps the

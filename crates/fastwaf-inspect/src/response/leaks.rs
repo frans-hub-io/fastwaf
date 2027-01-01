@@ -3,11 +3,13 @@
 
 use bytes::Bytes;
 use fastwaf_core::MediaRange;
+use fastwaf_engine::bounded::{BoundedRegex, StopFn, Stopped};
 use fastwaf_ir::plugins::LeaksIr;
-use regex::bytes::RegexSet;
+use regex_automata::{MatchKind, PatternSet, meta, nfa::thompson::WhichCaptures, util::syntax};
 
-/// Bytes of the previous window looked at again.
-const OVERLAP: usize = 256;
+/// Bytes of the previous window looked at again: the longest match, about 920 bytes, and some
+/// indentation.
+const OVERLAP: usize = 1024;
 
 /// Line ends as they are in text and in a JSON string.
 const STACK: &[&str] = &[
@@ -34,12 +36,13 @@ const DATABASE: &[&str] = &[
 
 pub(super) struct Leaks {
     pub(super) ir: LeaksIr,
-    set: RegexSet,
+    set: BoundedRegex,
+    count: usize,
     stack: usize,
 }
 
 impl Leaks {
-    pub(super) fn new(ir: LeaksIr) -> Result<Self, regex::Error> {
+    pub(super) fn new(ir: LeaksIr) -> Result<Self, Box<meta::BuildError>> {
         let mut all: Vec<&str> = Vec::new();
         if ir.stack_traces {
             all.extend(STACK);
@@ -48,19 +51,35 @@ impl Leaks {
         if ir.database_errors {
             all.extend(DATABASE);
         }
-        let set = regex::bytes::RegexSetBuilder::new(all)
-            .unicode(false)
-            .size_limit(32 << 20)
-            .dfa_size_limit(8 << 20)
-            .build()?;
-        Ok(Leaks { ir, set, stack })
+        let set = BoundedRegex::new(
+            &all,
+            syntax::Config::new().unicode(false).utf8(false),
+            meta::Config::new()
+                .match_kind(MatchKind::All)
+                .utf8_empty(false)
+                .which_captures(WhichCaptures::None)
+                .nfa_size_limit(Some(32 << 20))
+                .hybrid_cache_capacity(8 << 20),
+        )?;
+        Ok(Leaks {
+            ir,
+            set,
+            count: all.len(),
+            stack,
+        })
     }
 
     /// The rule ids that match.
-    pub(super) fn find(&self, window: &[u8]) -> Vec<&'static str> {
+    pub(super) fn find(
+        &self,
+        window: &[u8],
+        stop: StopFn<'_>,
+    ) -> Result<Vec<&'static str>, Stopped> {
         let mut out = Vec::new();
-        for i in &self.set.matches(window) {
-            let id = if i < self.stack {
+        let mut set = PatternSet::new(self.count);
+        self.set.which(window, &mut set, stop)?;
+        for i in set.iter() {
+            let id = if i.as_usize() < self.stack {
                 "leak.stackTrace"
             } else {
                 "leak.databaseError"
@@ -69,7 +88,7 @@ impl Leaks {
                 out.push(id);
             }
         }
-        out
+        Ok(out)
     }
 
     /// The end of a window to look at again in front of the next one.

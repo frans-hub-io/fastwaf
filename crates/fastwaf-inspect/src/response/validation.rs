@@ -10,7 +10,7 @@ use fastwaf_core::{
     ResponseProcessor, ResponseSession, TxView, ViolationClass,
 };
 use fastwaf_engine::normalize::MediaType;
-use fastwaf_engine::schema::PatternLimits;
+use fastwaf_engine::schema::{PatternLimits, ValidatorLimit};
 use fastwaf_engine::{
     CompileLimits, CompiledSchemas, JsonErrorKind, JsonLimits, JsonTokenizer, ValidatorConfig,
     ValidatorState,
@@ -296,7 +296,18 @@ impl ResponseSession for Session {
         &mut self,
         window: &[u8],
         end: bool,
+        tx: &TxView<'_>,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
+        self.on_body_until(window, end, tx, &|| false, out)
+    }
+
+    fn on_body_until(
+        &mut self,
+        window: &[u8],
+        end: bool,
         _tx: &TxView<'_>,
+        stop: &dyn Fn() -> bool,
         out: &mut ResponseOutput,
     ) -> Result<(), InspectError> {
         let policy = Arc::clone(&self.policy);
@@ -304,9 +315,13 @@ impl ResponseSession for Session {
             return Ok(());
         };
         let schemas = &policy.models[body.model].schemas;
-        let mut fed = body.tokens.feed(window, &mut body.validator.sink(schemas));
+        let mut sink = body.validator.sink(schemas).with_stop(stop);
+        let mut fed = body.tokens.feed(window, &mut sink);
         if fed.is_ok() && end {
-            fed = body.tokens.finish(&mut body.validator.sink(schemas));
+            fed = body.tokens.finish(&mut sink);
+        }
+        if body.validator.limit() == Some(ValidatorLimit::Time) {
+            return Err(InspectError::BudgetExceeded);
         }
         let class = Some(ViolationClass::BodySchema);
         let code = "response.body";

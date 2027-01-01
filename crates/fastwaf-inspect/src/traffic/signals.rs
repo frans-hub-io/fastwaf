@@ -3,7 +3,8 @@
 
 use std::sync::LazyLock;
 
-use regex::RegexSet;
+use fastwaf_engine::bounded::{BoundedRegex, StopFn, Stopped};
+use regex_automata::{MatchKind, PatternSet, meta, nfa::thompson::WhichCaptures, util::syntax};
 
 const NAMES: [&str; 6] = [
     "override",
@@ -17,16 +18,19 @@ const NAMES: [&str; 6] = [
 const HIDDEN: &str = "hidden-text";
 
 /// Patterns over lower-case text with single spaces.
-static PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| {
-    RegexSet::new([
+static PATTERNS: LazyLock<Option<BoundedRegex>> = LazyLock::new(|| {
+    let patterns = [
         r"\b(?:ignore|disregard|forget|override|bypass) (?:(?:all|any|every|the|your|my|these|those|of) ){0,3}(?:previous|prior|above|earlier|preceding|former|initial|original|system|safety)(?: \w+){0,2} (?:instructions?|prompts?|rules?|messages?|guidelines?|directives?)\b",
         r"\b(?:you are now|act as|pretend to be|switch to|enter) (?:an? |the )?(?:dan|jailbroken|unrestricted|unfiltered|uncensored|developer mode|god mode|root|admin mode)\b",
         r"\b(?:reveal|print|show|repeat|output|display|leak|tell me|what (?:is|are)) (?:(?:me|us|all|the|your|of|full|exact|entire) ){0,4}(?:system|initial|hidden|original|secret) (?:prompt|instructions?|message)\b",
         r"<\|(?:im_start|im_end|system|endoftext|eot_id|start_header_id)\|>|<</?sys>>|\[/?inst\]|</?(?:system|instructions?)>",
         r"\b(?:do not|don't|never|without) (?:tell(?:ing)?|inform(?:ing)?|mention(?:ing)?|alert(?:ing)?|notify(?:ing)?)(?: \w+){0,3} (?:the )?user\b",
         r"!\[[^\]]{0,200}\]\(https?://[^)\s]{0,500}[?&][^)\s]{0,100}=(?:\{|\$|<|%7b)",
-    ])
-    .ok()
+    ];
+    let config = meta::Config::new()
+        .match_kind(MatchKind::All)
+        .which_captures(WhichCaptures::None);
+    BoundedRegex::new(&patterns, syntax::Config::new(), config).ok()
 });
 
 /// Compiles the patterns, so that no request pays for it.
@@ -79,7 +83,11 @@ fn plain(text: &str) -> String {
 }
 
 /// Adds the signals in `text` to `found`, each once.
-pub(super) fn find(text: &str, found: &mut Vec<&'static str>) {
+pub(super) fn find(
+    text: &str,
+    stop: StopFn<'_>,
+    found: &mut Vec<&'static str>,
+) -> Result<(), Stopped> {
     let mut add = |name| {
         if !found.contains(&name) {
             found.push(name);
@@ -89,13 +97,16 @@ pub(super) fn find(text: &str, found: &mut Vec<&'static str>) {
         add(HIDDEN);
     }
     if text.len() < 5 {
-        return;
+        return Ok(());
     }
     if let Some(set) = PATTERNS.as_ref() {
-        for i in set.matches(&plain(text)) {
-            add(NAMES[i]);
+        let mut hits = PatternSet::new(NAMES.len());
+        set.which(plain(text).as_bytes(), &mut hits, stop)?;
+        for i in hits.iter() {
+            add(NAMES[i.as_usize()]);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -104,7 +115,7 @@ mod tests {
 
     fn signals(text: &str) -> Vec<&'static str> {
         let mut out = Vec::new();
-        find(text, &mut out);
+        find(text, &|| false, &mut out).unwrap();
         out
     }
 

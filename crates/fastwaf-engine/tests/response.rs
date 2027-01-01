@@ -580,3 +580,60 @@ fn what_is_kept_of_a_request_body_is_known_and_freed() {
         assert_eq!(tx.body_names(64, 128), names, "{kind}");
     }
 }
+
+#[test]
+fn a_large_part_without_a_coding_is_edited_in_one_answer() {
+    let text = String::from_utf8(growing(20_000)).expect("text");
+    let p = policy(|ir| {
+        ir.response = Some(ResponseIr::new(ResponseBodyMode::Streamed));
+        ir.timeouts.request_cpu_budget_ms = 20_000;
+    });
+    let mut tx = request(p, "GET");
+    respond(&mut tx, 200, &[TEXT]);
+    let (first, second) = text.split_at(text.find("secret").expect("secret") + 3);
+    let (step, a) = part(&mut tx, first.as_bytes(), false, false);
+    assert!(matches!(step, Step::NeedBody) && !a.more);
+    let (step, b) = part(&mut tx, second.as_bytes(), true, true);
+    assert!(matches!(step, Step::Continue) && !b.more);
+    let out = [a.body.expect("body"), b.body.expect("body")].concat();
+    assert!(out == text.replace("secret", "******").as_bytes());
+}
+
+#[test]
+fn a_word_is_found_wherever_it_lies_in_a_buffered_body() {
+    let p = policy(|ir| ir.timeouts.request_cpu_budget_ms = 20_000);
+    for at in (32 * 1024 - 9..32 * 1024 + 9).chain(64 * 1024 - 9..64 * 1024 + 9) {
+        let text = format!("{}secret{}", ".".repeat(at), "-".repeat(40_000));
+        let mut tx = request(Arc::clone(&p), "GET");
+        respond(&mut tx, 200, &[TEXT]);
+        let (_, c) = part(&mut tx, text.as_bytes(), true, true);
+        let want = text.replace("secret", "******");
+        assert!(c.body.expect("edited") == want.as_bytes(), "{at}");
+    }
+}
+
+#[test]
+fn a_large_part_passes_whole_when_a_check_fails_open() {
+    let text = format!("{}boom{}", "secret ".repeat(20_000), "-".repeat(100_000));
+    for mode in [Mode::EnforceKnown, Mode::Monitor] {
+        let p = policy(|ir| {
+            ir.mode = mode;
+            ir.failure_mode = FailureMode::FailOpen;
+            ir.response = Some(ResponseIr::new(ResponseBodyMode::Streamed));
+            ir.timeouts.request_cpu_budget_ms = 20_000;
+        });
+        let mut tx = request(p, "GET");
+        respond(&mut tx, 200, &[TEXT]);
+        let (step, c) = part(&mut tx, text.as_bytes(), true, true);
+        assert!(matches!(step, Step::Continue), "{mode:?}");
+        match c.body {
+            Some(body) => {
+                assert_eq!(mode, Mode::EnforceKnown);
+                let body = String::from_utf8(body.to_vec()).expect("text");
+                assert_eq!(body.replace("******", "secret"), text);
+                assert!(body.starts_with("****** ******"));
+            }
+            None => assert_eq!(mode, Mode::Monitor),
+        }
+    }
+}

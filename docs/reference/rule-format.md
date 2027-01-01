@@ -110,10 +110,10 @@ counted repetition, such as `a.{2000}b`, is read many times slower than a small 
 A pattern with look-around or back-references does not compile on the linear engine; the message of the refused rule
 says that it needs `engine: backtrack`. Such a rule is bounded by a backtrack limit (10 000 steps per search), by the
 request budget, and by the length of the field times the size of the pattern: a search too large to end in time is not
-started and gives `budget_exceeded`. A search that hits the backtrack limit counts
-as "no match" for that rule on that field: the request is not failed, the rule may still match another field,
-`fastwaf_rule_backtrack_limit_total{rule}` is incremented and the audit line carries a `rule.backtrackLimit` note
-(see [Metrics](metrics.md) and [Audit log](audit-log.md)).
+started and gives `budget_exceeded`; `hardContext.rule` in the audit line names the rule. A search that hits the
+backtrack limit counts as "no match" for that rule on that field: the request is not failed, the rule may still match
+another field, `fastwaf_rule_backtrack_limit_total{rule}` is incremented and the audit line carries a
+`rule.backtrackLimit` note (see [Metrics](metrics.md) and [Audit log](audit-log.md)).
 
 ## Virtual patches in a policy
 

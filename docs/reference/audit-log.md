@@ -141,7 +141,8 @@ let the request through: `rateLimit`, `static` (rule name, `match` with the rule
 header name only, and the rule's comment), `bodyLimit`, `headerLimit` and `parserLimit` (`setting`, `limit`, `actual`,
 `atLeast` when `actual` is a lower bound; body limits add `measuredBy` and `action`, header limits the header name),
 `protocol` (`check` and a fixed `detail`), `parse` (`parser` and the error code), `virtualPatch` (patch and rule) and
-`failure` (`failureMode`, CPU budget and time spent).
+`failure` (`failureMode`, CPU budget and time spent, and `rule` when a rule with `engine: backtrack` ended the
+inspection: the field was too long for its pattern, or the time was over during its search).
 
 ```json
 "hardContext": {"kind": "rateLimit", "name": "per-client", "limit": 100, "windowSeconds": 1.0, "burst": 200,

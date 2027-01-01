@@ -152,6 +152,21 @@ pub trait BodySession: Send {
     /// session keeps what it needs across calls and bounds it itself.
     fn feed(&mut self, data: &[u8], end: bool, out: &mut Decoded) -> Result<(), InspectError>;
 
+    /// [`BodySession::feed`] with a question: once `stop` is true the request is out of time, and
+    /// the session ends with [`InspectError::BudgetExceeded`]. A session whose work on the bytes
+    /// of one call can take longer than some milliseconds implements this and asks in between.
+    /// The default runs `feed`.
+    fn feed_until(
+        &mut self,
+        data: &[u8],
+        end: bool,
+        stop: &dyn Fn() -> bool,
+        out: &mut Decoded,
+    ) -> Result<(), InspectError> {
+        let _ = stop;
+        self.feed(data, end, out)
+    }
+
     /// True when the session bounds its memory for a body of any length (a message stream): a
     /// policy that streams bodies then applies no total body limit, and every part gets its own
     /// CPU budget.

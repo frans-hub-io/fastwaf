@@ -395,7 +395,6 @@ pub struct ScanBudget {
     deadline: Option<Instant>,
     segment: Option<Segment>,
     cancel: Option<Arc<AtomicBool>>,
-    ticks: u32,
     unlooked: u64,
     exhausted: Option<BudgetLimit>,
 }
@@ -405,12 +404,14 @@ impl ScanBudget {
     pub const BYTES_PER_MS: u64 = 4 * 1024 * 1024;
     /// Regex calls allowed per millisecond of `timeouts.requestCpuBudget`.
     pub const REGEX_CALLS_PER_MS: u64 = 20_000;
-    /// Charges between two time checks (a clock read each); one charge is one scan or regex
+    /// Most charges between two time checks (a clock read each); one charge is one scan or regex
     /// call of one field, so this is microseconds of work.
     pub const TIME_CHECK_EVERY: u32 = 64;
     /// Work between two time checks: bytes read, or automaton steps divided by
     /// [`Self::STEPS_PER_WORK`].
     pub const WORK_PER_LOOK: u64 = 32 * 1024;
+    /// What a charge counts as besides its bytes.
+    const WORK_PER_CHARGE: u64 = Self::WORK_PER_LOOK / Self::TIME_CHECK_EVERY as u64;
     /// Automaton steps that count as one byte of work.
     pub const STEPS_PER_WORK: u64 = 64;
     /// Segment wall time from which [`Self::segment_cpu`] reads the thread CPU clock.
@@ -426,7 +427,6 @@ impl ScanBudget {
             deadline: None,
             segment: None,
             cancel: None,
-            ticks: 0,
             unlooked: 0,
             exhausted: None,
         }
@@ -478,6 +478,20 @@ impl ScanBudget {
             wall_left,
         });
         self
+    }
+
+    /// Adds `cpu` to what the current segment may use, and the bytes and calls that belong to it.
+    pub fn extend(&mut self, cpu: Duration) {
+        if let Some(s) = &mut self.segment {
+            s.cpu_left = s.cpu_left.saturating_add(cpu);
+        }
+        let ms = u64::try_from(cpu.as_millis()).unwrap_or(u64::MAX);
+        self.max_bytes = self
+            .max_bytes
+            .saturating_add(ms.saturating_mul(Self::BYTES_PER_MS));
+        self.max_regex_calls = self
+            .max_regex_calls
+            .saturating_add(ms.saturating_mul(Self::REGEX_CALLS_PER_MS));
     }
 
     /// CPU time the current segment used so far, read on the segment's thread: its wall time
@@ -534,10 +548,8 @@ impl ScanBudget {
             self.exhausted = Some(BudgetLimit::RegexCalls);
             return Err(EvalError::BudgetExceeded);
         }
-        self.ticks = self.ticks.wrapping_add(1);
-        let due = self.unlooked >= Self::WORK_PER_LOOK
-            || self.ticks.is_multiple_of(Self::TIME_CHECK_EVERY);
-        if due {
+        self.unlooked = self.unlooked.saturating_add(Self::WORK_PER_CHARGE);
+        if self.unlooked >= Self::WORK_PER_LOOK {
             self.check_time()?;
         }
         self.unlooked = self.unlooked.saturating_add(bytes);
@@ -782,6 +794,8 @@ struct Scratch {
     locals: Vec<u32>,
     patset: Option<PatternSet>,
     limited: Vec<String>,
+    /// See [`ScanState::ended_by`].
+    ended_by: Option<String>,
     rec: Recorder,
     explain: Explain,
 }
@@ -1064,6 +1078,7 @@ impl ScanState {
         self.matched.clear();
         self.suppressed.clear();
         self.scratch.limited.clear();
+        self.scratch.ended_by = None;
         self.memo.clear();
         self.live.valid = None;
     }
@@ -1073,6 +1088,12 @@ impl ScanState {
     /// as not matching that field; the request was not failed for it.
     pub fn backtrack_limited(&self) -> &[String] {
         &self.scratch.limited
+    }
+
+    /// The backtracking rule that ended the evaluation with [`EvalError::BudgetExceeded`]: the
+    /// field is too long for its pattern, or the time was over during its search.
+    pub fn ended_by(&self) -> Option<&str> {
+        self.scratch.ended_by.as_deref()
     }
 
     /// Payload capture (contract §15.12.5): findings with a match position keep a plaintext
@@ -1098,6 +1119,7 @@ impl ScanState {
             self.scratch.cand.clear();
             self.scratch.cand.resize(set.max_prefiltered, false);
             self.scratch.limited.clear();
+            self.scratch.ended_by = None;
         }
     }
 }
@@ -2218,7 +2240,10 @@ impl CompiledRuleSet {
                     match re.is_match(v, &|| budget.is_over()) {
                         BacktrackOutcome::Match => true,
                         BacktrackOutcome::NoMatch => false,
-                        BacktrackOutcome::OutOfTime => return Err(budget.over()),
+                        BacktrackOutcome::OutOfTime => {
+                            scratch.ended_by = Some(rule.id.clone());
+                            return Err(budget.over());
+                        }
                         BacktrackOutcome::LimitExceeded => {
                             if !scratch.limited.contains(&rule.id) {
                                 scratch.limited.push(rule.id.clone());

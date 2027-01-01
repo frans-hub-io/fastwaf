@@ -10,7 +10,7 @@ use fastwaf_core::{
     Step, TxView,
 };
 
-use super::{RateLimitHit, Transaction};
+use super::{NamePace, RateLimitHit, Transaction};
 use crate::normalize::PathIssues;
 use crate::policy::CompiledPolicy;
 use crate::schema::PointerWriter;
@@ -182,15 +182,24 @@ impl Transaction {
         let mut visits = std::mem::take(&mut self.visits);
         let mut pointers = String::new();
         let mut writer = PointerWriter::default();
+        let mut pace = NamePace::default();
         let free: Vec<_> = self
             .body_free
             .iter()
-            .map(|f| {
+            .map_while(|f| {
+                if !pace.goes_on(pointers.len(), &self.budget) {
+                    return None;
+                }
                 let start = pointers.len();
                 writer.push(f, &mut pointers);
-                (start..pointers.len(), f.value())
+                Some((start..pointers.len(), f.value()))
             })
             .collect();
+        if self.budget.is_over() {
+            self.visits = visits;
+            self.out_of_time();
+            return;
+        }
         let fields: Vec<(&[u8], &[u8])> = free
             .iter()
             .map(|(at, v)| (&pointers.as_bytes()[at.clone()], v.as_bytes()))

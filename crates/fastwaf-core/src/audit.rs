@@ -512,6 +512,9 @@ pub struct FailureContext {
     /// CPU time charged when it stopped.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spent_micros: Option<u64>,
+    /// The backtracking rule that stopped the evaluation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<String>,
 }
 
 /// `hardContext` of kind `rateLimit`: which limit, its settings and what was counted. Never a

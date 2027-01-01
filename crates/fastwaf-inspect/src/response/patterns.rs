@@ -3,19 +3,24 @@
 
 use std::ops::Range;
 
-use fastwaf_core::CompileError;
+use fastwaf_core::{CompileError, MAX_RESPONSE_HOLD};
+use fastwaf_engine::bounded::{BoundedRegex, StopFn, Stopped};
 use fastwaf_ir::plugins::DlpDetectIr;
-use regex::bytes::Regex;
+use regex_automata::{meta, util::syntax};
 
 use crate::response::invalid;
 
 /// Longest custom match.
 const MAX_CUSTOM: u32 = 4096;
+/// Bytes that a custom pattern holds back of a body whose bytes all wait for its end: a match
+/// longer than its `maxLength` says is found there too.
+const WIDE_TAIL: usize = MAX_CUSTOM as usize;
 /// Digits and separators of the longest card number.
 const MAX_CARD: usize = 19 + 18;
 /// Longest key held back while it may continue in the next part.
 const MAX_KEY: usize = 512;
-/// Longest token held back while it may continue in the next part.
+/// Longest token held back while it may continue in the next part. A token and a private key
+/// are found at any length up to [`MAX_RESPONSE_HOLD`] in a body that waits for its end.
 const MAX_TOKEN: usize = 16 * 1024;
 /// Longest private key block held back.
 const MAX_PEM: usize = 16 * 1024;
@@ -99,16 +104,23 @@ pub(super) enum Detector {
     Card,
     Keys,
     Tokens,
-    Custom { regex: Regex, max: usize },
+    Custom {
+        regex: Box<BoundedRegex>,
+        max: usize,
+    },
 }
 
-fn compile(pattern: &str, limit: usize) -> Result<Regex, CompileError> {
-    regex::bytes::RegexBuilder::new(pattern)
-        .unicode(false)
-        .size_limit(limit)
-        .dfa_size_limit(4 << 20)
-        .build()
-        .map_err(|_| invalid("a data pattern is not a valid linear regular expression"))
+fn compile(pattern: &str, limit: usize) -> Result<BoundedRegex, CompileError> {
+    let config = meta::Config::new()
+        .utf8_empty(false)
+        .nfa_size_limit(Some(limit))
+        .hybrid_cache_capacity(4 << 20);
+    BoundedRegex::new(
+        &[pattern],
+        syntax::Config::new().unicode(false).utf8(false),
+        config,
+    )
+    .map_err(|_| invalid("a data pattern is not a valid linear regular expression"))
 }
 
 impl Detector {
@@ -121,8 +133,8 @@ impl Detector {
                 if !(1..=MAX_CUSTOM).contains(max_length) || regex.len() > 4096 {
                     return Err(invalid("a data pattern allows maxLength 1-4096"));
                 }
-                let regex = compile(regex, 1 << 20)?;
-                if regex.is_match(b"") {
+                let regex = Box::new(compile(regex, 1 << 20)?);
+                if regex.plain().is_match(b"") {
                     return Err(invalid("a data pattern matches the empty string"));
                 }
                 Detector::Custom {
@@ -133,29 +145,41 @@ impl Detector {
         })
     }
 
-    /// Bytes at the end of a window that may be the start of a match.
-    pub(super) fn tail(&self, w: &[u8]) -> usize {
+    /// Bytes at the end of a window that may be the start of a match; `wide` when it costs the
+    /// client nothing to keep more.
+    pub(super) fn tail(&self, w: &[u8], wide: bool) -> usize {
         match self {
             Detector::Card => run(w, MAX_CARD, |b| {
                 b.is_ascii_digit() || matches!(b, b' ' | b'-')
             }),
             Detector::Keys => {
-                let pem = open_pem(w);
+                let pem = open_pem(w, if wide { MAX_RESPONSE_HOLD } else { MAX_PEM });
                 let key = run(w, MAX_KEY, |b| {
                     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')
                 });
                 pem.max(key)
             }
-            Detector::Tokens => run(w, MAX_TOKEN, |b| {
-                b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
-            }),
+            Detector::Tokens => {
+                let max = if wide { MAX_RESPONSE_HOLD } else { MAX_TOKEN };
+                run(w, max, |b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                })
+            }
+            Detector::Custom { max, .. } if wide => WIDE_TAIL.max(*max).min(w.len()),
             Detector::Custom { max, .. } => (*max).min(w.len()),
         }
     }
 
-    /// Matches in `w`. `before` is the end of what was in front of the window. Linear in the
-    /// length of the window.
-    pub(super) fn find(&self, w: &[u8], before: &[u8], out: &mut Vec<Range<usize>>) {
+    /// Matches in the window `text[from..]`; `text[..from]` is the end of what was in front of
+    /// it. Linear in the length of the window for all but `Custom`, which asks `stop`.
+    pub(super) fn find(
+        &self,
+        text: &[u8],
+        from: usize,
+        stop: StopFn<'_>,
+        out: &mut Vec<Range<usize>>,
+    ) -> Result<(), Stopped> {
+        let (before, w) = text.split_at(from);
         match self {
             Detector::Card => cards(w, before, out),
             Detector::Keys => {
@@ -164,13 +188,17 @@ impl Detector {
             }
             Detector::Tokens => tokens(w, before, out),
             Detector::Custom { regex, .. } => {
-                out.extend(regex.find_iter(w).filter_map(|m| {
+                regex.find_each(text, from, stop, &mut |m| {
+                    let (start, end) = (m.start - from, m.end - from);
                     // The letter of an escape is not part of the text.
-                    let start = m.start() + inside_escape(w, m.start(), before);
-                    (start < m.end()).then_some(start..m.end())
-                }));
+                    let start = start + inside_escape(w, start, before);
+                    if start < end {
+                        out.push(start..end);
+                    }
+                })?;
             }
         }
+        Ok(())
     }
 }
 
@@ -340,8 +368,8 @@ fn run(w: &[u8], max: usize, class: impl Fn(u8) -> bool) -> usize {
 }
 
 /// Length of an unfinished private key block at the end.
-fn open_pem(w: &[u8]) -> usize {
-    let from = w.len().saturating_sub(MAX_PEM);
+fn open_pem(w: &[u8], max: usize) -> usize {
+    let from = w.len().saturating_sub(max);
     let tail = &w[from..];
     if let Some(i) = rfind(tail, PEM_BEGIN) {
         let open = &tail[i..];
@@ -488,7 +516,7 @@ mod tests {
 
     fn found(d: &Detector, text: &str) -> Vec<String> {
         let mut r = Vec::new();
-        d.find(text.as_bytes(), b"", &mut r);
+        d.find(text.as_bytes(), 0, &|| false, &mut r).unwrap();
         r.into_iter().map(|r| text[r].to_owned()).collect()
     }
 
@@ -531,8 +559,8 @@ mod tests {
             found(&d, "-----BEGIN CERTIFICATE-----"),
             Vec::<String>::new()
         );
-        assert_eq!(d.tail(b"xx -----BEGIN PRIVATE KEY-----\nMII"), 31);
-        assert_eq!(d.tail(b"done. ---"), 3);
+        assert_eq!(d.tail(b"xx -----BEGIN PRIVATE KEY-----\nMII", false), 31);
+        assert_eq!(d.tail(b"done. ---", false), 3);
         let t = Detector::new(&DlpDetectIr::SignedTokens).expect("tokens");
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.c2lnbmF0dXJlLWJ5dGVz";
         assert_eq!(found(&t, &format!("Bearer {jwt}\"")), vec![jwt]);
@@ -555,7 +583,8 @@ mod tests {
         }
         assert_eq!(found(&d, r"\\nbob@example"), ["nbob@example"]);
         let mut split = Vec::new();
-        d.find(b"0e9bob@example", br"\u0", &mut split);
+        d.find(br"\u00e9bob@example", 3, &|| false, &mut split)
+            .unwrap();
         assert_eq!(split, vec![3..14]);
     }
 
