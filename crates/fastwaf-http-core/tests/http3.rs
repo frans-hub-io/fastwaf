@@ -453,14 +453,15 @@ fn long_head(sent: usize) -> Vec<u8> {
 #[tokio::test]
 async fn hostile_streams_are_bounded() {
     let (backend, seen) = h1_backend(OK).await;
-    let setup = Setup {
+    // The time for a head is longer than any wait here, so it is the size that ends a stream.
+    let setup = |head| Setup {
         options: ListenerOptions {
             limits: HeadLimits {
                 max_bytes: 4096,
                 ..HeadLimits::default()
             },
             timeouts: Timeouts {
-                head: Duration::from_millis(300),
+                head,
                 ..Timeouts::default()
             },
             ..ListenerOptions::default()
@@ -471,7 +472,15 @@ async fn hostile_streams_are_bounded() {
         max_client_resets: 3,
         ..Http3Options::default()
     };
-    let q = start(setup, backend, options, QuicLimits::default(), None).await;
+    let limits = QuicLimits::default();
+    let q = start(
+        setup(Duration::from_secs(600)),
+        Arc::clone(&backend),
+        options,
+        limits,
+        None,
+    )
+    .await;
     let (mut c, conn) = q.client().await;
     let mut r = request(Method::GET, "/");
     let long = "x".repeat(5000);
@@ -482,25 +491,27 @@ async fn hostile_streams_are_bounded() {
     // The library alone would wait for half a megabyte.
     let (mut up, mut down) = conn.open_bi().await.unwrap();
     up.write_all(&long_head(40_000)).await.unwrap();
-    let end = tokio::time::timeout(Duration::from_millis(200), down.read(&mut [0; 9])).await;
+    let end = tokio::time::timeout(WAIT, down.read(&mut [0; 9])).await;
     assert!(
         matches!(end, Ok(Err(quinn::ReadError::Reset(_)))),
         "{end:?}"
     );
-    // Each small piece costs memory, so many of them end the stream long before that.
+    // Each small piece costs memory, so many of them end the stream long before they are as much
+    // as a head may have.
     let (mut up, mut down) = conn.open_bi().await.unwrap();
-    let head = long_head(200);
+    let mut sent = 0;
     let trickle = async {
-        for byte in head {
+        for byte in long_head(4000) {
             if up.write_all(&[byte]).await.is_err() {
-                return;
+                break;
             }
+            sent += 1;
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         std::future::pending().await
     };
     let mut first = [0; 9];
-    let ended = tokio::time::timeout(Duration::from_millis(280), async {
+    let ended = tokio::time::timeout(Duration::from_secs(120), async {
         tokio::select! {
             end = down.read(&mut first) => end,
             () = trickle => Ok(None),
@@ -508,6 +519,7 @@ async fn hostile_streams_are_bounded() {
     });
     let end = ended.await.expect("not bounded");
     assert!(matches!(end, Err(quinn::ReadError::Reset(_))), "{end:?}");
+    assert!(sent < 2000, "ended after {sent} bytes");
     // The same holds for trailers. The request before them is `:method POST`, `:scheme https`,
     // `:path /` and `:authority a.example.com`.
     let (mut up, mut down) = conn.open_bi().await.unwrap();
@@ -517,7 +529,7 @@ async fn hostile_streams_are_bounded() {
     wire.extend_from_slice(b"\x00\x02hi");
     wire.extend_from_slice(&long_head(40_000));
     up.write_all(&wire).await.unwrap();
-    let end = tokio::time::timeout(Duration::from_secs(2), async {
+    let end = tokio::time::timeout(WAIT, async {
         let mut all = Vec::new();
         loop {
             match down.read(&mut [0; 64]).await {
@@ -528,14 +540,6 @@ async fn hostile_streams_are_bounded() {
     });
     let end = end.await;
     assert!(end.is_ok(), "the trailers were kept");
-    // A head that never comes ends with the time for it.
-    let (mut up, mut down) = conn.open_bi().await.unwrap();
-    up.write_all(&[1]).await.unwrap();
-    let end = tokio::time::timeout(WAIT, down.read(&mut [0; 9])).await;
-    assert!(
-        matches!(end, Ok(Err(quinn::ReadError::Reset(_)))),
-        "{end:?}"
-    );
     assert!(conn.close_reason().is_none());
     for _ in 0..4 {
         let Ok((mut up, _)) = conn.open_bi().await else {
@@ -545,6 +549,24 @@ async fn hostile_streams_are_bounded() {
         let _ = up.reset(0_u32.into());
     }
     tokio::time::timeout(WAIT, conn.closed()).await.unwrap();
+    // A head that never comes ends with the time for it.
+    let q = start(
+        setup(Duration::from_millis(300)),
+        backend,
+        options,
+        limits,
+        None,
+    )
+    .await;
+    let (_c, conn) = q.client().await;
+    let (mut up, mut down) = conn.open_bi().await.unwrap();
+    up.write_all(&[1]).await.unwrap();
+    let end = tokio::time::timeout(WAIT, down.read(&mut [0; 9])).await;
+    assert!(
+        matches!(end, Ok(Err(quinn::ReadError::Reset(_)))),
+        "{end:?}"
+    );
+    assert!(conn.close_reason().is_none());
     assert!(seen.requests().is_empty());
 }
 

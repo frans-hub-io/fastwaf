@@ -432,11 +432,17 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             })
         })
         .unwrap_or(ForwardSource::XForwardedHeaders);
+    let gateway = resolved
+        .as_ref()
+        .map_or(GatewayKind::Unknown, |r| r.gateway);
     // Envoy says when it sent only the first part of the body. The length is that of the part.
-    let cut = parts
-        .headers
-        .get("x-envoy-auth-partial-body")
-        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
+    // From other gateways the header is the client's and says nothing.
+    let cut = gateway == GatewayKind::ExternalAuth
+        && parts
+            .headers
+            .get_all("x-envoy-auth-partial-body")
+            .iter()
+            .any(|v| v.as_bytes().eq_ignore_ascii_case(b"true"));
     if cut {
         parts.headers.remove("content-length");
     }
@@ -460,9 +466,6 @@ async fn handle(shared: Arc<Shared>, req: Request) -> Response {
             &parts.headers,
         ),
     };
-    let gateway = resolved
-        .as_ref()
-        .map_or(GatewayKind::Unknown, |r| r.gateway);
     let client = resolve_client(&shared, gateway, &mut line, &parts.headers);
     let headers = header_list(&parts.headers, source == ForwardSource::XForwardedHeaders);
     let at = Instant::now();

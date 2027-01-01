@@ -131,8 +131,9 @@ impl Site {
             policy.body.mode = fastwaf_ir::BodyMode::Streamed;
         }
         if self.response.is_some() || self.streamed_requests || self.long_budget {
-            // The tests are not built with optimization.
+            // The tests are not built with optimization and the machine can be busy.
             policy.timeouts.request_cpu_budget_ms = 20_000;
+            policy.timeouts.message_timeout_ms = 5_000;
         }
         for e in &self.extensions {
             let bytes = to_canonical_vec(e).unwrap().into();

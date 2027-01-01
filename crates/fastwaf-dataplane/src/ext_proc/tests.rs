@@ -467,6 +467,11 @@ fn headers_that_only_a_proxy_may_send_are_removed() {
         "x_original_url",
         "x-rewrite-url",
         "x-original-host",
+        "x-host",
+        "x_script_name",
+        "script-name",
+        "script_name",
+        "path_info",
         "x-http-method-override",
         "x-fastwafer",
         "accept",
@@ -480,6 +485,11 @@ fn headers_that_only_a_proxy_may_send_are_removed() {
         "x_original_url",
         "x-rewrite-url",
         "x-original-host",
+        "x-host",
+        "x_script_name",
+        "script-name",
+        "script_name",
+        "path_info",
     ];
     for source in [
         None,
@@ -488,7 +498,14 @@ fn headers_that_only_a_proxy_may_send_are_removed() {
     ] {
         assert_eq!(removed_headers(&headers, source.as_ref()), of_a_client);
     }
-    let of_a_proxy = ["x-fastwaf-tags", "x_fastwaf-tags", "x_original_url"];
+    let of_a_proxy = [
+        "x-fastwaf-tags",
+        "x_fastwaf-tags",
+        "x_original_url",
+        "x_script_name",
+        "script_name",
+        "path_info",
+    ];
     for source in [ClientIpSource::Gateway, ClientIpSource::XForwardedFor(1)] {
         assert_eq!(removed_headers(&headers, Some(&source)), of_a_proxy);
     }

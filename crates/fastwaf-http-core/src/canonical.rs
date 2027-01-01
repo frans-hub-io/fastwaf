@@ -581,6 +581,10 @@ mod tests {
                 ("x_original_url", "/other"),
                 ("x-rewrite-url", "/other"),
                 ("x-original-host", "other.example"),
+                ("x-host", "other.example"),
+                ("x-script-name", "/other"),
+                ("script_name", "/other"),
+                ("path-info", "/other"),
             ],
         )
         .unwrap();

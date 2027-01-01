@@ -36,13 +36,17 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
 - Envoy Gateway, kgateway and Istio with `responseInspection.bodyMode: Streamed`: a part of a response that decompresses
   to more than 4 MiB is treated like one over `responseInspection.maxRatio`. A part of 64 KiB may
   so expand 64 times.
-- `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL` and `X-HTTP-Host-Override`
-  of a client no longer reach the backend, unless a trusted proxy is in front. On Traefik the middleware removes
-  `X-Original-URL`, `X-Original-URI` and `X-Rewrite-URL` from every request. A request trailer with one of these names is
-  refused with 400.
+- `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL`, `X-HTTP-Host-Override`,
+  `X-Host`, `X-Script-Name`, `Script-Name` and `Path-Info` of a client no longer reach the backend, unless a trusted proxy
+  is in front. Their spellings with `_` are always removed. On Traefik the middleware removes `X-Original-URL`,
+  `X-Original-URI`, `X-Rewrite-URL`, `X-Host`, `X-Script-Name`, `Script-Name` and `Path-Info` from every request. The
+  gateway of FastWAF refuses a request trailer with one of these names with 400.
+- `X-Envoy-Auth-Partial-Body` counts only from a gateway that calls FastWAF with the Gateway API `ExternalAuth` filter.
+  From Traefik it has no meaning.
 - The cookies of an OpenID Connect login go to no backend, also not from the other rules and listeners of its hostname.
 - A rule accepts a session only for its own `sessionDuration` since the login, also one that another rule with the same
-  provider and client began.
+  provider and client began. Sessions from before the upgrade keep working at the rule where they began; at a rule with a
+  shorter `sessionDuration` they can need a new login.
 - An upgrade stops every Pod of the old controller before it starts the new ones, so controllers of two versions do not work
   side by side. It leaves the cluster without a controller for some seconds; the data plane keeps its rules and serves traffic.
 - In a chain of policies, a route policy that names its own object for a pack in `enforcedPacks` no longer replaces the pack:
@@ -128,6 +132,7 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
 ### Documentation
 
 - Authentication for one path of a route: which spellings of a path the rule matches, and when to protect the whole route.
+- How to choose `maxMemoryPercentPerSource` and the number of proxies.
 - What a logout ends, rate limits for routes with passwords, a limit for the whole request, which request headers a
   backend may trust, and that `socketBufferBytes` of a listener policy does not apply to HTTP backends.
 - Upgrade guide from 0.4 to 0.5: stop the old controller first, what the new one waits for, and why there is no way back to 0.4.

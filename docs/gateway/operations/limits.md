@@ -199,6 +199,8 @@ reserved as well; a certificate with more names than the limit in the table is r
   [listener policy](../reference/listenerpolicy.md): a request then counts for the client it names, and the connections
   of the load balancer for nobody. Otherwise everything counts as one client; if that cannot be changed, set 100, which
   means no limit.
+- The share is for each address, not for all together: four addresses that each hold 25 % use the whole budget of a
+  proxy. See [Choosing the share](#choosing-the-share).
 - A client may read a response as slowly as it likes. Only while less than 15 % of the budget is left, a response of
   which the client takes nothing for a third of `writeStallTimeout`, or less than 1 KiB a second over the whole of it,
   ends.
@@ -216,6 +218,25 @@ reserved as well; a certificate with more names than the limit in the table is r
 Watch the budget with `fastwaf_gw_budget_bytes{kind="reserved"}` against `{kind="limit"}`, and size the memory limit
 for your peak connections plus headroom. Raise `maxConnections` only together with memory: the connection cap and the
 budget both protect the pod, and whichever is reached first decides.
+
+### Choosing the share
+
+`maxMemoryPercentPerSource` decides how many addresses it takes to fill one proxy: 100 divided by the percentage. Keep it
+as low as your largest honest client allows.
+
+- Clients with addresses of their own, as on a public site: 10 or less. With the default memory limit of 1 GiB the budget
+  is 716 MiB, so 10 % is about 71 MiB. That is enough for some 220 HTTP/1.1 connections of one address that all wait for
+  a large response.
+- Many people behind one address (an office, a mobile network): keep 25, or give the pods more memory, so that a smaller
+  percentage is still enough.
+- The share must hold the largest request body that the WAF reads, several times if clients upload in parallel.
+- With a memory limit of 256 Mi, 25 % is about 45 MiB or 140 such connections, less than `maxConnectionsPerSource`.
+
+The budget and the share count in each pod on its own. More replicas (`gateway.proxy.replicas`) spread the
+connections, so more addresses are needed to fill all pods, and the clients on the other pods are not affected. One address
+can have its share in every pod that its connections reach. Plan the replicas so that the rest carries your traffic when
+one pod is full, and choose the percentage for one pod. Limit `maxConnectionsPerSource` too, and for attacks from very many
+addresses use protection in front of the cluster.
 
 ### Memory guard
 

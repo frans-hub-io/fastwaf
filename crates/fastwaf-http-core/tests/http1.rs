@@ -297,6 +297,10 @@ async fn a_streamed_body_is_decided_part_by_part() {
     assert_eq!(seen.requests().len(), 1);
     assert_eq!(p.hook.log()[1..3], ["body 2 false", "trailers 1"]);
     for name in [
+        "x-host",
+        "X_Script_Name",
+        "SCRIPT_NAME",
+        "Path-Info",
         "x-real-ip",
         "X_Real_IP",
         "x-fastwaf-score",
