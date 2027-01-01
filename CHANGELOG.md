@@ -8,8 +8,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
-- CVE packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay and LiteLLM, on by
-  default like the others. New rules in the packs for Strapi, Next.js, WordPress and Drupal. All of them are for
+- CVE packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay, LiteLLM, Apache
+  Struts 2 and the Vite dev server, on by default like the others. New rules in the packs for Strapi, Next.js, WordPress and Drupal. All of them are for
   vulnerabilities that are exploited in the wild. See [Shipped packs](docs/concepts/cve-packs.md#shipped-packs).
 
 ### Changed

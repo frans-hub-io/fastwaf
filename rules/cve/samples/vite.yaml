@@ -1,0 +1,44 @@
+pack: vite
+attack:
+  - rule: vite-0001
+    request: "GET /@id/__vite-browser-external:sample%60"
+  - rule: vite-0001
+    request: "GET /@id/__vite-browser-external:sample`?import"
+  - rule: vite-0001
+    request: "GET /@id/__vite-browser-external:a%0Ab%60%3Bc?import"
+  - rule: vite-0001
+    request: "GET /@id/__vite-browser-external:sample$%7B1%7D"
+  - rule: vite-0001
+    request: "GET /@id/__vite-browser-external:fs?a=%60"
+  - rule: vite-0001
+    request: "GET /app/@id/__vite-optional-peer-dep:sample%60:parent:false"
+  - rule: vite-0001
+    request: "GET /@id/__vite-optional-peer-dep:pkg:%24%7B1%7D"
+  - rule: vite-0001
+    request: "GET /@id/__x00____vite-browser-external:sample%60"
+  - rule: vite-0001
+    request: "GET /%40id/%5F_vite-browser-external%3Asample%60"
+legitimate:
+  - "GET /@vite/client"
+  - "GET /@vite/env.mjs"
+  - "GET /@react-refresh"
+  - "GET /@id/__vite-browser-external"
+  - "GET /@id/__vite-browser-external:fs"
+  - "GET /@id/__vite-browser-external:node:fs/promises?import"
+  - "GET /app/@id/__vite-browser-external:path?t=1798761600000"
+  - "GET /@id/__vite-optional-peer-dep:@scope/pkg/sub-path.js:parent-pkg:false"
+  - "GET /@id/__x00__virtual:my-module"
+  - "GET /@id/__x00__plugin-vue:export-helper"
+  - "GET /@id/virtual:generated?name=%60a%60"
+  - "GET /@fs/home/dev/project/node_modules/vite/dist/client/env.mjs"
+  - "GET /@fs/home/dev/project/src/$%7Bid%7D.ts"
+  - "GET /src/main.ts?t=1798761600000"
+  - "GET /src/App.vue?vue&type=style&index=0&lang.css"
+  - "GET /node_modules/.vite/deps/vue.js?v=1a2b3c4d"
+  - "GET /routes/$userId.tsx?import"
+  - "GET /?token=Ab1_cD2-eF3g"
+  - "GET /search?q=/@id/__vite-browser-external:%60fs%60"
+  - method: GET
+    target: "/?token=Ab1_cD2-eF3g"
+    headers:
+      - [sec-websocket-protocol, "vite-hmr"]

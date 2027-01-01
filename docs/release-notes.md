@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-- **More CVE packs.** New packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay and
-  LiteLLM, and new rules for Strapi, Next.js, WordPress and Drupal, all for vulnerabilities that are exploited in the
+- **More CVE packs.** New packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay,
+  LiteLLM, Apache Struts 2 and the Vite dev server, and new rules for Strapi, Next.js, WordPress and Drupal, all for vulnerabilities that are exploited in the
   wild. They are on by default; `nextjs-0005` and `litellm-0002` only log. See
   [Shipped packs](concepts/cve-packs.md#shipped-packs).
 

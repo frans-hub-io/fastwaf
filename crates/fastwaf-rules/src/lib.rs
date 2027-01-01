@@ -91,6 +91,8 @@ pub const CVE_PACKS: &[(&str, &str)] = &[
     ("nextjs", include_str!("../../../rules/cve/nextjs.yaml")),
     ("spring", include_str!("../../../rules/cve/spring.yaml")),
     ("strapi", include_str!("../../../rules/cve/strapi.yaml")),
+    ("struts", include_str!("../../../rules/cve/struts.yaml")),
+    ("vite", include_str!("../../../rules/cve/vite.yaml")),
     (
         "wordpress",
         include_str!("../../../rules/cve/wordpress.yaml"),

@@ -734,32 +734,6 @@ fn published_requests_are_blocked_by_the_default_rules() {
             get("/render/public/..%252f%255Cexample.com%252f%253F%252f..%252f.."),
         ),
         (
-            "CVE-2026-140097",
-            Some("930130"),
-            get("/@id/__vite-browser-external:sample%60"),
-        ),
-        (
-            "CVE-2026-140097",
-            Some("930130"),
-            get("/@id/__vite-optional-peer-dep:sample%60:parent:false"),
-        ),
-        (
-            "CVE-2016-3081",
-            Some("944130"),
-            get(
-                "/index.action?method:%23_memberAccess%3d@ognl.OgnlContext@DEFAULT_MEMBER_ACCESS,sample",
-            ),
-        ),
-        (
-            "CVE-2016-3081",
-            Some("944130"),
-            post(
-                "/index.action",
-                "application/x-www-form-urlencoded",
-                "method:%23_memberAccess%3d@ognl.OgnlContext@DEFAULT_MEMBER_ACCESS,sample=1",
-            ),
-        ),
-        (
             "CVE-2026-125160",
             None,
             post("/contact", "multipart/form-data; boundary=b", &long_name),

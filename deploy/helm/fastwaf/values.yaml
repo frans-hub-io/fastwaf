@@ -324,6 +324,12 @@ cvePacks:
     strapi:
       enabled: true
       action: Block
+    struts:
+      enabled: true
+      action: Block
+    vite:
+      enabled: true
+      action: Block
     wordpress:
       enabled: true
       action: Block

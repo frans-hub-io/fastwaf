@@ -937,7 +937,7 @@
         },
         "packs": {
           "type": "object",
-          "propertyNames": {"enum": ["atlassian", "drupal", "geoserver", "gitlab", "liferay", "litellm", "magento", "nextjs", "spring", "strapi", "wordpress"]},
+          "propertyNames": {"enum": ["atlassian", "drupal", "geoserver", "gitlab", "liferay", "litellm", "magento", "nextjs", "spring", "strapi", "struts", "vite", "wordpress"]},
           "additionalProperties": {
             "type": "object",
             "additionalProperties": false,

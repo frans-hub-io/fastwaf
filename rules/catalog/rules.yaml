@@ -806,6 +806,32 @@ rules:
     tuning:
       - >-
         Upgrade Strapi to a fixed release (see affects), then turn the rule off.
+  - id: struts-0001
+    summary: >-
+      Blocks a parameter whose name is the method: prefix (or the action: prefix with a method after the exclamation
+      mark) followed by an expression instead of a method name. The fixed action mapper keeps only letters, digits and
+      . _ ! / - in this place.
+    danger: >-
+      High: where dynamic method invocation is enabled, an anonymous client can run code in the application server.
+      Exploited in the wild.
+    falsePositives:
+      - None expected. Buttons such as method:save and action:list do not match.
+    tuning:
+      - >-
+        Upgrade Apache Struts to a fixed release (see affects) or turn dynamic method invocation off, then turn the
+        rule off.
+  - id: vite-0001
+    summary: >-
+      Blocks a request for a Vite placeholder module (/@id/__vite-browser-external or /@id/__vite-optional-peer-dep)
+      whose name holds a backtick or a dollar sign with a brace. The names come from import specifiers, and package and
+      module names contain neither.
+    danger: >-
+      Critical: a client that reaches the dev server can read files outside the project and run code in the dev server.
+      Exploited in the wild.
+    falsePositives:
+      - None expected. Other /@id/, /@fs/ and /@vite/ requests, hot updates and virtual modules do not match.
+    tuning:
+      - Upgrade Vite to a fixed release (see affects), then turn the rule off.
   - id: wordpress-0001
     summary: >-
       Blocks the query or form variable pagename when it carries a dot-dot sequence once WordPress decodes it
