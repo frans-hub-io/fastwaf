@@ -2198,7 +2198,7 @@ impl Transaction {
         self.charge_scan(&budget);
     }
 
-    /// A budget with half of the time that is left.
+    /// A budget with half of the time that is left, also of the time to the deadline of the caller.
     fn half_budget(&self) -> ScanBudget {
         let used = self.budget.segment_cpu().unwrap_or_default();
         let cpu = self.cpu_budget.saturating_sub(self.cpu_spent + used) / 2;
@@ -2206,7 +2206,10 @@ impl Transaction {
         let wall = self
             .call_started
             .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
-        let wall = self.wall_ceiling.saturating_sub(self.wall_spent + wall) / 2;
+        let mut wall = self.wall_ceiling.saturating_sub(self.wall_spent + wall) / 2;
+        if let Some((deadline, _)) = self.deadline {
+            wall = wall.min(deadline.saturating_duration_since(now) / 2);
+        }
         let ms = u64::try_from(cpu.as_millis()).unwrap_or(u64::MAX);
         ScanBudget::from_cpu_budget_ms(ms)
             .with_cancel(self.cancel.clone())

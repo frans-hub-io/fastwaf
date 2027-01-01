@@ -344,6 +344,26 @@ fn an_evaluation_ends_at_its_deadline() {
     }
 }
 
+/// The text inside a file of an undeclared type gets a part of the time to the deadline, so that
+/// the request is still decided before it.
+#[test]
+fn an_undeclared_file_leaves_time_before_the_deadline() {
+    let p = policy(&wide_rule(), |ir| {
+        ir.timeouts.request_cpu_budget_ms = 600_000;
+    });
+    let pdf = format!("%PDF-1.7\n\x01\n{}\n", mixed(MIB / 2));
+    let end = format!("xref\n0 0\ntrailer\nstartxref\n{}\n%%EOF\n", pdf.len());
+    let soon = Duration::from_secs(3);
+    let (v, tx, took) = run_with(&p, "/", &[], (pdf + &end).as_bytes(), |tx| {
+        tx.set_deadline(Instant::now() + soon, soon);
+    });
+    assert_eq!(v.reason, Reason::Allowed, "{:?} {took:?}", tx.detail());
+    let unfinished =
+        |f: &fastwaf_core::Finding| f.rule.as_deref() == Some("body.undeclaredFileUnfinished");
+    assert!(tx.findings().iter().any(unfinished), "{:?}", tx.findings());
+    assert!(took < soon, "{took:?}");
+}
+
 /// What a body adds to the budget follows what was received, not only what it became.
 #[test]
 fn the_budget_grows_with_the_received_bytes() {
