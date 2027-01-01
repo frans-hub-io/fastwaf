@@ -118,3 +118,10 @@ Per gateway:
 
 The latency smoke (fortio, 200 qps for 30 s, `GET /get`, before the policy and after it is
 programmed) is a sanity check, not the FW-T1 benchmark: everything shares one kind node.
+
+## Upgrade
+
+`upgrade.sh` installs the last release (`FROM_VERSION`) from the published chart, upgrades it to the chart and image of this
+repository and runs one check of the published rule feed. It then checks an unreachable source, a deleted pack, the feed turned
+off and the way back to the release: all packs stay, and a rule that blocked keeps blocking. It needs internet access. Set
+`FASTWAF_IMAGE` to an image that Docker already has. Results go to `$OUT_DIR/upgrade/`.

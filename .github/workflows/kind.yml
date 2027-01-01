@@ -14,6 +14,7 @@ on:
           - istio
           - traefik
           - fastwaf
+          - upgrade
           - gates
           - apiserver
   schedule:
@@ -46,7 +47,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$GATEWAY" = all ]; then
-            echo 'matrix={"gateway":["eg","kgateway","istio","traefik","fastwaf"]}' >> "$GITHUB_OUTPUT"
+            echo 'matrix={"gateway":["eg","kgateway","istio","traefik","fastwaf","upgrade"]}' >> "$GITHUB_OUTPUT"
           else
             echo "matrix={\"gateway\":[\"$GATEWAY\"]}" >> "$GITHUB_OUTPUT"
           fi
@@ -205,8 +206,17 @@ jobs:
           chmod +x dist/amd64/fastwaf
           docker buildx build --load --platform linux/amd64 --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" .
           tests/kind-gateway/run.sh
+      - name: upgrade from the last release with the rule feed
+        if: ${{ matrix.gateway == 'upgrade' }}
+        env:
+          OUT_DIR: ${{ runner.temp }}/kind-results
+          FASTWAF_IMAGE: fastwaf.local/fastwaf:kind
+        run: |
+          chmod +x dist/amd64/fastwaf
+          docker buildx build --load --platform linux/amd64 --build-arg BINARY_SOURCE=prebuilt -t "$FASTWAF_IMAGE" .
+          tests/kind/upgrade.sh
       - name: run the matrix entry
-        if: ${{ matrix.gateway != 'fastwaf' }}
+        if: ${{ matrix.gateway != 'fastwaf' && matrix.gateway != 'upgrade' }}
         env:
           OUT_DIR: ${{ runner.temp }}/kind-results
           TARGET_ARCH: amd64
