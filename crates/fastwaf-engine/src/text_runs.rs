@@ -3,11 +3,24 @@
 //! A body may mix text with bytes that are no text: control bytes and invalid UTF-8, here called
 //! noise. Noise does not end the text: all text of the body is inspected, once with nothing and
 //! once with a space in place of the noise, because backends do either (a long body only with
-//! nothing). The exceptions are binary data, where chance and metadata look like attacks: of an
-//! image or an archive only the text at its start is inspected. Of a Protocol Buffers message each
-//! string is inspected on its own, without the tag and the length in front of it.
+//! nothing).
 //!
-//! The work is linear in the body, and so is the text.
+//! In binary data chance looks like attacks, so it is read in another way, but also to its end:
+//! the values of form fields, and every run of text that is too long for chance. Only a whole
+//! file of a known format ([`is_file`]), whose text is that of the file, is not searched for runs.
+//! Of a Protocol Buffers message each string is inspected on its own, and each run of text that
+//! is more than one string.
+//!
+//! The client chooses the bytes, so no property of them reduces the inspection to the start of
+//! the body. The operator can: of types expected to be binary only the text at the start is
+//! inspected, and of messages the strings.
+//!
+//! The work is linear in the body (times the depth of a message), and so is the text.
+
+use std::ops::Range;
+
+use crate::file_formats::is_file;
+use crate::normalize::query::form_decode;
 
 /// A body with fewer control bytes than this is text, unless [`is_short_binary`] says otherwise.
 const BINARY_MIN: usize = 32;
@@ -17,6 +30,19 @@ const BINARY_SHARE: usize = 100;
 const LEGACY_MIN: usize = 64;
 /// A longer body gets one reading, so that it costs no more than clean text.
 pub(crate) const MANY_READINGS: usize = 256 * 1024;
+/// A shorter run of text in binary data is chance; see [`shortest_run`].
+const MIN_RUN: usize = 6;
+/// So few runs of text are hardly random data, so shorter ones count.
+const FEW_RUNS: usize = 4;
+const MIN_FEW_RUNS: usize = 3;
+/// With so few invalid bytes the body is a text.
+const FEW_INVALID: usize = 2;
+/// Noise between two runs that a reader without control bytes joins: at most this many bytes,
+/// and one for so many bytes of text.
+const MAX_GAP: usize = 8;
+const GAP_SHARE: usize = 4;
+/// Longest name of a form field.
+const MAX_FIELD_NAME: usize = 64;
 /// Messages inside messages.
 const PROTO_DEPTH: u8 = 8;
 /// Strings of messages that are inspected one by one; the others are inspected together.
@@ -40,37 +66,253 @@ pub(crate) struct Text {
     pub(crate) strings: Vec<Vec<u8>>,
 }
 
-/// Collects the text of a body.
-pub(crate) fn text(body: &[u8]) -> Text {
-    let message = (!is_clean(body)).then(|| message_text(body)).flatten();
-    message.unwrap_or_else(|| Text {
-        readings: readings(body),
+/// Collects the text of a body. `data` says that the operator expects binary data here; nothing
+/// in the bytes says so, because the client chooses them.
+pub(crate) fn text(body: &[u8], data: bool) -> Text {
+    if is_clean(body) {
+        let mut readings = vec![body.to_vec()];
+        if !data {
+            add_form_values(body, FormIn::Text, &mut readings);
+        }
+        return Text {
+            readings: at_most(readings),
+            strings: Vec::new(),
+        };
+    }
+    message_text(body, data).unwrap_or_else(|| Text {
+        readings: readings(body, data),
         strings: Vec::new(),
     })
 }
 
-fn readings(body: &[u8]) -> Vec<Vec<u8>> {
-    if is_clean(body) {
-        return vec![body.to_vec()];
+/// The form fields of a long body of a text type, which itself is inspected as it is.
+pub(crate) fn form_text(body: &[u8]) -> Text {
+    let mut readings = Vec::new();
+    add_form_values(body, FormIn::Text, &mut readings);
+    Text {
+        readings: at_most(readings),
+        strings: Vec::new(),
     }
+}
+
+fn readings(body: &[u8], data: bool) -> Vec<Vec<u8>> {
+    let binary = || {
+        if data {
+            vec![start(body).to_vec()]
+        } else {
+            data_readings(body)
+        }
+    };
     let control = body.iter().filter(|b| is_control(**b)).count();
-    let format = [&b"%PDF-"[..], b"PK\x03\x04"]
-        .iter()
-        .any(|m| body.starts_with(m))
-        || body.get(257..262) == Some(b"ustar");
+    let format = is_file(body)
+        || data
+            && (body.starts_with(b"%PDF-")
+                || body.starts_with(b"PK\x03\x04")
+                || body.get(257..262) == Some(b"ustar"));
     if format || control >= BINARY_MIN.max(body.len() / BINARY_SHARE) {
-        return vec![start(body).to_vec()];
+        return binary();
     }
     let invalid: usize = body.utf8_chunks().map(|c| c.invalid().len()).sum();
     if is_short_binary(body.len(), control, invalid) {
-        return vec![start(body).to_vec()];
+        return binary();
     }
     let legacy = invalid >= LEGACY_MIN.max(body.len() / 10);
     let mut out = vec![without_noise(body, None, legacy)];
     if body.len() <= MANY_READINGS {
         out.push(without_noise(body, Some(b' '), legacy));
     }
-    out
+    if !data {
+        add_form_values(body, FormIn::Text, &mut out);
+    }
+    at_most(out)
+}
+
+/// The text of binary data for readers of text and of forms.
+fn data_readings(body: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = vec![start(body).to_vec()];
+    if is_file(body) {
+        add_form_values(body, FormIn::File, &mut out);
+    } else {
+        let runs = Runs::of(body);
+        add_form_values(body, FormIn::Data(shortest_run(runs.count)), &mut out);
+        runs.add(body, 0, |_| true, &mut out);
+    }
+    at_most(out)
+}
+
+/// Where form fields are looked for.
+#[derive(Clone, Copy)]
+enum FormIn {
+    /// Only values that the decoding changes are added: the others are in the text as they are.
+    Text,
+    /// Of a value with noise in it the runs of this length are added.
+    Data(usize),
+    /// Of a value with noise in it only the text at the start is added.
+    File,
+}
+
+/// Adds the decoded value of each form field.
+fn add_form_values(body: &[u8], place: FormIn, out: &mut Vec<Vec<u8>>) {
+    for raw in form_values(body) {
+        if matches!(place, FormIn::Text) && !raw.iter().any(|b| matches!(b, b'%' | b'+')) {
+            continue;
+        }
+        let (value, _) = form_decode(raw);
+        match place {
+            _ if is_clean(&value) => out.push(value),
+            FormIn::Text => Runs::of(&value).add(&value, 0, |_| true, out),
+            FormIn::Data(least) => Runs::of(&value).add(&value, least, |_| true, out),
+            FormIn::File => out.push(start(&value).to_vec()),
+        }
+    }
+}
+
+/// The values of `name=value` at the start of the body and after each `&`.
+fn form_values(body: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let in_name = |b: &u8| b.is_ascii_alphanumeric() || b"_-.[]%+".contains(b);
+    body.split(|b| *b == b'&').filter_map(move |pair| {
+        let name = pair
+            .iter()
+            .take(MAX_FIELD_NAME + 1)
+            .take_while(|b| in_name(b));
+        let value = pair.get(name.count()..)?.strip_prefix(b"=")?;
+        (!value.is_empty()).then_some(value)
+    })
+}
+
+/// The length from which a run of text is no chance in data with `runs` of them: twice as many
+/// runs have a run of chance that is one byte longer.
+fn shortest_run(runs: usize) -> usize {
+    match runs {
+        0..=FEW_RUNS => MIN_FEW_RUNS,
+        _ => MIN_RUN + runs.ilog2() as usize,
+    }
+}
+
+/// The runs of text in a body.
+#[derive(Default)]
+struct Runs {
+    count: usize,
+    invalid: usize,
+    /// The runs that can be long enough ([`shortest_run`]).
+    long: Vec<Range<usize>>,
+    /// Runs with a few control bytes between them, with the length of their text.
+    joined: Vec<(Range<usize>, usize)>,
+}
+
+impl Runs {
+    fn of(body: &[u8]) -> Self {
+        let mut runs = Self::default();
+        let mut group = 0..0;
+        let mut text = 0;
+        let mut at = 0;
+        while let Some(b) = body.get(at) {
+            let run = at..at + text_len(&body[at..]);
+            if run.is_empty() {
+                at += 1;
+                if !is_control(*b) {
+                    runs.invalid += 1;
+                    runs.join(&group, text);
+                    text = 0;
+                }
+                continue;
+            }
+            at = run.end;
+            runs.count += 1;
+            if text > 0 && run.start - group.end > MAX_GAP {
+                runs.join(&group, text);
+                text = 0;
+            }
+            if text == 0 {
+                group.start = run.start;
+            }
+            group.end = run.end;
+            text += run.len();
+            if run.len() >= shortest_run(runs.count) {
+                runs.long.push(run);
+            }
+        }
+        runs.join(&group, text);
+        runs
+    }
+
+    fn join(&mut self, group: &Range<usize>, text: usize) {
+        let gaps = group.len().saturating_sub(text);
+        if gaps > 0 && gaps * GAP_SHARE <= text && text >= shortest_run(self.count) {
+            self.joined.push((group.clone(), text));
+        }
+    }
+
+    /// Adds each run, not below `least` bytes, that `wanted` accepts by its place in `body`, and
+    /// runs with control bytes between them as one text.
+    fn add(
+        mut self,
+        body: &[u8],
+        least: usize,
+        wanted: impl Fn(&Range<usize>) -> bool,
+        out: &mut Vec<Vec<u8>>,
+    ) {
+        if self.invalid <= FEW_INVALID {
+            // The control bytes are noise in a text, however many.
+            self.joined.clear();
+            let mut at = 0;
+            for chunk in body.utf8_chunks() {
+                let text = chunk.valid();
+                let noise = text.bytes().filter(|b| is_control(*b)).count();
+                let place = at..at + text.len();
+                let one =
+                    |r: &Range<usize>| place.contains(&r.start) && r.len() == text.len() - noise;
+                if noise > 0 && !self.long.iter().any(one) {
+                    self.joined.push((place, text.len() - noise));
+                }
+                at += text.len() + chunk.invalid().len();
+            }
+        }
+        let min = shortest_run(self.count).max(least);
+        for (place, text) in self.joined {
+            if text >= min && wanted(&place) {
+                out.push(without_noise(&body[place], None, false));
+            }
+        }
+        for run in self.long {
+            if run.len() >= min && wanted(&run) {
+                out.push(body[run].to_vec());
+            }
+        }
+    }
+}
+
+/// The length of the text at the start of `body`, up to the first control or invalid byte.
+fn text_len(body: &[u8]) -> usize {
+    let mut at = 0;
+    while let Some(b) = body.get(at) {
+        let char = match b {
+            0..0x80 if is_control(*b) => break,
+            0..0x80 => 1,
+            0xc2..0xe0 => 2,
+            0xe0..0xf0 => 3,
+            0xf0..0xf5 => 4,
+            _ => break,
+        };
+        if char > 1
+            && body
+                .get(at..at + char)
+                .is_none_or(|c| std::str::from_utf8(c).is_err())
+        {
+            break;
+        }
+        at += char;
+    }
+    at
+}
+
+/// The first [`MAX_STRINGS`] texts, and the others as one.
+fn at_most(mut texts: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+    if texts.len() > MAX_STRINGS {
+        let rest = texts.split_off(MAX_STRINGS).join(&b'\n');
+        texts.push(rest);
+    }
+    texts
 }
 
 /// Keys, hashes and other short data: a third of the bytes is noise.
@@ -126,13 +368,16 @@ fn varint(b: &mut &[u8]) -> Option<u64> {
 }
 
 /// The text of a Protocol Buffers message, or of the gRPC messages of a call; `None` when the
-/// body is neither from its first to its last byte. The strings are those of the message and the
-/// text at the start of each bytes value; the reading is the text at the start of the body with a
-/// line break for each of these fields.
-fn message_text(body: &[u8]) -> Option<Text> {
-    // Zero for a call: its first byte is a control byte.
-    let start_len = start(body).len();
-    let mut reading = Vec::new();
+/// body is neither from its first to its last byte.
+///
+/// The strings are those of the message. The readings are those of each bytes value, and the runs
+/// of text that are more than one value with a few bytes of framing around it. With `data` they
+/// are only the text at the start of each bytes value.
+fn message_text(body: &[u8], data: bool) -> Option<Text> {
+    let place = |part: &[u8]| {
+        let at = part.as_ptr() as usize - body.as_ptr() as usize;
+        at..at + part.len()
+    };
     let mut todo: Vec<(&[u8], u8)> = Vec::new();
     let mut rest = body;
     while let [compressed @ (0 | 1), a, b, c, d, more @ ..] = rest {
@@ -149,15 +394,15 @@ fn message_text(body: &[u8]) -> Option<Text> {
         }
         todo.push((body, 0));
     }
-    let mut out = Vec::new();
+    let mut strings: Vec<&[u8]> = Vec::new();
+    let mut bytes: Vec<&[u8]> = Vec::new();
     while let Some((message, depth)) = todo.pop() {
-        let mark = (out.len(), todo.len());
+        let mark = (strings.len(), todo.len());
         let mut m = message;
         let ok = loop {
             if m.is_empty() {
                 break true;
             }
-            let at = body.len() - m.len();
             let Some(tag) = varint(&mut m) else {
                 break false;
             };
@@ -175,18 +420,13 @@ fn message_text(body: &[u8]) -> Option<Text> {
                 break false;
             };
             m = more;
-            if depth == 0 && at < start_len {
-                if tag & 7 == 2 {
-                    reading.push(b'\n');
-                } else {
-                    reading.extend(&body[at..start_len.min(body.len() - m.len())]);
-                }
-            }
             if tag & 7 == 2 && !value.is_empty() {
                 if is_clean(value) {
-                    out.push(value.to_vec());
+                    strings.push(value);
                 } else if depth < PROTO_DEPTH {
                     todo.push((value, depth + 1));
+                } else {
+                    bytes.push(value);
                 }
             }
         };
@@ -195,21 +435,50 @@ fn message_text(body: &[u8]) -> Option<Text> {
                 return None;
             }
             // Bytes, not a message.
-            out.truncate(mark.0);
+            strings.truncate(mark.0);
             todo.truncate(mark.1);
-            let text = start(message);
-            if !text.is_empty() {
-                out.push(text.to_vec());
-            }
+            bytes.push(message);
         }
     }
-    if out.len() > MAX_STRINGS {
-        let rest = out.split_off(MAX_STRINGS).join(&b'\n');
-        out.push(rest);
+    let mut out: Vec<Vec<u8>> = Vec::new();
+    for value in &bytes {
+        if data {
+            out.push(start(value).to_vec());
+        } else {
+            out.append(&mut readings(value, data));
+        }
+    }
+    if !data {
+        let mut values: Vec<_> = strings.iter().chain(&bytes).map(|v| place(v)).collect();
+        values.sort_by_key(|v| v.start);
+        let more_than_one = |run: &Range<usize>| {
+            let first = values.partition_point(|v| v.end <= run.start);
+            let mut inside = values[first..].iter().take_while(|v| v.start < run.end);
+            match (inside.next(), inside.next()) {
+                (Some(v), None) => {
+                    run.len() - (v.end.min(run.end) - v.start.max(run.start)) >= MIN_RUN
+                }
+                _ => true,
+            }
+        };
+        // The tag of the first field is a line feed, which would make each string a line.
+        let mut framed = body.to_vec();
+        let blank = |part: &mut [u8]| {
+            for b in part.iter_mut().filter(|b| **b == b'\n') {
+                *b = b' ';
+            }
+        };
+        let mut from = 0;
+        for v in &values {
+            blank(&mut framed[from..v.start]);
+            from = v.end;
+        }
+        blank(&mut framed[from..]);
+        Runs::of(&framed).add(&framed, 0, more_than_one, &mut out);
     }
     Some(Text {
-        readings: vec![reading],
-        strings: out,
+        readings: at_most(out),
+        strings: at_most(strings.into_iter().map(<[u8]>::to_vec).collect()),
     })
 }
 
@@ -278,6 +547,72 @@ pub(crate) fn decode_wide(body: &[u8]) -> Option<Vec<u8>> {
     Some(text.into_bytes())
 }
 
+/// Whether one of the first strings stands between the punctuation of JSON.
+fn has_json_string(text: &[u8]) -> bool {
+    let mut opened = false;
+    memchr::memchr_iter(b'"', text).take(64).any(|at| {
+        let before = text[..at].trim_ascii_end().last();
+        let after = text[at + 1..].trim_ascii_start().first();
+        let closes = after.is_none_or(|b| b",:}]".contains(b));
+        let found = opened && closes;
+        opened = before.is_some_and(|b| b"{[,:".contains(b));
+        found
+    })
+}
+
+/// Whether each of two or more lines begins and ends like a JSON object or array.
+fn is_json_lines(body: &[u8]) -> bool {
+    let lines = body.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+    let mut count = 0;
+    lines.filter(|l| !l.is_empty()).all(|l| {
+        count += 1;
+        matches!(l, [b'{', .., b'}'] | [b'[', .., b']'])
+    }) && count > 1
+}
+
+/// The texts between the quotes of a body that looks like JSON and does not parse, with their
+/// escapes decoded. A lenient parser takes some of them for strings; which ones does not matter.
+/// `None` for a body that does not start as JSON, and for plain text with one JSON document on each
+/// line, as logs and telemetry are sent: that is one text. Data that starts with a bracket by
+/// chance is no JSON either.
+pub(crate) fn json_strings(body: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let clean = is_clean(body);
+    if clean && is_json_lines(body) {
+        return None;
+    }
+    let text = without_noise(body, None, false);
+    let text = maybe_json(&text)?;
+    if !clean && !has_json_string(text) {
+        return None;
+    }
+    let mut out = Vec::new();
+    let mut from = 0;
+    let mut i = 0;
+    loop {
+        match text.get(i) {
+            Some(b'\\') => {
+                i += 2;
+                continue;
+            }
+            Some(b'"') | None => {}
+            Some(_) => {
+                i += 1;
+                continue;
+            }
+        }
+        let s = &text[from..i.min(text.len())];
+        // Numbers, literals and punctuation are no strings.
+        if s.iter().any(|b| !b",:{}[] \t\r\n.0123456789".contains(b)) {
+            out.push(crate::json::unescaped(s).unwrap_or_else(|| s.to_vec()));
+        }
+        if i >= text.len() {
+            return Some(at_most(out));
+        }
+        i += 1;
+        from = i;
+    }
+}
+
 /// A body that may be a JSON object or array: without a byte order mark, and `None` when its
 /// first character says that it is neither.
 pub(crate) fn maybe_json(body: &[u8]) -> Option<&[u8]> {
@@ -293,7 +628,7 @@ mod tests {
     use super::*;
 
     fn texts(body: &[u8]) -> Vec<String> {
-        let t = text(body);
+        let t = text(body, false);
         t.readings
             .into_iter()
             .chain(t.strings)
@@ -319,7 +654,7 @@ mod tests {
                 let mut body = words.to_vec();
                 body.insert(at, noise);
                 assert!(
-                    readings(&body).iter().any(|r| r == words),
+                    readings(&body, false).iter().any(|r| r == words),
                     "{noise} at {at}"
                 );
             }
@@ -330,7 +665,7 @@ mod tests {
     fn text_in_an_8_bit_encoding_keeps_its_bytes() {
         let body: Vec<u8> = [&[0xcf, 0xf0, 0xe8, b' '][..]; 60].concat();
         assert_eq!(
-            readings(&[&body[..], b"\0end"].concat())[0],
+            readings(&[&body[..], b"\0end"].concat(), false)[0],
             [&body[..], b"end"].concat()
         );
     }
@@ -338,13 +673,13 @@ mod tests {
     #[test]
     fn a_long_body_is_read_once_and_to_its_end() {
         let mut body = b"word ".repeat(MANY_READINGS / 5 + 1);
-        assert_eq!(text(&body).readings.len(), 1);
+        assert_eq!(text(&body, false).readings.len(), 1);
         body[9] = 1;
         body.extend(b"last");
         let t = texts(&body);
         assert_eq!(t.len(), 1);
         assert!(t[0].starts_with("word wordword ") && t[0].ends_with("last"));
-        assert_eq!(text(&body[..1000]).readings.len(), 2);
+        assert_eq!(text(&body[..1000], false).readings.len(), 2);
     }
 
     #[test]
@@ -353,19 +688,76 @@ mod tests {
         for _ in 0..MAX_STRINGS + 3 {
             body.extend(b"\x12\x05a bcd");
         }
-        let t = text(&body);
+        let t = text(&body, true);
         assert_eq!(t.strings.len(), MAX_STRINGS + 1);
         assert_eq!(t.strings[MAX_STRINGS], b"a bcd\na bcd\na bcd");
     }
 
+    /// Deterministic noise as in compressed data.
+    fn random(len: usize) -> Vec<u8> {
+        let mut x = 88_172_645_463_325_252_u64;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        };
+        (0..len).map(|_| next()).collect()
+    }
+
     #[test]
-    fn of_binary_data_the_start_is_read() {
-        let mut body = b"GIF89a".to_vec();
-        body.extend((0..4000u32).map(|i| ((i * 7919) >> 5) as u8));
-        body.extend(b"some words");
-        assert_eq!(texts(&body)[0].get(..6), Some("GIF89a"));
-        assert!(!texts(&body).concat().contains("some words"));
-        assert_eq!(texts(b"%PDF-1.7\n\xe2\xe3 words"), ["%PDF-1.7\n"]);
+    fn of_binary_data_every_long_run_is_read() {
+        let words = "a few words in a row, longer than chance";
+        let noise = random(40_000);
+        assert!(texts(&noise).len() < 4);
+        for (before, after) in [(0, 400), (400, 0), (20_000, 20_000)] {
+            for start in [&b"GIF89a"[..], b"\x89PNG\r\n\x1a\n", b""] {
+                let (a, b) = (&noise[..before], &noise[40_000 - after..]);
+                let body = [start, a, b"\0", words.as_bytes(), b"\x01", b].concat();
+                let t = texts(&body);
+                assert!(t.iter().any(|t| t == words), "{before} {after}: {t:?}");
+                let data = text(&body, true);
+                assert_eq!(data.readings.len(), 1);
+                assert!(data.strings.is_empty() && data.readings[0].len() < 20);
+            }
+        }
+        // A few control bytes inside.
+        let split = words.replace(' ', "\x01 ");
+        let body = [&noise[..2000], b"\xff", split.as_bytes(), b"\xff"].concat();
+        assert!(texts(&body).iter().any(|t| t == words));
+        let few = [&[1; 50][..], b"ab cdef", &[2; 50]].concat();
+        assert_eq!(texts(&few), ["", "ab cdef"]);
+    }
+
+    #[test]
+    fn of_binary_data_every_form_value_is_read() {
+        let body = [
+            &b"PK\x03\x04=1&q=a b&long name=x&r%5B%5D=\x01c=d&s=&t"[..],
+            &[1; 40],
+        ]
+        .concat();
+        assert_eq!(
+            form_values(&body).collect::<Vec<_>>(),
+            [&b"a b"[..], b"\x01c=d"]
+        );
+        assert!(texts(&body).iter().any(|t| t == "a b"));
+        let split: Vec<u8> = b"&q=some text".iter().flat_map(|b| [*b, 1, 2]).collect();
+        let body = [&[1; 40][..], b"&q=", &split[9..], b"&"].concat();
+        assert!(texts(&body).iter().any(|t| t == "some text"));
+        assert_eq!(
+            form_values(b"=1&a==b").collect::<Vec<_>>(),
+            [&b"1"[..], b"=b"]
+        );
+    }
+
+    #[test]
+    fn a_whole_file_is_not_searched_for_runs() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x28tEXt".to_vec();
+        png.extend(b"a few words in a row, longer than chance\0\0\0\0");
+        png.extend(b"\0\0\0\0IEND\xae\x42\x60\x82");
+        assert!(!texts(&png).concat().contains("words"));
+        png.push(0);
+        assert!(texts(&png).concat().contains("words"));
     }
 
     #[test]
@@ -374,36 +766,69 @@ mod tests {
         let mut m = b"\x08\x96\x01\x12\x05first\x1a".to_vec();
         m.push(inner.len() as u8);
         m.extend(inner);
-        m.extend(b"\x22\x03\xff\x00\x01\x2d\0\0\0\0");
-        assert_eq!(texts(&m), ["", "first", "inner"]);
+        m.extend(b"\x22\x07bytes\0\xff\x2d\0\0\0\0");
+        let data = text(&m, true);
+        assert_eq!(data.strings, [&b"first"[..], b"inner"]);
+        assert_eq!(data.readings, [b"bytes"]);
+        // Without the word of the operator all of a bytes value is read.
+        let client = text(&m, false);
+        assert_eq!(client.strings, data.strings);
+        assert_eq!(client.readings[..2], [&b"bytes"[..], b"bytes "]);
         let mut call = vec![0, 0, 0, 0, m.len() as u8];
         call.extend(&m);
         let two = [&call[..], &call].concat();
-        assert_eq!(texts(&two), ["", "first", "inner", "first", "inner"]);
+        assert_eq!(text(&two, true).strings.len(), 4);
         call.push(b'x');
-        assert!(text(&call).strings.is_empty());
+        assert!(text(&call, true).strings.is_empty());
     }
 
     #[test]
-    fn tags_and_lengths_are_no_text() {
-        // The length of the first string is the character `&`.
-        let first = "a string of thirty-eight characters ok";
-        let mut m = b"\x0a&".to_vec();
-        m.extend(first.as_bytes());
-        m.extend(b"z\x20and one more string of thirty-two");
-        assert_eq!(m[2 + 38 + 1], 32);
-        m.truncate(2 + 38 + 2 + 32);
-        m.extend(b"a12345678(x");
-        m.extend(b"\x22\x07bytes\0\xff");
-        assert_eq!(
-            texts(&m),
-            [
-                "\n\na12345678(x\n",
-                first,
-                "and one more string of thirty-tw",
-                "bytes"
-            ]
+    fn text_in_more_than_one_field_is_read_as_one() {
+        let field = |s: &str| [b"\n", &[s.len() as u8][..], s.as_bytes()].concat();
+        let (a, b) = (
+            "a string of thirty-two bytes or so",
+            "and one more of about that length",
         );
+        let body = [&field(a)[..], &field(b), b"\x10\x01"].concat();
+        let t = text(&body, false);
+        assert_eq!(t.strings, [a.as_bytes(), b.as_bytes()]);
+        assert_eq!(t.readings, [format!(" \"{a} !{b}").into_bytes()]);
+        assert!(text(&body, true).readings.is_empty());
+        // One string with its tag and length is no other text.
+        let one = [&field(a)[..], b"\x10\x01"].concat();
+        assert!(text(&one, false).readings.is_empty());
+    }
+
+    #[test]
+    fn strings_of_broken_json_are_found() {
+        let found = |s: &str| -> Option<Vec<String>> {
+            let t = json_strings(s.as_bytes())?;
+            Some(
+                t.into_iter()
+                    .map(|t| String::from_utf8(t).unwrap())
+                    .collect(),
+            )
+        };
+        assert_eq!(
+            found("\x01 {\"a\":1,\"a\": \"x \\\"y\\u003c\\\\\", b: 'z', }"),
+            Some(
+                ["a", "a", "x \"y<\\", ", b: 'z', }"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        assert_eq!(found("[\"cut"), Some(vec!["cut".to_owned()]));
+        assert_eq!(found("[\"cut\\"), Some(vec!["cut\\".to_owned()]));
+        assert_eq!(
+            found("{\x01\"a\" : 1, /*\"*/ \"b\"").map(|t| t.len()),
+            Some(4)
+        );
+        assert_eq!(found("{\x01k\"a; b\"c"), None);
+        assert_eq!(found("text \"a\""), None);
+        // A document on each line is one text, unless there is noise in it.
+        assert_eq!(found("{\"a\":1}\r\n\n[\"b\"]\n"), None);
+        assert_eq!(found("{\"a\":1}\x01\n[\"b\"]\n").map(|t| t.len()), Some(2));
+        assert_eq!(found("{\"a\":\n1,\"a\":2}\n").map(|t| t.len()), Some(2));
     }
 
     #[test]

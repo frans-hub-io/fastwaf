@@ -26,7 +26,8 @@ write yourself: FastWAF then writes no `ClientTrafficPolicy` of its own for that
   request gets the finding `body.contentTypeNotAllowed` (score 3), and the body is inspected as any other
   ([pipeline](pipeline.md)): as JSON or text when it is that, and string by string when it is a Protocol Buffers message.
   If clients call gRPC services through an `HTTPRoute`, use a `GRPCRoute`, or list the types in
-  `bodyLimits.allowedContentTypes`.
+  `bodyLimits.allowedContentTypes`: then only the strings of the messages are inspected, which are less often taken for an
+  attack.
 - The gateway terminates TLS. FastWAF sees decrypted requests; the traffic between gateway and data plane is
   inside the cluster, limited by NetworkPolicy and, when enabled, protected with mutual TLS
   ([TLS between the gateway and the data plane](../operations/gateway-tls.md)).
