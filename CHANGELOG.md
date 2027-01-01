@@ -6,8 +6,10 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
-A maintenance release: more of each request is inspected, and time and memory are bounded for every client. Some requests that passed
-before are refused now; look at "Fixed" and try the release in `Monitor` first if your clients send unusual bodies.
+## [0.5.1] - 2027-01-01
+
+A security and stability release: more of each request is inspected, and time and memory are bounded for every client. Some
+requests that passed before can be refused now; see [Upgrading from 0.5.0](docs/release-notes.md#upgrading-from-050).
 
 ### Changed
 
@@ -760,7 +762,8 @@ First release.
   request body mode `NONE` decides on the headers instead of waiting for a body.
 - Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 
-[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/frans-hub-io/fastwaf/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.5.1
 [0.5.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.5.0
 [0.4.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.4.0
 [0.3.0]: https://github.com/frans-hub-io/fastwaf/releases/tag/v0.3.0

@@ -92,7 +92,7 @@ this image. The chart and the Community image are public and need no token.
 3. Install or upgrade with these values, then check that the pods start:
 
     ```sh
-    helm upgrade --install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -n fastwaf-system \
+    helm upgrade --install fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.1 -n fastwaf-system \
       --reset-then-reuse-values -f values.yaml
     kubectl -n fastwaf-system get pods
     ```
@@ -128,7 +128,7 @@ A license is a signed JSON file. Verification is entirely local.
 
 ```sh
 kubectl -n fastwaf-system create secret generic fastwaf-license --from-file=license.json=./license.json
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -n fastwaf-system --reset-then-reuse-values \
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.1 -n fastwaf-system --reset-then-reuse-values \
   --set edition=enterprise --set license.existingSecret=fastwaf-license \
   --set 'imagePullSecrets[0].name=fastwaf-registry'
 ```

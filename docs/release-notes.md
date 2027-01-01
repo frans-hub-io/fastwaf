@@ -1,5 +1,43 @@
 # Release notes
 
+## 0.5.1
+
+Published as `docker.io/franshub/fastwaf:0.5.1` and `ghcr.io/frans-hub-io/fastwaf:0.5.1` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.5.1. Everything below is part of Community, except where it says Enterprise.
+
+A security and stability release after a review of the whole product by its authors. Upgrade soon.
+
+- **More of each request is inspected.** An exclusion for one field leaves every other field inspected. Bodies without a
+  `Content-Type`, or with an unusual one, are read to their end. Paths that differ from the OpenAPI document only in spelling
+  are validated like the documented one. See [Pipeline](concepts/pipeline.md) and [Positive model](concepts/positive-model.md).
+- **Time is bounded everywhere.** Every scan of a request or a response ends at its budget, and the budget grows with large
+  bodies, so that ordinary ones still pass.
+- **Memory is shared fairly.** In FastWAF's own gateway one client holds at most its share of a proxy, over HTTP/1.1, HTTP/2 and
+  HTTP/3, also with responses that it does not read. See [Limits](gateway/operations/limits.md).
+- **A safer upgrade from 0.4.** The new controller waits until every object is converted and says which ones are left.
+- **Enterprise console.** Limits for what each pod sends, masked client addresses in every text, shorter sessions, and a sign-in
+  that many started ones cannot hold up.
+
+The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) lists every change.
+
+### Upgrading from 0.5.0
+
+No object changes. Some requests that passed before can be refused now:
+
+- **Files as the whole body without a declared type.** List the type in `bodyLimits.allowedContentTypes`; see
+  [Binary uploads](concepts/pipeline.md#binary-uploads). Files in forms are not affected.
+- **gRPC types on an `HTTPRoute`** add a score of 3 unless they are listed.
+- **Spellings of documented paths** that do not match the specification, and in `Strict` bodies that the operation does not declare.
+
+If your clients send unusual requests, look at the audit log in `Monitor` mode first. Also check these settings:
+
+- A proxy of FastWAF's own gateway behind a load balancer or a CDN needs `http.clientAddress` in its listener policy, otherwise all
+  clients share one part of the memory.
+- On Traefik, a middleware that sets `X-Host`, `X-Script-Name`, `X-Original-URL` or a header like it must run after FastWAF. See
+  [Request headers](concepts/request-id.md).
+
+From 0.4, follow [From 0.4 to 0.5](operations/upgrades.md#from-04-to-05).
+
 ## 0.5.0
 
 Published as `docker.io/franshub/fastwaf:0.5.0` and `ghcr.io/frans-hub-io/fastwaf:0.5.0` for `linux/amd64` and `linux/arm64`;

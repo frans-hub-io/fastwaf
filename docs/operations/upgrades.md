@@ -3,7 +3,7 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.0 -n fastwaf-system --reset-then-reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.1 -n fastwaf-system --reset-then-reuse-values
 ```
 
 From 0.4 or older, do the steps of [From 0.4 to 0.5](#from-04-to-05) first: the objects must be converted, and no controller

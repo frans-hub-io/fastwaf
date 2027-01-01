@@ -2,7 +2,7 @@ edition: enterprise
 image:
   repository: docker.io/franshub/fastwaf
   enterpriseRepository: docker.io/franshub/fastwaf-enterprise
-  tag: 0.5.0
+  tag: 0.5.1
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
 license:
   existingSecret: fastwaf-license
