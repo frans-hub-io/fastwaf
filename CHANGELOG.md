@@ -106,7 +106,7 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
 - Enterprise: when the controller starts and a read of the Kubernetes API fails, accepted Enterprise settings stay in force
   until it can be read, and the log says why.
 - Enterprise console and SIEM export: where client addresses are masked, they are also masked inside hosts, paths and other
-  texts of an event, also right beside letters, in the report to a hub, and in the store with
+  texts of an event (IPv4 also right beside letters), in the report to a hub, and in the store with
   `console.events.clientIp: truncated`. Masking a long text takes a bounded time.
 - Enterprise console: the difference of a proposed change names everything that differs, also items with similar names and a
   changed order; what the console cannot judge counts as weakening, also an item whose name is used a second time in the

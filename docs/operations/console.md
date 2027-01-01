@@ -396,6 +396,10 @@ Namespace scopes apply only to the hub's own cluster.
       listen:
         trustedProxies: [198.51.100.0/24]
   ```
+
+  If a load balancer in front of them replaces the address of the client with its own, leave the setting empty.
+- **Client of the identity provider.** Use a long random client secret, and a provider that accepts an authorization code only
+  once.
 - **Live traffic.** The page *Live traffic* shows every request as it is decided, allowed ones included, like
   [`fastwaf watch`](watch.md), and needs `events:read`. Client addresses are masked without `events:client-ip`. Nothing
   is stored. While somebody watches, each console replica with viewers keeps one stream to every data-plane pod; the page
