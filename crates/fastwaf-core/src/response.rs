@@ -6,9 +6,11 @@
 //! or changes the framing: it returns edits ([`ResponseOutput::replace`]) and the engine
 //! rewrites the body and the headers that describe it.
 //!
-//! Buffered delivery passes the whole body in one call. Streamed delivery passes windows: each
-//! holds the bytes the session kept back ([`ResponseOutput::hold`]) followed by new ones, so a
-//! pattern that spans two parts is still seen whole.
+//! The body comes in windows: each holds the bytes the session kept back
+//! ([`ResponseOutput::hold`]) followed by at most 64 KiB of new ones, so a pattern that spans two
+//! windows is still seen whole. With streamed delivery the gateway sends on what a session let
+//! go; with buffered delivery nothing leaves before the last window
+//! ([`ResponseOutput::may_replace_all`]).
 
 use std::ops::Range;
 
@@ -82,6 +84,22 @@ pub trait ResponseSession: Send {
         out: &mut ResponseOutput,
     ) -> Result<(), InspectError>;
 
+    /// [`ResponseSession::on_body`] with a question: once `stop` is true the response is out of
+    /// time, and the session ends with [`InspectError::BudgetExceeded`]. A session whose work on
+    /// one window can take longer than a millisecond implements this and asks in between. The
+    /// default runs `on_body`.
+    fn on_body_until(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        tx: &TxView<'_>,
+        stop: &dyn Fn() -> bool,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
+        let _ = stop;
+        self.on_body(window, end, tx, out)
+    }
+
     /// Response trailers. Headers set or removed in `out` apply to the trailers.
     fn on_trailers(
         &mut self,
@@ -108,6 +126,7 @@ pub struct ResponseOutput {
     edits: Vec<BodyEdit>,
     whole: Option<Bytes>,
     hold: usize,
+    held_back: bool,
 }
 
 /// A range of the window and the bytes that take its place.
@@ -135,8 +154,22 @@ impl ResponseOutput {
         true
     }
 
+    /// Output for a window of a body that the gateway holds back until its end.
+    pub fn held_back() -> Self {
+        ResponseOutput {
+            held_back: true,
+            ..ResponseOutput::default()
+        }
+    }
+
+    /// True when nothing of the body leaves before its end, so that
+    /// [`ResponseOutput::replace_all`] works with every window.
+    pub fn may_replace_all(&self) -> bool {
+        self.held_back
+    }
+
     /// Replaces the whole body. Possible only while nothing of it was sent: with buffered
-    /// delivery.
+    /// delivery, or when the first window is the last. The session gets no more windows.
     pub fn replace_all(&mut self, with: impl Into<Bytes>) {
         self.whole = Some(with.into());
     }

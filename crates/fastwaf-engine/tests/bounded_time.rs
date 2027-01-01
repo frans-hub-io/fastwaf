@@ -274,3 +274,26 @@ fn a_static_rule_pattern_stops_at_the_budget() {
     assert_eq!(v.reason, Reason::BudgetExceeded);
     assert!(took < SOON, "{took:?}");
 }
+
+/// The names of the fields are built only while there is time.
+#[test]
+fn the_names_below_a_long_key_end_at_the_budget() {
+    let p = policy("", |_| {});
+    let mut body = format!("{{\"{}\":[", "k".repeat(100_000));
+    body.push_str(&"\"a\",".repeat(900));
+    body.push_str("\"b\"]}");
+    let (v, tx, took) = run(&p, "/", JSON, body.as_bytes(), None);
+    println!("names: {took:?} {:?} {:?}", v.reason, tx.detail());
+    assert!(took < SOON, "{took:?}");
+}
+
+/// A cancelled evaluation ends although a large body has more time.
+#[test]
+fn a_large_body_keeps_to_the_deadline_of_its_message() {
+    let p = policy(&wide_rule(), |ir| ir.timeouts.request_cpu_budget_ms = 50);
+    let cancel = Arc::new(AtomicBool::new(true));
+    let body = value(&mixed(MIB - 1024));
+    let (v, _, took) = run(&p, "/", JSON, &body, Some(cancel));
+    assert_eq!(v.reason, Reason::BudgetExceeded);
+    assert!(took < SOON, "{took:?}");
+}

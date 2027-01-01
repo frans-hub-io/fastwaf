@@ -1317,7 +1317,7 @@ dependencies = [
  "flate2",
  "ipnet",
  "prost-reflect",
- "regex",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2",

@@ -10,6 +10,7 @@
 //! cache, a Unicode word boundary next to a byte that is not ASCII) as an NFA simulation. Both
 //! give the answer of the plain engine.
 
+use std::ops::Range;
 use std::sync::{Mutex, OnceLock};
 
 use regex_automata::hybrid::LazyStateID;
@@ -220,6 +221,45 @@ impl BoundedRegex {
         Ok(found)
     }
 
+    /// Calls `on` with the matches that do not overlap, from `from` on and in order, as
+    /// `find_iter` of the plain engine gives them. Look-around sees the bytes in front of `from`.
+    /// `config` must keep the match kind and the captures of its default.
+    pub fn find_each(
+        &self,
+        haystack: &[u8],
+        from: usize,
+        stop: StopFn<'_>,
+        on: &mut dyn FnMut(Range<usize>),
+    ) -> Result<(), Stopped> {
+        let mut long = None;
+        let mut at = from;
+        let mut last = None;
+        while at <= haystack.len() {
+            if at > from && stop() {
+                return Err(Stopped);
+            }
+            let found = if self.steps(haystack.len() - at) <= DIRECT_STEPS {
+                let input = Input::new(haystack).span(at..haystack.len());
+                self.plain.find(input).map(|m| m.range())
+            } else {
+                let stepped = self.stepped().ok_or(Stopped)?;
+                long.get_or_insert_with(|| stepped.search())
+                    .leftmost(haystack, at, stop)?
+            };
+            let Some(m) = found else {
+                break;
+            };
+            if m.is_empty() && last == Some(m.end) {
+                at = m.end + 1;
+                continue;
+            }
+            at = m.end;
+            last = Some(m.end);
+            on(m);
+        }
+        Ok(())
+    }
+
     /// Start and length of a match in `haystack`: the leftmost one, or in a large haystack one
     /// near the first place where a match ends. `None` also for a match there that is longer
     /// than the plain engine may read, and always when `config` keeps no captures.
@@ -267,15 +307,19 @@ impl BoundedRegex {
     /// Calls `on` with patterns that match and the end of the match, each pattern at least
     /// once, until it returns true.
     fn walk(&self, haystack: &[u8], stop: StopFn<'_>, on: OnMatch<'_>) -> Result<(), Stopped> {
-        let stepped = self.stepped.get_or_init(|| {
-            Stepped::new(&self.patterns, self.syntax, &self.config, self.width).map(Box::new)
-        });
-        match stepped {
+        match self.stepped() {
             Some(s) => s.walk(haystack, stop, on),
             // The plain engine compiled the same patterns with the same limits, so this does
             // not happen; without an automaton there is no bounded way to an answer.
             None => Err(Stopped),
         }
+    }
+
+    fn stepped(&self) -> Option<&Stepped> {
+        let stepped = self.stepped.get_or_init(|| {
+            Stepped::new(&self.patterns, self.syntax, &self.config, self.width).map(Box::new)
+        });
+        stepped.as_deref()
     }
 }
 
@@ -298,11 +342,15 @@ struct Scratch {
     seen: Vec<u32>,
     generation: u32,
     steps: u64,
+    /// States in the order of preference, each with the start of its match.
+    ahead: Vec<(StateID, usize)>,
+    behind: Vec<(StateID, usize)>,
 }
 
 impl Scratch {
     fn bytes(&self) -> usize {
         self.cache.as_ref().map_or(0, dfa::Cache::memory_usage)
+            + (self.ahead.capacity() + self.behind.capacity()) * size_of::<(StateID, usize)>()
             + (self.cur.capacity() + self.next.capacity() + self.stack.capacity())
                 * size_of::<StateID>()
             + self.seen.capacity() * size_of::<u32>()
@@ -350,36 +398,49 @@ impl Stepped {
     }
 
     fn walk(&self, haystack: &[u8], stop: StopFn<'_>, on: OnMatch<'_>) -> Result<(), Stopped> {
-        let mut scratch = self
-            .scratch
-            .try_lock()
-            .ok()
-            .and_then(|mut s| s.take())
-            .unwrap_or_default();
-        let r = match self.walk_dfa(haystack, stop, on, &mut scratch) {
+        let mut scratch = self.take_scratch();
+        let r = match self.walk_dfa(haystack, 0, stop, on, &mut scratch) {
             Some(r) => r,
             None => self.walk_nfa(haystack, stop, on, &mut scratch),
         };
+        self.keep_scratch(scratch);
+        r
+    }
+
+    fn take_scratch(&self) -> Box<Scratch> {
+        let kept = self.scratch.try_lock().ok().and_then(|mut s| s.take());
+        kept.unwrap_or_default()
+    }
+
+    fn keep_scratch(&self, scratch: Box<Scratch>) {
         if scratch.bytes() <= KEEP_BYTES
             && let Ok(mut s) = self.scratch.try_lock()
         {
             *s = Some(scratch);
         }
-        r
+    }
+
+    fn search(&self) -> Search<'_> {
+        Search {
+            of: self,
+            scratch: self.take_scratch(),
+            dfa: self.dfa.is_some(),
+        }
     }
 
     /// `None` when the lazy DFA cannot answer.
     fn walk_dfa(
         &self,
         haystack: &[u8],
+        from: usize,
         stop: StopFn<'_>,
         on: OnMatch<'_>,
         scratch: &mut Scratch,
     ) -> Option<Result<(), Stopped>> {
         let dfa = self.dfa.as_ref()?;
         let cache = scratch.cache.get_or_insert_with(|| dfa.create_cache());
-        cache.search_start(0);
-        let r = Self::steps_dfa(dfa, cache, self.block, haystack, stop, on);
+        cache.search_start(from);
+        let r = Self::steps_dfa(dfa, cache, self.block, haystack, from, stop, on);
         cache.search_finish(haystack.len());
         r
     }
@@ -389,10 +450,14 @@ impl Stepped {
         cache: &mut dfa::Cache,
         block: usize,
         haystack: &[u8],
+        from: usize,
         stop: StopFn<'_>,
         on: OnMatch<'_>,
     ) -> Option<Result<(), Stopped>> {
-        let mut sid = dfa.start_state_forward(cache, &Input::new(haystack)).ok()?;
+        let mut sid = {
+            let input = Input::new(haystack).span(from..haystack.len());
+            dfa.start_state_forward(cache, &input).ok()?
+        };
         // An id names another state once the cache was cleared.
         let mut last: Option<(LazyStateID, usize)> = None;
         let mut report = |cache: &dfa::Cache, sid: LazyStateID, end: usize| {
@@ -403,18 +468,19 @@ impl Stepped {
             last = at;
             (0..dfa.match_len(cache, sid)).any(|i| on(dfa.match_pattern(cache, sid, i), end))
         };
-        for (i, part) in haystack.chunks(block).enumerate() {
+        for (i, part) in haystack[from..].chunks(block).enumerate() {
+            let base = from + i * block;
             if i > 0 {
                 if stop() {
                     return Some(Err(Stopped));
                 }
-                cache.search_update(i * block);
+                cache.search_update(base);
             }
             for (j, &b) in part.iter().enumerate() {
                 sid = dfa.next_state(cache, sid, b).ok()?;
                 if sid.is_tagged() {
                     if sid.is_match() {
-                        if report(cache, sid, i * block + j) {
+                        if report(cache, sid, base + j) {
                             return Some(Ok(()));
                         }
                     } else if sid.is_dead() {
@@ -479,7 +545,133 @@ impl Stepped {
     }
 }
 
+/// The searches of one haystack for matches one after the other.
+struct Search<'a> {
+    of: &'a Stepped,
+    scratch: Box<Scratch>,
+    /// The lazy DFA has answered every question so far.
+    dfa: bool,
+}
+
+impl Drop for Search<'_> {
+    fn drop(&mut self) {
+        self.of.keep_scratch(std::mem::take(&mut self.scratch));
+    }
+}
+
+impl Search<'_> {
+    /// The leftmost match at `from` or later. The lazy DFA knows fast that there is none.
+    fn leftmost(
+        &mut self,
+        haystack: &[u8],
+        from: usize,
+        stop: StopFn<'_>,
+    ) -> Result<Option<Range<usize>>, Stopped> {
+        if self.dfa {
+            let mut any = false;
+            let mut on = |_, _| {
+                any = true;
+                true
+            };
+            let r = self
+                .of
+                .walk_dfa(haystack, from, stop, &mut on, &mut self.scratch);
+            self.dfa = r.is_some();
+            if let Some(r) = r {
+                r?;
+                if !any {
+                    return Ok(None);
+                }
+            }
+        }
+        self.scratch.leftmost(&self.of.nfa, haystack, from, stop)
+    }
+}
+
 impl Scratch {
+    /// Follows every way to a match at once. A way that started further left, or that the
+    /// pattern prefers, comes first; a match ends all ways behind it.
+    fn leftmost(
+        &mut self,
+        nfa: &NFA,
+        haystack: &[u8],
+        from: usize,
+        stop: StopFn<'_>,
+    ) -> Result<Option<Range<usize>>, Stopped> {
+        let mut found = None;
+        self.seen.resize(nfa.states().len(), 0);
+        self.ahead.clear();
+        self.start();
+        for at in from..=haystack.len() {
+            if found.is_none() {
+                self.enter(nfa, nfa.start_anchored(), at, haystack, at);
+            }
+            std::mem::swap(&mut self.ahead, &mut self.behind);
+            self.ahead.clear();
+            if self.behind.is_empty() && found.is_some() {
+                break;
+            }
+            self.steps += self.behind.len() as u64;
+            if self.steps >= STEPS_PER_ASK {
+                self.steps = 0;
+                if stop() {
+                    return Err(Stopped);
+                }
+            }
+            self.start();
+            for i in 0..self.behind.len() {
+                let (id, start) = self.behind[i];
+                let to = match nfa.state(id) {
+                    State::Match { .. } => {
+                        found = Some(start..at);
+                        break;
+                    }
+                    _ if at == haystack.len() => None,
+                    State::ByteRange { trans } => {
+                        trans.matches_byte(haystack[at]).then_some(trans.next)
+                    }
+                    State::Sparse(t) => t.matches_byte(haystack[at]),
+                    State::Dense(t) => t.matches_byte(haystack[at]),
+                    _ => None,
+                };
+                if let Some(to) = to {
+                    self.enter(nfa, to, start, haystack, at + 1);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// Adds the states reachable from `from` without reading a byte, the preferred ones first.
+    fn enter(&mut self, nfa: &NFA, from: StateID, start: usize, haystack: &[u8], at: usize) {
+        self.stack.push(from);
+        while let Some(id) = self.stack.pop() {
+            self.steps += 1;
+            let seen = &mut self.seen[id.as_usize()];
+            if *seen == self.generation {
+                continue;
+            }
+            *seen = self.generation;
+            match nfa.state(id) {
+                State::ByteRange { .. }
+                | State::Sparse(_)
+                | State::Dense(_)
+                | State::Match { .. } => self.ahead.push((id, start)),
+                State::Look { look, next } => {
+                    if nfa.look_matcher().matches(*look, haystack, at) {
+                        self.stack.push(*next);
+                    }
+                }
+                State::Union { alternates } => {
+                    self.stack.extend(alternates.iter().rev().copied());
+                }
+                State::BinaryUnion { alt1, alt2 } => self.stack.extend([*alt2, *alt1]),
+                State::Capture { next, .. } => self.stack.push(*next),
+                State::Fail => {}
+            }
+        }
+    }
+
     /// Starts the set of the next position.
     fn start(&mut self) {
         self.next.clear();
@@ -654,6 +846,92 @@ mod tests {
                 .unwrap();
                 assert_eq!(found, want, "{} {h:?}", PATTERNS[i]);
             }
+        }
+    }
+
+    /// Matches one after the other are those of the plain engine, with and without bytes in
+    /// front of the place where the search begins.
+    #[test]
+    fn find_each_gives_the_matches_of_the_plain_engine() {
+        let atoms: [&[u8]; 12] = [
+            b"a", b"b", b"ab", b"ba", b" ", b"\n", b"1,2,3", b"\xff", b"\x80", b"Z", b"0", b"\\n",
+        ];
+        let patterns = [
+            "a.{3,9}b",
+            "a.{3,9}?b",
+            "^ab",
+            "ab$",
+            "(?m)^b$",
+            "\\bab\\b",
+            "a|ab|abba",
+            "abba|ab|a",
+            "a(?:.*b)?",
+            "a*",
+            "a*?b",
+            "(?:a|b)*?0",
+            ".*[^ab]|[ab]",
+            "\\d+(?:,\\d+){1,5}",
+            "(?s).{5}",
+            "\\xff[\\x80-\\xff]?",
+            "\\b",
+            "(ab|ba){2,}",
+            "a+b+|b+a+",
+            "b\\z",
+        ];
+        let res: Vec<_> = patterns
+            .iter()
+            .map(|p| {
+                let syntax = syntax::Config::new().unicode(false).utf8(false);
+                let config = meta::Config::new().utf8_empty(false);
+                BoundedRegex::new(&[p], syntax, config).unwrap()
+            })
+            .collect();
+        let never = || false;
+        let mut seed = 0x517c_c1b7_2722_0a95;
+        for round in 0..1500 {
+            let mut h = Vec::new();
+            for _ in 0..random(&mut seed) % 30 {
+                h.extend_from_slice(atoms[(random(&mut seed) % atoms.len() as u64) as usize]);
+            }
+            let from = (random(&mut seed) % 4).min(h.len() as u64) as usize;
+            for re in &res {
+                let input = Input::new(&h).span(from..h.len());
+                let want: Vec<_> = re.plain.find_iter(input).map(|m| m.range()).collect();
+                let mut got = Vec::new();
+                re.find_each(&h, from, &never, &mut |m| got.push(m))
+                    .unwrap();
+                assert_eq!(got, want, "{:?} {h:?} from {from}", re.patterns);
+                // The same over the automaton that large haystacks use.
+                let stepped = Stepped::new(&re.patterns, re.syntax, &re.config, 1 << 14).unwrap();
+                let mut search = stepped.search();
+                search.dfa &= round % 2 == 0;
+                let first = search.leftmost(&h, from, &never).unwrap();
+                assert_eq!(
+                    first,
+                    want.first().cloned(),
+                    "{:?} {h:?} {from}",
+                    re.patterns
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn find_each_stops() {
+        let syntax = syntax::Config::new().unicode(false).utf8(false);
+        for (pattern, text) in [
+            ("(?s)[aA].{8000}[cC]", "a"),
+            // Every match looks at all that follows.
+            (".*[^A-Z]|[A-Z]", "A"),
+        ] {
+            let re = BoundedRegex::new(&[pattern], syntax, meta::Config::new()).unwrap();
+            let h = text.repeat(1024 * 1024);
+            let start = Instant::now();
+            let stop = || start.elapsed() > Duration::from_millis(20);
+            let r = re.find_each(h.as_bytes(), 0, &stop, &mut |_| {});
+            assert_eq!(r, Err(Stopped), "{pattern}");
+            let t = start.elapsed();
+            assert!(t < Duration::from_secs(5), "{pattern} took {t:?}");
         }
     }
 

@@ -12,6 +12,7 @@ use fastwaf_core::{
     BodySession, CompileError, CompiledDetector, Decoded, Detector, Diagnostic, Feature, FieldRef,
     Finding, FindingKind, Findings, InspectError, Location, Reason, TxView,
 };
+use fastwaf_engine::bounded::{StopFn, Stopped};
 use fastwaf_ir::MediaRange;
 use fastwaf_ir::plugins::{AiTrafficIr, LlmIr, McpIr, PromptInjectionIr, ids};
 
@@ -135,6 +136,16 @@ impl BodySession for Session {
     }
 
     fn feed(&mut self, data: &[u8], end: bool, out: &mut Decoded) -> Result<(), InspectError> {
+        self.feed_until(data, end, &|| false, out)
+    }
+
+    fn feed_until(
+        &mut self,
+        data: &[u8],
+        end: bool,
+        stop: &dyn Fn() -> bool,
+        out: &mut Decoded,
+    ) -> Result<(), InspectError> {
         let mcp = self.protocol == Protocol::Mcp;
         if !self.json && !data.is_empty() {
             let code = if mcp {
@@ -163,7 +174,8 @@ impl BodySession for Session {
                     _ => Ok(()),
                 };
                 if self.ir.prompt_injection != PromptInjectionIr::Off {
-                    look(self.protocol, &v, &mut found);
+                    look(self.protocol, &v, stop, &mut found)
+                        .map_err(|_| InspectError::BudgetExceeded)?;
                 }
                 r
             }
@@ -195,8 +207,18 @@ impl BodySession for Session {
 
 /// Looks for signals in what a user or a tool may have written; the application's own system
 /// prompt is left out.
-fn look(protocol: Protocol, v: &Json, found: &mut Vec<&'static str>) {
-    let mut text = |s: &str| signals::find(s, found);
+fn look(
+    protocol: Protocol,
+    v: &Json,
+    stop: StopFn<'_>,
+    found: &mut Vec<&'static str>,
+) -> Result<(), Stopped> {
+    let mut over = Ok(());
+    let mut text = |s: &str| {
+        if over.is_ok() {
+            over = signals::find(s, stop, found);
+        }
+    };
     match (protocol, v) {
         (Protocol::Mcp, v) => v.each_text(&mut text),
         (Protocol::Llm, Json::Object(all)) => {
@@ -218,6 +240,7 @@ fn look(protocol: Protocol, v: &Json, found: &mut Vec<&'static str>) {
         }
         (Protocol::Llm, v) => v.each_text(&mut text),
     }
+    over
 }
 
 fn mcp_body(ir: &McpIr, head: &mcp::Head, v: &Json) -> Result<(), Refusal> {

@@ -7,6 +7,7 @@ use fastwaf_core::{
     RequestHead, RuleSetRef, SizeLimitContext, StaticContext, StaticMatch, VirtualPatchContext,
 };
 use fastwaf_ir::{FailureMode, LimitsIr, PatchStage, StaticAction};
+use fastwaf_rules::ScanState;
 
 use super::{CT_NOT_ALLOWED, PolicySelection, Transaction};
 use crate::normalize::protocol::HeaderLimitIssue;
@@ -534,6 +535,10 @@ impl Transaction {
                 },
                 budget_micros: Some(u64::try_from(self.cpu_budget.as_micros()).unwrap_or(u64::MAX)),
                 spent_micros: Some(u64::try_from(self.cpu_spent.as_micros()).unwrap_or(u64::MAX)),
+                rule: [&self.patch_state, &self.sig_state]
+                    .into_iter()
+                    .find_map(ScanState::ended_by)
+                    .map(|r| cut(r, 128)),
             }));
         }
         self.oversize_allowed.then(|| body("allowUninspected"))

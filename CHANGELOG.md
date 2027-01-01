@@ -80,12 +80,18 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
   bounded number of times, with the same results as before, and the names of fields below a long JSON key are built in
   bounded memory.
 - `timeouts.requestCpuBudget` is looked at inside long scans too: the SQL and XSS detectors, regular expressions, phrase
-  searches, patterns of an OpenAPI schema and of static rules, JSON and XML. An evaluation ends within a few milliseconds
-  after its budget.
+  searches, patterns of an OpenAPI schema and of static rules, JSON and XML, and the names of fields. An evaluation ends
+  within a few milliseconds after its budget. Each full 64 KiB of a body adds a fifth of the budget, so that large bodies
+  of ordinary content still pass.
+- The checks of a response body end at the budget and at the message deadline as well: patterns of
+  `responseInspection.dlp`, error details, page scripts, and patterns of the documented responses. A buffered body is
+  checked in windows, and what lies across two of them is found and masked whole. See [Response
+  inspection](docs/guides/response-inspection.md#time).
 - An evaluation that is still running at the message deadline, or whose request the gateway dropped, ends soon after and gives its
   slot back. Other requests are served meanwhile.
 - A rule on `engine: backtrack` stops at the request budget. A search that is too large for it (length of the field times
-  size of the pattern) gives `budget_exceeded` and the failure mode of the policy.
+  size of the pattern) gives `budget_exceeded` and the failure mode of the policy, and the audit log names the rule in
+  `hardContext.rule`.
 - Responses that one client does not read no longer slow down those of other clients that come over the same HTTP/2
   connection of a backend.
 - The text of a request body is freed as soon as the WAF has decided, not when the response has ended.

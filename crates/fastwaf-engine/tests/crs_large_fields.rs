@@ -12,8 +12,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fastwaf_core::{
-    Action, AdapterKind, BodyChunk, GatewayKind, HeaderList, Phases, PluginRegistry, Reason,
-    RequestHead, RequestId, Step, TxMeta, Verdict,
+    Action, AdapterKind, BodyChunk, GatewayKind, HardContext, HeaderList, Phases, PluginRegistry,
+    Reason, RequestHead, RequestId, Step, TxMeta, Verdict,
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{Family, MatchIr, Operator, PolicyIr, RegexEngine, RuleIr, RuleSeverity};
@@ -237,4 +237,33 @@ fn a_backtrack_limit_hit_is_a_note_not_a_failure() {
             .any(|f| f.rule.as_deref() == Some("bt-redos")),
         "{v:?}"
     );
+}
+
+/// The audit line names the rule whose search was too large for the request.
+#[test]
+fn a_backtracking_rule_that_ends_the_inspection_is_named() {
+    let rule = RuleIr {
+        id: "bt-wide".into(),
+        family: Family::Custom,
+        paranoia: 1,
+        severity: RuleSeverity::Critical,
+        targets: vec!["body.freeText".into()],
+        transforms: vec![],
+        r#match: MatchIr {
+            op: Operator::Rx("q(?!x[a-z ]{4000}y)k".into()),
+            prefilter: vec![],
+        },
+        tags: vec![],
+        engine: RegexEngine::Backtrack,
+    };
+    let policy = crs_policy(1, vec![rule]);
+    let body = format!("{{\"q\": \"{}\"}}", "plain words ".repeat(5000));
+    let (v, tx) = post(&policy, "application/json", body.as_bytes());
+    assert_eq!(v.reason, Reason::BudgetExceeded);
+    let Some(HardContext::Failure(f)) = tx.hard_context() else {
+        panic!("{:?}", tx.hard_context());
+    };
+    assert_eq!(f.rule.as_deref(), Some("bt-wide"));
+    let (_, tx) = post(&policy, "application/json", b"{\"q\": \"short\"}");
+    assert!(tx.hard_context().is_none());
 }

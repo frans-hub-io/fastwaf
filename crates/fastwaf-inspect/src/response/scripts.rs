@@ -279,9 +279,17 @@ impl Session {
         }
     }
 
-    fn judge(&mut self, found: Vec<Found>, out: &mut ResponseOutput) {
+    fn judge(
+        &mut self,
+        found: Vec<Found>,
+        stop: &dyn Fn() -> bool,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
         let mut all = Vec::new();
-        for f in found {
+        for (i, f) in found.into_iter().enumerate() {
+            if i > 0 && i.is_multiple_of(16) && stop() {
+                return Err(InspectError::BudgetExceeded);
+            }
             match f {
                 Found::Base(href) => {
                     let page = self.page();
@@ -331,6 +339,7 @@ impl Session {
         if !record.is_empty() {
             scripts::record(record);
         }
+        Ok(())
     }
 
     fn report(&mut self, rule: &str, source: &str, out: &mut ResponseOutput) {
@@ -433,7 +442,18 @@ impl ResponseSession for Session {
         &mut self,
         window: &[u8],
         end: bool,
+        tx: &TxView<'_>,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
+        self.on_body_until(window, end, tx, &|| false, out)
+    }
+
+    fn on_body_until(
+        &mut self,
+        window: &[u8],
+        end: bool,
         _tx: &TxView<'_>,
+        stop: &dyn Fn() -> bool,
         out: &mut ResponseOutput,
     ) -> Result<(), InspectError> {
         let mut found = Vec::new();
@@ -462,7 +482,7 @@ impl ResponseSession for Session {
             self.scanner.finish(&mut found);
         }
         if !found.is_empty() {
-            self.judge(found, out);
+            self.judge(found, stop, out)?;
         }
         Ok(())
     }

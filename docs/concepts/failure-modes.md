@@ -62,10 +62,10 @@ Panics are caught per request; one bad request cannot take the data plane down. 
 counted in `fastwaf_failure_mode_applied_total` and `fastwaf_internal_errors_total`; shed requests (`overloaded`) also
 in `fastwaf_shed_total` and `fastwaf_eval_rejected_total`.
 
-The CPU budget (`timeouts.requestCpuBudget`) charges each request only the CPU time its own evaluation used, so
-concurrency alone does not cause `budget_exceeded`. Under overload, requests queue for an evaluation slot instead;
-`overloaded` means the data plane needs more CPU or more replicas. Watch `fastwaf_eval_queued` and
-`fastwaf_eval_queue_wait_seconds`.
+The CPU budget (`timeouts.requestCpuBudget`, with [more for a large body](pipeline.md#budgets)) charges each request
+only the CPU time its own evaluation used, so concurrency alone does not cause `budget_exceeded`. Under overload,
+requests queue for an evaluation slot instead; `overloaded` means the data plane needs more CPU or more replicas.
+Watch `fastwaf_eval_queued` and `fastwaf_eval_queue_wait_seconds`.
 
 The per-message deadline (75 % of `timeouts.messageTimeout`) is wall time, so it also covers the wait for a slot and
 any time the evaluation waits for CPU under the pod's CPU limit. A request whose evaluation is still running when

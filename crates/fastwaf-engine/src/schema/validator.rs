@@ -27,7 +27,7 @@ use std::fmt::Write as _;
 use smallvec::SmallVec;
 
 use fastwaf_rules::ScanBudget;
-use fastwaf_rules::bounded::BoundedRegex;
+use fastwaf_rules::bounded::{BoundedRegex, StopFn};
 
 use super::compile::{CAdditional, CNode, Canon, CompiledSchemas, NodeKind, tbits};
 use super::format::{FormatCheck, check_number, check_string};
@@ -173,22 +173,50 @@ impl<'a> FreeTextField<'a> {
         self.push_pointer_within(out, usize::MAX);
     }
 
+    /// Appends the first `max` bytes of the pointer to `out`.
+    fn push_pointer_start(&self, out: &mut String, max: usize) {
+        let mut segs: SmallVec<[u32; 16]> = SmallVec::new();
+        let mut node = self.entry().0;
+        while let Some(&(parent, _, _)) = self.set.nodes.get(node as usize) {
+            segs.push(node);
+            node = parent;
+        }
+        let end = out.len() + max;
+        for node in segs.iter().rev() {
+            if out.len() >= end {
+                break;
+            }
+            let (_, s, e) = self.set.nodes[*node as usize];
+            let seg = self.set.segs.get(s as usize..e as usize).unwrap_or("");
+            out.push('/');
+            out.push_str(&seg[..seg.floor_char_boundary(end - out.len())]);
+        }
+    }
+
     /// Appends the pointer to `out`; one longer than `max` bytes as about `max` bytes of its
     /// start and end with `…` between them. Returns the bytes of the whole pointer.
     pub(crate) fn push_pointer_within(&self, out: &mut String, max: usize) -> usize {
         let (leaf, _, _) = self.entry();
         let mut segs: SmallVec<[(u32, u32); 16]> = SmallVec::new();
+        let mut whole = 0;
         let mut node = leaf;
         while node != NONE {
             let Some(&(parent, s, e)) = self.set.nodes.get(node as usize) else {
                 break;
             };
             segs.push((s, e));
+            whole += (e - s) as usize + 1;
             node = parent;
         }
         let seg = |&(s, e): &(u32, u32)| self.set.segs.get(s as usize..e as usize).unwrap_or("");
-        let whole = segs.iter().map(|x| seg(x).len() + 1).sum();
-        let mut room = if whole > max { max / 2 } else { whole };
+        if whole <= max {
+            for x in segs.iter().rev() {
+                out.push('/');
+                out.push_str(seg(x));
+            }
+            return whole;
+        }
+        let mut room = max / 2;
         for x in segs.iter().rev() {
             if room == 0 {
                 break;
@@ -201,9 +229,6 @@ impl<'a> FreeTextField<'a> {
             } else {
                 room - 1 - part.len()
             };
-        }
-        if whole <= max {
-            return whole;
         }
         let mut tail: SmallVec<[&str; 16]> = SmallVec::new();
         let mut room = max / 2;
@@ -351,6 +376,57 @@ impl FreeTextSet {
             .extend(other.skipped_names.iter().map(|i| i + name_base));
         self.sensitive_fields
             .extend(other.sensitive_fields.iter().map(|i| i + field_base));
+    }
+
+    /// Frees the values and the member names. When what is left takes more than `bytes`, only the
+    /// fields of the first `count` nodes stay, with the first `name` bytes of their pointers.
+    pub(crate) fn release_text(&mut self, bytes: usize, count: usize, name: usize) {
+        const ENTRY: usize = size_of::<(u32, u32, u32)>();
+        self.text = String::new();
+        self.names = Vec::new();
+        if self.segs.len() + ENTRY * (self.nodes.len() + self.fields.len()) <= bytes {
+            return;
+        }
+        let mut seen = vec![0u64; self.nodes.len() / 64 + 1];
+        let mut kept: Vec<(u32, u32, u32)> = Vec::new();
+        for &(node, ..) in &self.fields {
+            if kept.len() >= count {
+                break;
+            }
+            // The root has the last bit.
+            let bit = (node as usize).min(self.nodes.len());
+            if seen[bit / 64] >> (bit % 64) & 1 == 0 {
+                seen[bit / 64] |= 1 << (bit % 64);
+                kept.push((node, 0, 0));
+            }
+        }
+        self.fields = kept;
+        self.skipped_fields = Vec::new();
+        self.skipped_names = Vec::new();
+        self.sensitive_fields = Vec::new();
+        // A node comes after its parent, so the nodes up to the last one used are enough.
+        let used = |&(n, ..): &(u32, u32, u32)| if n == NONE { 0 } else { n as usize + 1 };
+        let nodes = self.fields.iter().map(used).max().unwrap_or(0);
+        self.nodes.truncate(nodes);
+        let segs = self.nodes.iter().map(|n| n.2 as usize).max().unwrap_or(0);
+        if segs + ENTRY * nodes <= bytes {
+            self.segs.truncate(segs);
+            self.segs.shrink_to_fit();
+            self.nodes.shrink_to_fit();
+            return;
+        }
+        let mut free = FreeTextSet::default();
+        let mut pointer = String::new();
+        for f in self.iter() {
+            pointer.clear();
+            f.push_pointer_start(&mut pointer, name);
+            let node = match pointer.strip_prefix('/') {
+                Some(rest) => free.add_node(Self::ROOT, rest),
+                None => Self::ROOT,
+            };
+            free.add_field(node, "");
+        }
+        *self = free;
     }
 
     fn add_node(&mut self, parent: u32, seg: &str) -> u32 {
@@ -626,7 +702,13 @@ pub struct ValidatorSink<'a> {
 impl<'a> ValidatorSink<'a> {
     /// Ends the pass with [`ValidatorLimit::Time`] once the time of `budget` is over.
     pub fn with_budget(mut self, budget: &'a ScanBudget) -> Self {
-        self.ctx.budget = Some(budget);
+        self.ctx.clock = Clock::Budget(budget);
+        self
+    }
+
+    /// Ends the pass with [`ValidatorLimit::Time`] once `stop` is true.
+    pub fn with_stop(mut self, stop: StopFn<'a>) -> Self {
+        self.ctx.clock = Clock::Stop(stop);
         self
     }
 }
@@ -635,7 +717,14 @@ impl<'a> ValidatorSink<'a> {
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
     schemas: &'a CompiledSchemas,
-    budget: Option<&'a ScanBudget>,
+    clock: Clock<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum Clock<'a> {
+    None,
+    Budget(&'a ScanBudget),
+    Stop(StopFn<'a>),
 }
 
 impl std::ops::Deref for Ctx<'_> {
@@ -651,7 +740,11 @@ impl Ctx<'_> {
     const WORK_PER_LOOK: usize = 4096;
 
     fn is_over(&self) -> bool {
-        self.budget.is_some_and(ScanBudget::is_over)
+        match self.clock {
+            Clock::None => false,
+            Clock::Budget(b) => b.is_over(),
+            Clock::Stop(stop) => stop(),
+        }
     }
 
     /// Whether pattern `re` matches `text`; a search that runs out of time sets `limit`.
@@ -690,14 +783,14 @@ const NAME_STEPS: u32 = 256;
 /// (`allOf`, `anyOf`, `oneOf`, `not`). Keywords for other types do not apply to a string. A
 /// schema graph that needs more than [`NAME_STEPS`] evaluations or nests deeper than 32 levels
 /// is not decided and accepts the name.
-fn name_valid(s: Ctx<'_>, node: u32, name: &str, limit: &mut Option<ValidatorLimit>) -> bool {
+fn name_valid(s: &Ctx<'_>, node: u32, name: &str, limit: &mut Option<ValidatorLimit>) -> bool {
     let mut steps = NAME_STEPS;
     let mut chars: Option<u64> = None;
     name_ok(s, node, name, &mut chars, &mut steps, limit, 0)
 }
 
 fn name_ok(
-    s: Ctx<'_>,
+    s: &Ctx<'_>,
     id: u32,
     name: &str,
     chars: &mut Option<u64>,
@@ -858,7 +951,7 @@ impl ValidatorState {
             state: self,
             ctx: Ctx {
                 schemas,
-                budget: None,
+                clock: Clock::None,
             },
         }
     }
@@ -1062,7 +1155,7 @@ impl ValidatorState {
         }
     }
 
-    fn on_key(&mut self, s: Ctx<'_>, k: &str) {
+    fn on_key(&mut self, s: &Ctx<'_>, k: &str) {
         let Some(f) = self.frames.last_mut() else {
             return;
         };
@@ -1168,7 +1261,7 @@ impl ValidatorState {
     /// the pending requests through combinators gets at most one instance per value, shared by
     /// all requesters, so the instance count per value is bounded by the schema, not by the
     /// branching of `anyOf`/`oneOf` across nesting levels.
-    fn expand(&mut self, s: Ctx<'_>, vt: VType, scalar: Option<&Scalar<'_>>) {
+    fn expand(&mut self, s: &Ctx<'_>, vt: VType, scalar: Option<&Scalar<'_>>) {
         self.len_cache = None;
         self.value_forced = false;
         if self.pending.is_empty() {
@@ -1353,7 +1446,7 @@ impl ValidatorState {
         self.order = order;
     }
 
-    fn eval_start(&mut self, s: Ctx<'_>, i: usize, vt: VType, scalar: Option<&Scalar<'_>>) {
+    fn eval_start(&mut self, s: &Ctx<'_>, i: usize, vt: VType, scalar: Option<&Scalar<'_>>) {
         let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
             return;
         };
@@ -1439,7 +1532,7 @@ impl ValidatorState {
         }
     }
 
-    fn check_literals(&mut self, s: Ctx<'_>, i: usize, scalar: Option<&Scalar<'_>>) {
+    fn check_literals(&mut self, s: &Ctx<'_>, i: usize, scalar: Option<&Scalar<'_>>) {
         let Some(node) = self.insts.get(i).and_then(|x| s.node(x.node)) else {
             return;
         };
@@ -1459,7 +1552,7 @@ impl ValidatorState {
         }
     }
 
-    fn start_value(&mut self, s: Ctx<'_>, vt: VType, scalar: Option<Scalar<'_>>) {
+    fn start_value(&mut self, s: &Ctx<'_>, vt: VType, scalar: Option<Scalar<'_>>) {
         if self.complete {
             return;
         }
@@ -1574,7 +1667,7 @@ impl ValidatorState {
         }
     }
 
-    fn end_container(&mut self, s: Ctx<'_>) {
+    fn end_container(&mut self, s: &Ctx<'_>) {
         let Some(f) = self.frames.pop() else {
             return;
         };
@@ -1683,7 +1776,7 @@ impl ValidatorState {
         }
     }
 
-    fn finish_value(&mut self, s: Ctx<'_>, start: usize, canon: Option<Canon>) {
+    fn finish_value(&mut self, s: &Ctx<'_>, start: usize, canon: Option<Canon>) {
         if let Some(pf) = self.frames.last()
             && !pf.object
         {
@@ -1785,14 +1878,11 @@ fn exceeds_double(n: &str) -> bool {
 impl JsonSink for ValidatorSink<'_> {
     fn event(&mut self, ev: Event<'_>) -> Result<(), SinkStop> {
         let st = &mut *self.state;
-        let s = self.ctx;
+        let s = &self.ctx;
         if st.limit.is_some() {
             return Err(SinkStop);
         }
         st.work += 1 + st.insts.len();
-        if let Event::Key(v) | Event::String(v) = ev {
-            st.work += v.len() / 16;
-        }
         if st.work >= Ctx::WORK_PER_LOOK {
             st.work = 0;
             if s.is_over() {
@@ -1804,11 +1894,17 @@ impl JsonSink for ValidatorSink<'_> {
             c.event(&ev);
         }
         match ev {
-            Event::Key(k) => st.on_key(s, k),
+            Event::Key(k) => {
+                st.work += k.len() / 16;
+                st.on_key(s, k);
+            }
             Event::StartObject => st.start_value(s, VType::Obj, None),
             Event::StartArray => st.start_value(s, VType::Arr, None),
             Event::EndObject | Event::EndArray => st.end_container(s),
-            Event::String(v) => st.start_value(s, VType::Str, Some(Scalar::Str(v))),
+            Event::String(v) => {
+                st.work += v.len() / 16;
+                st.start_value(s, VType::Str, Some(Scalar::Str(v)));
+            }
             Event::Number(n) => match Decimal::parse(n) {
                 Some(d) => {
                     let vt = if d.is_integer() && !exceeds_double(n) {
@@ -1877,6 +1973,48 @@ fn emit_at(v: &PVal, sink: &mut dyn JsonSink, depth: u32) -> Result<(), SinkStop
                 emit_at(val, sink, depth + 1)?;
             }
             sink.event(Event::EndObject)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pointers(set: &FreeTextSet, max: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for f in set.iter() {
+            let p = f.pointer();
+            let p = p[..p.floor_char_boundary(max)].to_owned();
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn freed_text_leaves_the_first_names() {
+        for (keys, key_len, count) in [(3, 5, 8), (5_000, 5, 8), (50, 4_000, 8), (5_000, 5, 90)] {
+            let mut set = FreeTextSet::default();
+            let list = set.push_node(FreeTextSet::ROOT, "list");
+            for i in 0..keys {
+                let name = format!("{}{i:04}", "k".repeat(key_len));
+                let node = set.push_node(list, &name);
+                set.push_field(node, "first");
+                set.push_field(node, "second");
+                set.push_name(node, &name);
+            }
+            let mut want = pointers(&set, 1024);
+            set.release_text(16 * 1024, count, 1024);
+            want.truncate(count);
+            let mut have = pointers(&set, 1024);
+            have.truncate(count);
+            assert_eq!(have, want, "{keys} keys of {key_len}");
+            assert!(set.iter().all(|f| f.value().is_empty()));
+            assert!(set.text_bytes() == 0 && set.names_len() == 0);
+            let held = set.segs.capacity() + 12 * (set.nodes.capacity() + set.fields.capacity());
+            assert!(held < 64 * 1024, "{held}");
         }
     }
 }

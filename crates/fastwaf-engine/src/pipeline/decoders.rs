@@ -136,7 +136,7 @@ impl Transaction {
             let room = MAX_DECODED_BYTES.max(s.decoded_bytes());
             let left = room.saturating_sub(self.decoded_bytes);
             let mut out = Decoded::with_room(left);
-            let r = s.feed(data, end, &mut out);
+            let r = s.feed_until(data, end, &|| self.budget.is_over(), &mut out);
             let used = left - out.room().unwrap_or(left);
             self.decoded_bytes = self.decoded_bytes.saturating_add(used);
             self.body_text
@@ -169,10 +169,11 @@ impl Transaction {
         let Some(policy) = self.policy.as_ref() else {
             return;
         };
+        let ms = policy.ir.timeouts.request_cpu_budget_ms;
+        self.cpu_budget = Duration::from_millis(ms);
         self.cpu_spent = Duration::ZERO;
         self.wall_spent = Duration::ZERO;
-        self.budget = ScanBudget::from_cpu_budget_ms(policy.ir.timeouts.request_cpu_budget_ms)
-            .with_cancel(self.cancel.clone());
+        self.budget = ScanBudget::from_cpu_budget_ms(ms).with_cancel(self.cancel.clone());
     }
 
     /// Scans the messages decoded from this part of a message stream. Their score alone decides:

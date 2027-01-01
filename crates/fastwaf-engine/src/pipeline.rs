@@ -276,6 +276,11 @@ fn issue_finding(code: &str, location: Location, field: &str) -> Finding {
 /// safety net behind the CPU budget; never below the CPU budget.
 pub const DEFAULT_WALL_CEILING: Duration = Duration::from_secs(1);
 
+/// Body bytes that add a part of the budget ([`Transaction::grow_budget`]).
+const GROWTH_STEP: u64 = 64 * 1024;
+/// That part of `timeouts.requestCpuBudget`.
+const GROWTH_PART: u32 = 5;
+
 /// Media types whose raw body is scanned (`body.raw`) when no structured parser applies.
 fn is_text_media(m: &MediaType) -> bool {
     m.main == "text"
@@ -416,6 +421,27 @@ impl FlatBody {
         let keep = self.visible_len(&buf[start..]);
         buf.truncate(start + keep);
         (start, buf.len(), field.value())
+    }
+}
+
+/// When to look at the time while the names of body fields are written: a document can have many
+/// short ones, or a few that repeat a long key.
+#[derive(Default)]
+struct NamePace {
+    fields: usize,
+    written: usize,
+}
+
+impl NamePace {
+    /// Counts a field; false once the time is over. `written` is the size of all names so far.
+    fn goes_on(&mut self, written: usize, budget: &ScanBudget) -> bool {
+        self.fields += 1;
+        if self.fields < 1024 && written - self.written < 64 * 1024 {
+            return true;
+        }
+        self.fields = 0;
+        self.written = written;
+        !budget.is_over()
     }
 }
 
@@ -1336,6 +1362,24 @@ impl Transaction {
         self.budget = b.with_segment(now, thread_cpu_time(), cpu_left, wall_left);
     }
 
+    /// Adds time for a body that grew from `before` to `now` bytes: for every full
+    /// [`GROWTH_STEP`] a fifth of the budget of the policy. The wall-clock ceiling and the
+    /// deadline of the caller stay.
+    fn grow_budget(&mut self, before: u64, now: u64) {
+        let steps = now / GROWTH_STEP - before / GROWTH_STEP;
+        if steps == 0 {
+            return;
+        }
+        let Some(policy) = self.policy.as_ref() else {
+            return;
+        };
+        let base = Duration::from_millis(policy.ir.timeouts.request_cpu_budget_ms);
+        let steps = u32::try_from(steps).unwrap_or(u32::MAX);
+        let more = (base / GROWTH_PART).saturating_mul(steps);
+        self.cpu_budget = self.cpu_budget.saturating_add(more);
+        self.budget.extend(more);
+    }
+
     fn leave(&mut self) {
         if let Some(t) = self.call_started.take() {
             let wall = t.elapsed();
@@ -1834,33 +1878,26 @@ impl Transaction {
         }
         let mut pointers = String::new();
         let mut writer = PointerWriter::default();
-        let mut count = 0u32;
-        let budget = &self.budget;
-        let mut in_time = || {
-            count = count.wrapping_add(1);
-            !count.is_multiple_of(1024) || !budget.is_over()
-        };
-        let free: Vec<(usize, usize, &str, bool)> = self
-            .body_free
-            .iter()
-            .take_while(|_| in_time())
-            .map(|f| {
+        let mut pace = NamePace::default();
+        let mut free: Vec<(usize, usize, &str, bool)> = Vec::with_capacity(self.body_free.len());
+        free.extend(self.body_free.iter().map_while(|f| {
+            if !pace.goes_on(pointers.len(), &self.budget) {
+                return None;
+            }
+            let (s, e, v) = self.flat_body.push_pointer(f, &mut writer, &mut pointers);
+            Some((s, e, v, f.skips_signatures() && self.op_relaxed))
+        }));
+        let mut names: Vec<(usize, usize, &str, bool)> = Vec::new();
+        if !self.xml_body {
+            names.reserve_exact(self.body_free.names_len());
+            names.extend(self.body_free.names().map_while(|f| {
+                if !pace.goes_on(pointers.len(), &self.budget) {
+                    return None;
+                }
                 let (s, e, v) = self.flat_body.push_pointer(f, &mut writer, &mut pointers);
-                (s, e, v, f.skips_signatures() && self.op_relaxed)
-            })
-            .collect();
-        let names: Vec<(usize, usize, &str, bool)> = if self.xml_body {
-            Vec::new()
-        } else {
-            self.body_free
-                .names()
-                .take_while(|_| in_time())
-                .map(|f| {
-                    let (s, e, v) = self.flat_body.push_pointer(f, &mut writer, &mut pointers);
-                    (s, e, v, f.skips_signatures() && self.op_relaxed)
-                })
-                .collect()
-        };
+                Some((s, e, v, f.skips_signatures() && self.op_relaxed))
+            }));
+        }
         if self.budget.check_time().is_err() {
             self.set_failure(Reason::BudgetExceeded, self.budget_detail());
             return;
@@ -3048,7 +3085,9 @@ impl Transaction {
         if !self.charge(data.len()) {
             return false;
         }
+        let before = body.decoded;
         body.decoded = body.decoded.saturating_add(data.len() as u64);
+        self.grow_budget(before, body.decoded);
         if let Some(t) = body.tee.as_mut() {
             t.extend_from_slice(data);
         }

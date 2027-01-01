@@ -2,9 +2,8 @@
 //! refuses them, and finds error details of the application.
 //!
 //! A match that is masked keeps its length and the shape around it (separators, JSON escapes),
-//! so the document stays valid. In a streamed body only the bytes at the end of a part that
-//! could still become a match wait for the next part; in an event stream none wait past the end
-//! of an event.
+//! so the document stays valid. Only the bytes at the end of a window that could still become a
+//! match wait for the next one; in an event stream none wait past the end of an event.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -14,6 +13,7 @@ use fastwaf_core::{
     MAX_RESPONSE_HOLD, MediaRange, PluginContext, Reason, ResponseHead, ResponseNeeds,
     ResponseOutput, ResponseProcessor, ResponseSession, TxView,
 };
+use fastwaf_engine::bounded::{StopFn, Stopped};
 use fastwaf_engine::normalize::MediaType;
 use fastwaf_ir::plugins::{DlpActionIr, DlpIr, LeakActionIr, ids};
 
@@ -139,6 +139,17 @@ struct Match {
     rule: usize,
 }
 
+/// The run of bytes of a number in front of the last match that asked for it.
+#[derive(Default)]
+struct Number {
+    start: usize,
+    end: usize,
+}
+
+fn out_of_time(_: Stopped) -> InspectError {
+    InspectError::BudgetExceeded
+}
+
 /// The end of the last complete event or line of an event stream.
 fn last_event(w: &[u8]) -> usize {
     let mut i = w.len();
@@ -170,17 +181,18 @@ impl Session {
         window: &[u8],
         end: bool,
         tx: &TxView<'_>,
+        stop: StopFn<'_>,
         out: &mut ResponseOutput,
-    ) -> bool {
+    ) -> Result<bool, Stopped> {
         let Some(leaks) = policy.leaks.as_ref().filter(|_| self.leaks) else {
-            return false;
+            return Ok(false);
         };
         let found = if self.previous.is_empty() {
-            leaks.find(window)
+            leaks.find(window, stop)?
         } else {
             let mut joined = std::mem::take(&mut self.previous);
             joined.extend_from_slice(window);
-            leaks.find(&joined)
+            leaks.find(&joined, stop)?
         };
         for id in &found {
             self.report(id, "leak", out);
@@ -189,28 +201,33 @@ impl Session {
             if !end {
                 self.previous = Leaks::overlap(window);
             }
-            return false;
+            return Ok(false);
         }
-        if leaks.ir.action == LeakActionIr::Replace && end && !self.started {
+        let whole = out.may_replace_all() || end && !self.started;
+        if leaks.ir.action == LeakActionIr::Replace && whole {
             out.replace_all(generic_body(self.media.as_ref(), tx.request_id.as_str()));
         } else {
             out.deny(Reason::ResponseViolation, "response.leak");
         }
-        true
+        Ok(true)
     }
 
-    /// A digit of a bare JSON number must stay a digit.
-    fn masked_digit(&self, window: &[u8], at: &Range<usize>) -> u8 {
+    /// A digit of a bare JSON number must stay a digit. Matches come in order, and `number` goes
+    /// from one to the next.
+    fn masked_digit(&self, window: &[u8], at: &Range<usize>, number: &mut Number) -> u8 {
         if !self.json || !window[at.clone()].iter().all(u8::is_ascii_digit) {
             return b'*';
         }
         // The digits may follow a sign, a fraction or an exponent of the same number.
-        let front = &window[..at.start];
-        let start = front
+        let start = window[number.end..at.start]
             .iter()
             .rposition(|b| !(b.is_ascii_digit() || b"+-.eE".contains(b)))
-            .map_or(0, |i| i + 1);
-        let front = &front[..start];
+            .map_or(number.start, |i| number.end + i + 1);
+        *number = Number {
+            start,
+            end: at.start,
+        };
+        let front = &window[..start];
         let before = front
             .iter()
             .rev()
@@ -256,8 +273,20 @@ impl ResponseSession for Session {
         tx: &TxView<'_>,
         out: &mut ResponseOutput,
     ) -> Result<(), InspectError> {
+        self.on_body_until(window, end, tx, &|| false, out)
+    }
+
+    fn on_body_until(
+        &mut self,
+        window: &[u8],
+        end: bool,
+        tx: &TxView<'_>,
+        stop: &dyn Fn() -> bool,
+        out: &mut ResponseOutput,
+    ) -> Result<(), InspectError> {
         let policy = Arc::clone(&self.policy);
-        if self.check_leaks(&policy, window, end, tx, out) {
+        let refused = self.check_leaks(&policy, window, end, tx, stop, out);
+        if refused.map_err(out_of_time)? {
             return Ok(());
         }
         self.started = true;
@@ -266,7 +295,7 @@ impl ResponseSession for Session {
             let tail = policy
                 .rules
                 .iter()
-                .map(|r| r.detector.tail(window))
+                .map(|r| r.detector.tail(window, out.may_replace_all()))
                 .max()
                 .unwrap_or(0);
             release -= tail.min(MAX_RESPONSE_HOLD);
@@ -276,12 +305,20 @@ impl ResponseSession for Session {
         }
         let mut matches: Vec<Match> = Vec::new();
         let mut ranges = Vec::new();
+        let from = self.before.len();
+        let mut text = std::mem::take(&mut self.before);
+        text.extend_from_slice(window);
         for (rule, r) in policy.rules.iter().enumerate() {
-            r.detector.find(window, &self.before, &mut ranges);
+            if stop() {
+                return Err(InspectError::BudgetExceeded);
+            }
+            let found = r.detector.find(&text, from, stop, &mut ranges);
+            found.map_err(out_of_time)?;
             matches.extend(ranges.drain(..).map(|at| Match { at, rule }));
         }
         matches.sort_by_key(|m| (m.at.start, m.rule));
         let mut covered = 0;
+        let mut number = Number::default();
         for m in matches {
             if m.at.start < covered {
                 continue;
@@ -306,7 +343,7 @@ impl ResponseSession for Session {
                     return Ok(());
                 }
                 DlpActionIr::Mask { keep_last } => {
-                    let digit = self.masked_digit(window, &m.at);
+                    let digit = self.masked_digit(window, &m.at, &mut number);
                     let with = mask(&window[m.at.clone()], usize::from(keep_last), digit);
                     out.replace(m.at, with);
                 }
@@ -314,17 +351,14 @@ impl ResponseSession for Session {
         }
         if !end {
             out.hold(window.len() - release);
-            if release > 0 {
-                self.before.extend_from_slice(&window[..release]);
-                let old = self.before.len().saturating_sub(LOOK_BEHIND);
-                self.before.drain(..old);
-                if let Some(b) = window[..release]
-                    .iter()
-                    .rev()
-                    .find(|b| !b.is_ascii_whitespace())
-                {
-                    self.before_text = Some(*b);
-                }
+            text.truncate(from + release);
+            self.before = text.split_off(text.len().saturating_sub(LOOK_BEHIND));
+            let text_end = window[..release]
+                .iter()
+                .rev()
+                .find(|b| !b.is_ascii_whitespace());
+            if let Some(b) = text_end {
+                self.before_text = Some(*b);
             }
         }
         Ok(())
