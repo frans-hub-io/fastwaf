@@ -29,7 +29,8 @@ The principle: *protecting traffic is free; managing it at scale and proving com
 | Prometheus metrics, JSON audit log (with the W3C trace id), Grafana dashboard, go-ftw markers | yes | yes |
 | Specification sources from URL, Git, OCI, with refresh interval, pinning and signatures | | yes |
 | [Shared rate limits](guides/shared-rate-limits.md): one count over all pods | | yes |
-| [Signed rule feed](operations/rule-feed.md): CVE packs and IP reputation pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | | yes |
+| [Signed rule feed](operations/rule-feed.md): CVE packs pulled into the cluster automatically, new rules staged in `count` before `block`, version pinning and rollback | yes | yes |
+| IP reputation through the rule feed, from a list of your own | | yes |
 | Response service level for new CVE rules | | yes (later release) |
 | Management console, read-only towards the cluster: events, request-id lookup, policies, coverage, license; OIDC sign-in and roles ([Console](operations/console.md)) | | yes |
 | Encrypted payload capture: short snippets around a match, sealed in the data plane for your public key and opened only in the browser; opt-in per policy (`payloadCapture`, feature `events.payloadCapture`) | | yes |
@@ -135,7 +136,7 @@ helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.1 -
 
 - **A Secret, nothing else.** The controller reads the Secret through the API (a Role allows `get` on that one
   name). It is not mounted into a pod and the data plane never sees it.
-- **No phone-home.** Nothing contacts a license server, in any state. There is no telemetry.
+- **No phone-home.** Nothing contacts a license server, in any state. There is no telemetry. The [rule feed](operations/rule-feed.md#what-leaves-the-cluster) downloads rules from a public registry, sends nothing about the cluster, and can be turned off.
 - **What it states:** licensee, validity period, granted features, and optionally the clusters it is valid for.
   A license can be bound to a cluster, identified by the UID of the `kube-system` namespace.
 - **Only the controller evaluates it**, never the request path: a license can never change how a request is

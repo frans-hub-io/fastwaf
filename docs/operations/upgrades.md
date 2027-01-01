@@ -45,6 +45,26 @@ of 0.4 may run while you replace them.
   `tls.gateway.clientSans`.
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
 
+### To the release after 0.5.1
+
+The [rule feed](rule-feed.md) is part of Community and on by default. After the upgrade a CronJob downloads signed CVE rule
+packs from `ghcr.io` every six hours ([what leaves the cluster](rule-feed.md#what-leaves-the-cluster)). To keep the packs of the
+image only, set `feed.enabled: false` in the same upgrade.
+
+- With default values the packs of 0.5.1 stay in force until the new controller and the feed update them. Nothing needs to be
+  done. A cluster without internet keeps the built-in packs; turn the feed off there, or use a [mirror](rule-feed.md#use-a-mirror).
+- `cvePacks.source: external` without a feed: nothing changes, the feed stays off.
+- A feed that is configured already (`feed.enabled: true` with `cvePacks.source: external`, a source and a key) works as before.
+  `feed.source.url` is used when both it and `feed.source.oci` are set. Three things are new:
+    - CVE packs need no license any more. IP reputation still does.
+    - `feed.schedule` is empty by default, which means every six hours instead of every hour. Set it to keep your times.
+    - A check that could not use the feed no longer fails its Job. Replace alerts on failed Jobs with the alert
+      `FastWafRuleFeedStale`.
+- `networkPolicy.feedEgress` may stay empty: port 443 on public addresses is open then. Your own rules replace that.
+- With `--reuse-values` Helm keeps the defaults of 0.5.1, where the feed is off. Use `--reset-then-reuse-values`.
+- Going back to 0.5.1: packs from the feed stay in force, and 0.5.1 does not change them. To get its built-in packs back, delete
+  these objects: `kubectl -n fastwaf-system delete fastwafrulesets -l app.kubernetes.io/managed-by=fastwaf-feed`.
+
 ### From 0.4 to 0.5
 
 The objects of FastWAF have a new format, `v1beta1`: one spelling for all values, durations as `10m` instead of numbers, and a

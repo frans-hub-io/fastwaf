@@ -1,6 +1,6 @@
 # Releases and verification
 
-Every FastWAF release is built by a public GitHub Actions workflow from a tag on `main`. Everything it publishes is
+Every FastWAF release is built by a public GitHub Actions workflow from a tag on `main`. Everything it publishes, except the [rule feed](rule-feed.md), is
 signed without a long-lived key (keyless signatures from the workflow's GitHub identity, recorded in the Sigstore
 transparency log), so you can check where an artifact came from before you run it.
 
@@ -10,6 +10,7 @@ transparency log), so you can check where an artifact came from before you run i
 | Helm chart | `oci://ghcr.io/frans-hub-io/charts/fastwaf` | cosign signature; build provenance |
 | Rule pack | GitHub release asset `fastwaf-rules-<version>.tar.gz` | `.sha256` file, cosign bundle `.sigstore.json`, build provenance |
 | Rule pack, own release | GitHub release `rules-v<version>`, `oci://ghcr.io/frans-hub-io/fastwaf-rules` | same files as above; cosign signature and build provenance on the OCI artifact |
+| Rule feed | `oci://ghcr.io/frans-hub-io/fastwaf-feed:stable` | Ed25519 signature over `feed.json`, checked with the key that the chart ships |
 | Static binaries | GitHub release assets `fastwaf_<version>_linux_<arch>.tar.gz` (the binary and `LICENSE`; `NOTICE` too from 0.1.3) | listed in `SHA256SUMS`, which is signed |
 | SBOMs | GitHub release assets `sbom-*.json` | listed in `SHA256SUMS` |
 
@@ -157,8 +158,10 @@ oras pull ghcr.io/frans-hub-io/fastwaf-rules:${RULES_VERSION}
 
 ### Use a newer pack with an installed chart
 
+The [rule feed](rule-feed.md) does this for you and is on by default. This section is for clusters that take packs by hand.
+
 The controller installs the packs of its own version as `FastWafRuleSet` objects. To run a newer pack without upgrading
-FastWAF, set `cvePacks.source: external` for the chart, so that the controller writes no packs, and apply the objects made
+FastWAF, set `cvePacks.source: external` for the chart, so that the controller writes no packs and the feed is off, and apply the objects made
 from the release. This works offline once the archive is on a machine that can reach the cluster:
 
 ```sh
@@ -179,7 +182,9 @@ created yourself first.
 
 ## How new CVE rules arrive
 
-A CVE rule is written only after the vendor's advisory is public, and the same rule goes to both editions.
+A CVE rule is written only after the vendor's advisory is public, and the same rule goes to both editions at the same time.
+Clusters with the [rule feed](rule-feed.md) install it at their next check, within six hours. It counts for 24 hours and then
+blocks.
 
 - **Monthly:** new and updated rules are released in the next monthly rule pack.
 - **Out of band:** a rule is released as soon as it passes review and testing when the vulnerability is being

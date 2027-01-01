@@ -80,6 +80,7 @@ column says which value sets how long the condition must hold.
 | `FastWafInternalPanics` | warning | a request panic was caught in the last 10 minutes (`fastwaf_internal_errors_total{kind="panic"}`) | none |
 | `FastWafShedding` | warning | a data-plane pod sheds requests (`fastwaf_shed_total`: `overloaded` or the stream limit) | `sheddingFor`, default 5m |
 | `FastWafGatewayFailOpen` | warning | a gateway extension not written by FastWAF calls the data plane fail-open while a covered policy is `FailClosed` or no policy covers the traffic (`fastwaf_controller_fail_open_extensions`; see the `GatewayFailMode` condition) | 15m, fixed |
+| `FastWafRuleFeedStale` | warning | no check of the [rule feed](rule-feed.md) succeeded for three days; the installed rules stay in force | 12h, fixed |
 | `FastWafPoliciesInvalid` | info | policies are `invalid`, `conflicted`, `target_not_found` or `license_required` (`fastwaf_policies`) | 15m, fixed |
 | `FastWafPolicyNotProgrammed` | warning | a policy stays `Accepted=True` without `Programmed=True` (`fastwaf_policies{state="accepted"}`), so its rules are not enforced; see [Conditions and reasons](../reference/conditions.md) | `policyNotProgrammedFor`, default 15m |
 | `FastWafDataPlaneMemoryHigh` | warning | the working set of a data-plane container is above `memoryHighRatio` (default 0.85) of its memory limit (`container_memory_working_set_bytes` over `kube_pod_container_resource_limits`, container `dataplane`, pods `fastwaf-dataplane-*` in the release namespace) | `memoryHighFor`, default 15m |

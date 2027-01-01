@@ -77,6 +77,8 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_controller_glue_objects` | gauge | gateway, kind |
 | `fastwaf_controller_fail_open_extensions` | gauge: gateway extensions that FastWAF did not write and that send traffic to the data plane fail-open (reason `GatewayFailOpen`) | gateway (`kgateway`), filter (`ext_proc`, `ext_authz`) |
 | `fastwaf_controller_client_ip_suspect_bindings` | gauge: bindings whose requests mostly come from a shared peer with unused forwarding headers (condition `ClientIP`, reason `ProxyHeadersIgnored`) | |
+| `fastwaf_controller_feed_last_success_timestamp_seconds` | gauge: when the last check of the [rule feed](../operations/rule-feed.md) without a problem ended, in seconds since 1970; 0 before the first one. The leading controller sets it | |
+| `fastwaf_controller_feed_problems` | gauge: problems of the last check of the rule feed | |
 | `fastwaf_controller_source_fetch_total` | counter: policy resolutions (`kind` `policy`, `result` `ok`, `error`, `invalid`) and remote spec source fetches (Enterprise; `kind` `url`, `git`, `oci`, `result` `ok`, `unchanged`, `error`) | kind, result |
 | `fastwaf_controller_source_fetch_duration_seconds` | histogram: remote spec source fetches (Enterprise) | kind |
 

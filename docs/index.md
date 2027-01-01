@@ -54,7 +54,7 @@ objects into the gateway configuration and into compiled policy snapshots. The C
 -   :material-license:{ .fw-card__icon } **Open core**
 
     Community is Apache-2.0. All protection is in it. Enterprise adds management: a console with single
-    sign-on, SIEM export, shared limits and an automatic rule feed, activated by an offline signed license file.
+    sign-on, SIEM export, shared limits and an IP reputation feed, activated by an offline signed license file.
 
 </div>
 

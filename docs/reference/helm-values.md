@@ -94,7 +94,7 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `networkPolicy.dnsSelector` | kube-dns in `kube-system` | DNS peer for egress |
 | `networkPolicy.otelEgress` | `[]` | egress rules (`to`, `ports`) to the OTLP collector of `otel.endpoint`, all components (plus DNS for the data plane and the gateway proxies); needed for OTLP export while `networkPolicy.enabled` |
 | `networkPolicy.siemEgress` | `[]` | egress rules of the data plane to the SIEM destinations; DNS is allowed with them |
-| `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source; DNS and the Kubernetes API are allowed with them |
+| `networkPolicy.feedEgress` | `[]` | egress rules of the rule feed Job to the feed source, besides DNS and the Kubernetes API; empty: port 443 on public addresses and on `feed.source.allowedCIDRs` |
 | `networkPolicy.valkeyEgress` | `[]` | egress rules (`to`, `ports`) from the data plane to the server of `dataplane.distributedRateLimits`; required with it while `networkPolicy.enabled` |
 | `networkPolicy.scanEgress` | `[]` | egress rules (`to`, `ports`) from the data plane and the gateway proxies to the scanner of `fileScan`; required with it while `networkPolicy.enabled` |
 | `networkPolicy.controllerExtraEgress` | `[]` | extra controller egress rules |
@@ -102,7 +102,13 @@ The chart is `deploy/helm/fastwaf`. Values are validated by `values.schema.json`
 | `license.key` | `license.json` | key in that Secret |
 | `siem.destinations` | `[]` | Enterprise: up to 8 SIEM destinations of the data plane; see [SIEM export](../operations/siem-export.md) |
 | `siem.clusterName` | `""` | cluster name in exported events (default `console.clusterName`) |
-| `feed.*` | off | Enterprise: signed CVE rule packs and IP reputation from a feed (`source`, `publicKey`, `schedule`, `stagingHours`, `virtualPatches`, `ipReputation`); see [Rule feed](../operations/rule-feed.md) |
+| `feed.enabled` | `auto` | the [rule feed](../operations/rule-feed.md): signed CVE rule packs, checked every six hours. `auto`: on while the built-in packs are installed; `false` turns it off |
+| `feed.schedule` | | cron expression of the checks; empty: every six hours at a time made from the release name and namespace |
+| `feed.source.oci`, `feed.source.url` | `ghcr.io/frans-hub-io/fastwaf-feed:stable`, empty | where the feed is; `url` is used when set. Also `existingSecret`, `credentials`, `customCa` and `allowedCIDRs` |
+| `feed.publicKey` | | PEM key the feed is signed with; empty: the key of the FransHub feed |
+| `feed.stagingHours` | `24` | hours a new rule counts before it blocks |
+| `feed.virtualPatches` | on | `enabled`, and per pack `enabled`, `action`, `version` |
+| `feed.ipReputation` | off | Enterprise: an IP reputation list from a feed of your own |
 | `payloadCapture.enabled` | `false` | Enterprise: encrypted payload capture for policies that opt in (`payloadCapture.enabled` in the policy, feature `events.payloadCapture`); needs at least one key |
 | `payloadCapture.keys` | `[]` | up to 8 recipient public keys: `publicKey` (uncompressed P-256 point, base64), `label`, `namespaces` (policies of these namespaces may use the key; empty = all) |
 | `payloadCapture.activeKey` | `""` | key id used when a policy names no `keyId` (default: the first key) |

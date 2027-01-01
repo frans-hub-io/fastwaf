@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- **CVE rules update themselves, in Community too.** FastWAF checks a signed feed every six hours and installs new CVE rule packs. A
+  new rule counts for 24 hours before it blocks. The requests carry nothing about you or the cluster, and
+  `feed.enabled: false` turns it off. The built-in packs are still installed at once and work without a connection. See
+  [Rule feed](operations/rule-feed.md) and [Upgrades](operations/upgrades.md#to-the-release-after-051).
+
 ## 0.5.1
 
 Published as `docker.io/franshub/fastwaf:0.5.1` and `ghcr.io/frans-hub-io/fastwaf:0.5.1` for `linux/amd64` and `linux/arm64`;
