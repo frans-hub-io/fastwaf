@@ -78,6 +78,38 @@ attack:
     request: "GET /docs/a/b/..%5C..%5C..%5Cexample?lang=en"
   - rule: nextjs-0003
     request: "GET /p/%2e%2e%5cexample"
+  - rule: nextjs-0004
+    request:
+      method: GET
+      target: "/dashboard"
+      headers:
+        - [x-middleware-subrequest, "middleware:middleware:middleware:middleware:middleware"]
+  - rule: nextjs-0004
+    request:
+      method: GET
+      target: "/en/admin"
+      headers:
+        - [X-Middleware-Subrequest, "src/middleware:src/middleware:src/middleware:src/middleware:src/middleware"]
+  - rule: nextjs-0004
+    request:
+      method: POST
+      target: "/api/orders"
+      headers:
+        - [x-middleware-subrequest, "pages/_middleware:pages/_middleware:pages/_middleware:pages/_middleware:pages/_middleware"]
+        - [content-type, "application/json"]
+      body: "{}"
+  - rule: nextjs-0005
+    request:
+      method: GET
+      target: "/dashboard"
+      headers:
+        - [x-middleware-subrequest, "middleware"]
+  - rule: nextjs-0005
+    request:
+      method: GET
+      target: "/dashboard"
+      headers:
+        - [x-middleware-subrequest, "src/middleware:src/middleware"]
 legitimate:
   - method: POST
     target: /
@@ -101,3 +133,20 @@ legitimate:
   - "GET /_next/data/build-1/files/report..v2.json"
   - "GET /blog/release..notes"
   - "GET /search?q=..%5c..%5cwindows-paths"
+  - method: GET
+    target: "/dashboard"
+    headers:
+      - [x-middleware-prefetch, "1"]
+      - [purpose, "prefetch"]
+      - [x-nextjs-data, "1"]
+  - method: GET
+    target: "/dashboard?_rsc=1a2b3"
+    headers:
+      - [rsc, "1"]
+      - [next-router-prefetch, "1"]
+      - [next-url, "/dashboard"]
+  - method: GET
+    target: "/docs"
+    headers:
+      - [x-middleware-rewrite, "/a:b:c"]
+  - "GET /docs/search?q=x-middleware-subrequest:middleware:middleware"

@@ -1,0 +1,96 @@
+pack: litellm
+attack:
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/proxy/guardrails"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"guardrail\": {\"guardrail_name\": \"sample\", \"litellm_params\": {\"guardrail\": \"custom_code\", \"mode\": \"pre_call\", \"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return inputs.__dict__\"}}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    def g():\\n        yield 1\\n    return {\\\"n\\\": str(g().gi_code)}\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return {\\\"n\\\": str(str.mro())}\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    c = None\\n    return c.replace(co_names=(\\\"a\\\",))\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return allow().__class__\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    def g():\\n        yield 1\\n    return (g().\\\\\\n        gi_frame . f_globals)\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0001
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_\\u0063ode\":\"def apply_guardrail(a, b, c):\\n    return a.\\u005f\\u005fdict__\"}"
+  - rule: litellm-0002
+    request:
+      method: POST
+      target: "/guardrails/test_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return allow()\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0002
+    request:
+      method: POST
+      target: "/proxy/guardrails/test_custom_code/"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return allow()\", \"test_input\": {\"texts\": [\"hello\"]}}"
+  - rule: litellm-0002
+    request:
+      method: POST
+      target: "/guardrails/%74est_custom_code"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    return allow()\", \"test_input\": {\"texts\": [\"hello\"]}}"
+legitimate:
+  - method: POST
+    target: "/guardrails"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"guardrail\": {\"guardrail_name\": \"block-ssn\", \"litellm_params\": {\"guardrail\": \"custom_code\", \"mode\": \"pre_call\", \"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    for text in inputs[\\\"texts\\\"]:\\n        if regex_match(text, r\\\"\\\\d{3}-\\\\d{2}-\\\\d{4}\\\"):\\n            return block(\\\"SSN found\\\")\\n    return allow()\"}}}"
+  - method: POST
+    target: "/guardrails"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"guardrail\": {\"guardrail_name\": \"rewrite\", \"litellm_params\": {\"guardrail\": \"custom_code\", \"mode\": \"pre_call\", \"custom_code\": \"def apply_guardrail(inputs, request_data, input_type):\\n    # mro and __dict__ stay out of prompts\\n    f_code = 1\\n    co_author = \\\"a\\\"\\n    return modify(texts=[t.replace(\\\"gi_code\\\", \\\"\\\").strip() for t in inputs[\\\"texts\\\"]])\"}}}"
+  - "GET /guardrails/list"
+  - "GET /guardrails/ui/add_guardrail_settings"
+  - method: POST
+    target: "/chat/completions"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"model\": \"example\", \"messages\": [{\"role\": \"user\", \"content\": \"Explain g().gi_code and obj.__class__.__mro__ in Python\"}]}"
+  - method: POST
+    target: "/snippets"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"title\": \"Generators\", \"custom_code\": \"print(g().gi_frame.f_locals)\"}"
+  - "GET /docs/guardrails/test_custom_code_howto"

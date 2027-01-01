@@ -1,0 +1,27 @@
+pack: atlassian
+attack:
+  - rule: atlassian-0001
+    request: "GET /download/resources/jira.webresources:color-picker-popup/images/..::..::example.txt"
+  - rule: atlassian-0001
+    request: "GET /s/1/_/download/resources/com.atlassian.confluence.plugins.dashboard-actions/images/..::..::example.txt"
+  - rule: atlassian-0001
+    request: "GET /jira/s/1.0/_/download/resources/com.example:avatar/avatar/..::example.txt"
+  - rule: atlassian-0001
+    request: "GET /download/resources/com.example:a/images/%2e%2e::%2E%2E::example.txt"
+  - rule: atlassian-0001
+    request: "GET /download/resources/com.example:a/images/..%3a%3a..%3A%3Aexample.txt"
+  - rule: atlassian-0001
+    request: "GET /download/resources/com.example:a/images/%252e%252e%253a%253aexample.txt"
+  - rule: atlassian-0001
+    request: "GET /download/resources/com.example:a/images/a::../example.txt"
+  - rule: atlassian-0001
+    request: "GET /download/resources/com.example:a/images/a::..;x/example.txt"
+legitimate:
+  - "GET /download/resources/jira.webresources:color-picker-popup/images/icon.png"
+  - "GET /s/d41d8cd98f00b204e9800998ecf8427e-CDN/1/10.2.19/_/download/batch/com.atlassian.auiplugin:split_aui.core/com.atlassian.auiplugin:split_aui.core.js"
+  - "GET /download/resources/com.example.plugin:icons/images/report..v2.png"
+  - "GET /browse/ABC-123?filter=-1"
+  - "GET /display/DEV/std::vector+notes"
+  - "GET /issues/?jql=text%20~%20%22std::..::x%22"
+  - "GET /docs/std::ops::Range..html"
+  - "GET /api/v1/objects/urn::example::item"

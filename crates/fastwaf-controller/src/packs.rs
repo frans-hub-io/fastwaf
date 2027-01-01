@@ -516,13 +516,17 @@ mod tests {
         let (ir, e, w) = run(&settings(None), "2026-12-12T00:00:00Z");
         assert!(e.is_empty() && w.is_empty(), "{e:?} {w:?}");
         let ids: Vec<&str> = ir.virtual_patches.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["strapi-0001", "strapi-0002"]);
+        assert_eq!(ids, ["strapi-0001", "strapi-0002", "strapi-0003"]);
         for p in &ir.virtual_patches {
             assert_eq!(p.expires, None);
             assert_eq!(p.stage, PatchStage::Block);
             assert_eq!(p.rule.engine, RegexEngine::Linear);
             assert!(p.owner.as_deref().unwrap().starts_with("pack:strapi@"));
-            assert!(p.rule.tags.contains(&"advisory/CVE-2026-27886".to_owned()));
+            let cve = match p.id.as_str() {
+                "strapi-0003" => "advisory/CVE-2023-22894",
+                _ => "advisory/CVE-2026-27886",
+            };
+            assert!(p.rule.tags.contains(&cve.to_owned()));
         }
         assert!(ir.validate().iter().all(|d| !d.is_error()));
     }
@@ -531,8 +535,8 @@ mod tests {
     fn review_date_in_the_past_warns_and_keeps_the_rule() {
         let (ir, e, w) = run(&settings(None), "2031-01-01T00:00:00Z");
         assert!(e.is_empty());
-        assert_eq!(ir.virtual_patches.len(), 2, "rules keep applying");
-        assert_eq!(w.len(), 2);
+        assert_eq!(ir.virtual_patches.len(), 3, "rules keep applying");
+        assert_eq!(w.len(), 3);
         assert!(w.iter().all(|d| d.code == codes::POLICY_PACK_REVIEW_DUE));
         let st = pack_status(
             &settings(None),
@@ -540,8 +544,8 @@ mod tests {
             &[],
             at("2031-01-01T00:00:00Z"),
         );
-        assert_eq!(st[0].review_due, 2);
-        assert_eq!(st[0].rules, 2);
+        assert_eq!(st[0].review_due, 3);
+        assert_eq!(st[0].rules, 3);
     }
 
     #[test]
@@ -553,10 +557,10 @@ mod tests {
         let (ir, e, w) = run(&s, "2026-12-12T00:00:00Z");
         assert!(e.is_empty());
         let ids: Vec<&str> = ir.virtual_patches.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["strapi-0001"]);
+        assert_eq!(ids, ["strapi-0001", "strapi-0003"]);
         assert_eq!(w[0].code, codes::POLICY_PACK_OVERRIDE_UNKNOWN);
         let st = pack_status(&s, &[strapi()], &[], at("2026-12-12T00:00:00Z"));
-        assert_eq!((st[0].rules, st[0].disabled_rules), (1, 1));
+        assert_eq!((st[0].rules, st[0].disabled_rules), (2, 1));
 
         let s = settings(Some(VirtualPatchOverridesSpec {
             disabled_packs: Some(vec!["strapi".into()]),
@@ -630,7 +634,7 @@ mod tests {
         let s = PolicySettings::default();
         let (ir, e, w) = run_defaults(&s, &[], &[strapi()]);
         assert!(e.is_empty() && w.is_empty(), "{e:?} {w:?}");
-        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002"]);
+        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002", "strapi-0003"]);
         assert!(
             ir.virtual_patches
                 .iter()
@@ -639,7 +643,7 @@ mod tests {
         let st = pack_status(&s, &[], &[strapi()], at("2026-12-12T00:00:00Z"));
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].source, PackSourceStatus::Default);
-        assert_eq!(st[0].rules, 2);
+        assert_eq!(st[0].rules, 3);
     }
 
     #[test]
@@ -673,7 +677,7 @@ mod tests {
         };
         let (ir, _, w) = run_defaults(&s, &[], &[strapi()]);
         assert!(w.is_empty());
-        assert_eq!(ids(&ir), ["strapi-0002"]);
+        assert_eq!(ids(&ir), ["strapi-0002", "strapi-0003"]);
 
         let (_, _, w) = run_defaults(&s, &[], &[]);
         assert_eq!(w.len(), 1, "an override of a pack that is not installed");
@@ -703,7 +707,11 @@ mod tests {
             },
             PolicySettings {
                 virtual_patch_overrides: Some(VirtualPatchOverridesSpec {
-                    disabled_rules: Some(vec!["strapi-0001".into(), "strapi-0002".into()]),
+                    disabled_rules: Some(vec![
+                        "strapi-0001".into(),
+                        "strapi-0002".into(),
+                        "strapi-0003".into(),
+                    ]),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -742,13 +750,17 @@ mod tests {
                 }
                 let (ir, e, w) = run_defaults(&merged, &packs, &defaults);
                 assert!(e.is_empty(), "{e:?}");
-                assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002"], "{route:?}");
+                assert_eq!(
+                    ids(&ir),
+                    ["strapi-0001", "strapi-0002", "strapi-0003"],
+                    "{route:?}"
+                );
                 assert!(
                     w.iter().all(|d| d.code == codes::POLICY_PACK_ENFORCED),
                     "{w:?}"
                 );
                 let st = pack_status(&merged, &packs, &defaults, at("2026-12-12T00:00:00Z"));
-                assert_eq!((st.len(), st[0].rules, st[0].disabled_rules), (1, 2, 0));
+                assert_eq!((st.len(), st[0].rules, st[0].disabled_rules), (1, 3, 0));
             }
         }
         let alone = merge_chain(&[Layer {
@@ -776,16 +788,16 @@ mod tests {
         let s = settings(None);
         let (ir, e, w) = run_defaults(&s, &[strapi()], &[older.clone()]);
         assert!(e.is_empty() && w.is_empty(), "{e:?} {w:?}");
-        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002"]);
+        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002", "strapi-0003"]);
         assert!(
             ir.virtual_patches
                 .iter()
-                .all(|p| p.owner.as_deref() == Some("pack:strapi@2026.12.0"))
+                .all(|p| p.owner.as_deref() == Some("pack:strapi@2027.1.0"))
         );
         let st = pack_status(&s, &[strapi()], &[older], at("2026-12-12T00:00:00Z"));
         assert_eq!(st.len(), 1);
         assert_eq!(st[0].source, PackSourceStatus::Explicit);
-        assert_eq!(st[0].version, "2026.12.0");
+        assert_eq!(st[0].version, "2027.1.0");
     }
 
     #[test]
@@ -827,7 +839,7 @@ mod tests {
         assert!(e.is_empty(), "{e:?}");
         assert_eq!(w[0].code, codes::POLICY_PACK_ID_CONFLICT);
         assert_eq!(w[0].pointer.as_deref(), Some("/virtualPatches/0/id"));
-        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002"]);
+        assert_eq!(ids(&ir), ["strapi-0001", "strapi-0002", "strapi-0003"]);
         assert!(
             ir.virtual_patches
                 .iter()

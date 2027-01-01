@@ -254,10 +254,10 @@ Example (`{}` on a kind cluster with FastWAF installed from the chart; one polic
           {"type": "Accepted", "status": "True", "reason": "Accepted", "message": ""},
           {"type": "fastwaf.franshub.io/ResolvedRefs", "status": "True", "reason": "ResolvedRefs", "message": ""},
           {"type": "fastwaf.franshub.io/Programmed", "status": "True", "reason": "Programmed", "message": "2/2 data-plane pods at sequence 2"},
-          {"type": "fastwaf.franshub.io/VirtualPatchPacks", "status": "True", "reason": "Enabled", "message": "default: drupal 2026.12.0 (3 rules), ..."}
+          {"type": "fastwaf.franshub.io/VirtualPatchPacks", "status": "True", "reason": "Enabled", "message": "default: drupal 2027.1.0 (4 rules), ..."}
         ]
       }],
-      "virtualPatchPacks": [{"pack": "drupal", "product": "Drupal core", "version": "2026.12.0", "rules": 3, "source": "default", "...": "..."}]
+      "virtualPatchPacks": [{"pack": "drupal", "product": "Drupal core", "version": "2027.1.0", "rules": 4, "source": "default", "...": "..."}]
     }
   ]
 }
@@ -302,7 +302,7 @@ policy `orders-api` with `mode: EnforceKnown` and one exclusion; `effective` sho
     "body": {"maxBodyBytes": 1048576, "mode": "bufferedPartial", "oversizeAction": "block", "decompression": {"...": "..."}},
     "signatures": {"blockingPl": 1, "detectionPl": 1, "threshold": 5, "typeAware": true, "disabledRules": [], "families": {}, "ruleSet": "sha256:6a40..."},
     "exclusions": [{"name": "search-box", "comment": "search box takes free text", "tags": ["family/sqli"], "fields": ["/query/q"], "paths": ["/search"], "ruleIds": [], "operations": []}],
-    "virtualPatches": [{"id": "drupal-0001", "stage": "block", "owner": "pack:drupal@2026.12.0", "...": "..."}],
+    "virtualPatches": [{"id": "drupal-0001", "stage": "block", "owner": "pack:drupal@2027.1.0", "...": "..."}],
     "rateLimits": [], "staticRules": [],
     "timeouts": {"messageTimeoutMs": 200, "requestCpuBudgetMs": 50},
     "origins": [{"key": {"namespace": "shop", "name": "orders-api"}, "level": "route", "generation": 1, "uid": "..."}, {"key": {"namespace": "shop", "name": "shop-baseline"}, "level": "gateway", "generation": 1, "uid": "..."}]

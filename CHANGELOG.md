@@ -6,6 +6,16 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+### Added
+
+- CVE packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay and LiteLLM, on by
+  default like the others. New rules in the packs for Strapi, Next.js, WordPress and Drupal. All of them are for
+  vulnerabilities that are exploited in the wild. See [Shipped packs](docs/concepts/cve-packs.md#shipped-packs).
+
+### Changed
+
+- `drupal-0003` names SA-CORE-2026-019 too.
+
 ## [0.5.1] - 2027-01-01
 
 A security and stability release: more of each request is inspected, and time and memory are bounded for every client. Some

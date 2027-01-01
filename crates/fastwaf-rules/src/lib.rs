@@ -75,8 +75,19 @@ pub const BASE_RULES_YAML: &str = include_str!("../../../rules/builtin/fastwaf-b
 /// The CVE rule packs shipped with FastWAF (`rules/cve/*.yaml`) as `(pack id, native YAML)`,
 /// ordered by id.
 pub const CVE_PACKS: &[(&str, &str)] = &[
+    (
+        "atlassian",
+        include_str!("../../../rules/cve/atlassian.yaml"),
+    ),
     ("drupal", include_str!("../../../rules/cve/drupal.yaml")),
+    (
+        "geoserver",
+        include_str!("../../../rules/cve/geoserver.yaml"),
+    ),
     ("gitlab", include_str!("../../../rules/cve/gitlab.yaml")),
+    ("liferay", include_str!("../../../rules/cve/liferay.yaml")),
+    ("litellm", include_str!("../../../rules/cve/litellm.yaml")),
+    ("magento", include_str!("../../../rules/cve/magento.yaml")),
     ("nextjs", include_str!("../../../rules/cve/nextjs.yaml")),
     ("spring", include_str!("../../../rules/cve/spring.yaml")),
     ("strapi", include_str!("../../../rules/cve/strapi.yaml")),

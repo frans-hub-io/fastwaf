@@ -1,5 +1,12 @@
 # Release notes
 
+## Unreleased
+
+- **More CVE packs.** New packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay and
+  LiteLLM, and new rules for Strapi, Next.js, WordPress and Drupal, all for vulnerabilities that are exploited in the
+  wild. They are on by default; `nextjs-0005` and `litellm-0002` only log. See
+  [Shipped packs](concepts/cve-packs.md#shipped-packs).
+
 ## 0.5.1
 
 Published as `docker.io/franshub/fastwaf:0.5.1` and `ghcr.io/frans-hub-io/fastwaf:0.5.1` for `linux/amd64` and `linux/arm64`;

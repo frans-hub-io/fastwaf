@@ -57,6 +57,22 @@ attack:
     request: "GET /core/%69nstall.php"
   - rule: drupal-0003
     request: "GET /core//install.php/"
+  - rule: drupal-0003
+    request: "GET /core/install.php?langcode=en&profile=minimal"
+  - rule: drupal-0004
+    request: "GET /jsonapi/node/article?filter[uid.meta.drupal_internal__target_id.entity.name]=sample"
+  - rule: drupal-0004
+    request: "GET /jsonapi/node/article?filter%5Buid.meta.drupal_internal__target_id%2Eentity%2Ename%5D%5Bvalue%5D=sample"
+  - rule: drupal-0004
+    request: "GET /jsonapi/node/article?filter[a][condition][path]=uid.meta.drupal_internal__target_id.entity.name&filter[a][condition][value]=sample"
+  - rule: drupal-0004
+    request: "GET /en/jsonapi/node/article?filter[a][path]=field_tags.0.meta.drupal_internal__target_id.entity.name&filter[a][value]=b"
+  - rule: drupal-0004
+    request: "GET /jsonapi/node/article?sort=-uid.meta.drupal_internal__target_id.entity.name"
+  - rule: drupal-0004
+    request: "GET /jsonapi/node/article?sort[a][path]=uid.meta.drupal_internal__target_id.entity.name"
+  - rule: drupal-0004
+    request: "GET /api/node/article?fi%6Cter[field_part.target_revision_id.entity:paragraph.title]=a"
 legitimate:
   - "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][0]=a&filter[t][condition][value][1]=b"
   - "GET /jsonapi/node/article?filter[t][condition][path]=title&filter[t][condition][operator]=IN&filter[t][condition][value][]=a&filter[t][condition][value][]=b"
@@ -88,3 +104,13 @@ legitimate:
   - "GET /update.php"
   - "GET /core/install.php.txt"
   - "GET /user/login?destination=/core/install.php"
+  - "GET /jsonapi/node/article?filter[uid.meta.drupal_internal__target_id]=1"
+  - "GET /jsonapi/node/article?filter[a][condition][path]=field_tags.meta.drupal_internal__target_id&filter[a][condition][operator]=IN&filter[a][condition][value][1]=3"
+  - "GET /jsonapi/node/article?sort=-uid.meta.drupal_internal__target_id,title"
+  - "GET /jsonapi/node/article?filter[uid.entity.name]=ada&filter[field_tags.entity:taxonomy_term.name]=news"
+  - "GET /jsonapi/node/article?filter[title]=target_id.entity%20explained"
+  - "GET /reports?filter[campaign.target_id]=7&sort=campaign.target_id"
+  - "GET /reports?q=a.target_id.entity"
+  - "GET /reports?sort=campaign.target_id.desc"
+  - "GET /reports?filter[campaign.target_id.eq]=7"
+  - "GET /reports?filter[campaign.target_id.entity_name]=a"

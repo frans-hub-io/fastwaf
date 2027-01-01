@@ -46,6 +46,18 @@ attack:
     request: "GET /api/articles?filters%5BupdatedBy%5D%5Bregistration_token%5D%5B%24eq%5D=a"
   - rule: strapi-0002
     request: "GET /api/articles?filters[author][createdBy][roles][code][$eq]=strapi-super-admin"
+  - rule: strapi-0003
+    request: "GET /admin/users?filters[resetPasswordToken][$startsWith]=a"
+  - rule: strapi-0003
+    request: "GET /admin/users?page=1&filters[$and][0][password][$startsWith]=a"
+  - rule: strapi-0003
+    request: "GET /content-manager/collection-types/plugin::users-permissions.user?filters[$or][0][password][$gte]=a"
+  - rule: strapi-0003
+    request: "GET /admin/users?filters%5Breset_password_token%5D%5B%24contains%5D=a"
+  - rule: strapi-0003
+    request: "GET /admin/users?f%69lters[PASSWORD]x[$lt]=a"
+  - rule: strapi-0003
+    request: "GET /api/articles?filters[author][password][$startsWith]=a"
 legitimate:
   - "GET /api/articles"
   - "GET /api/articles?filters[title][$contains]=hello"
@@ -66,3 +78,9 @@ legitimate:
   - "GET /api/users?where[createdBy]=5"
   - "GET /api/orders?filter[where][updatedBy][inq][0]=7"
   - "POST /api/articles"
+  - "GET /admin/users?page=1&pageSize=10&sort=firstname:ASC&filters[$and][0][email][$contains]=ada"
+  - "GET /content-manager/collection-types/plugin::users-permissions.user?filters[$and][0][username][$startsWith]=a"
+  - "GET /api/articles?filters[title][$contains]=password"
+  - "GET /api/articles?filters[password_policy][$eq]=strict"
+  - "GET /help?filters[password]=expired"
+  - "POST /admin/forgot-password"

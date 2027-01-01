@@ -294,10 +294,25 @@ cvePacks:
   source: builtin
   default: true
   packs:
+    atlassian:
+      enabled: true
+      action: Block
     drupal:
       enabled: true
       action: Block
+    geoserver:
+      enabled: true
+      action: Block
     gitlab:
+      enabled: true
+      action: Block
+    liferay:
+      enabled: true
+      action: Block
+    litellm:
+      enabled: true
+      action: Block
+    magento:
       enabled: true
       action: Block
     nextjs:

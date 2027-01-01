@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: VirtualPatchPack
 metadata:
   name: drupal
-  version: 2026.12.0
+  version: 2027.1.0
   product: Drupal core
   source: "FastWAF CVE rule pack (Apache-2.0)"
 rules:
@@ -33,12 +33,23 @@ rules:
     tags: [attack-cve, product/drupal]
   - id: drupal-0003
     description: "Request to the Drupal installer (core/install.php); on an installed site the installer can be used to attempt a reinstall. Blocks fresh installations behind the gateway too: turn this rule off with virtualPatchOverrides.disabledRules while installing"
-    advisories: [CVE-2026-132165, SA-CORE-2026-017]
-    affects: "Drupal core before 10.6.22, 11.0.0 to 11.3.21, 11.4.0 to 11.4.12"
+    advisories: [CVE-2026-132165, SA-CORE-2026-017, CVE-2026-136716, SA-CORE-2026-019]
+    affects: "Drupal core before 10.6.23, 11.0.0 to 11.3.22, 11.4.0 to 11.4.13"
     reviewBy: "2027-06-30"
     severity: critical
     targets: [path.normalized]
     transforms: [lowercase]
     match:
       rx: '/core/install\.php(?:[/;]|$)'
+    tags: [attack-cve, product/drupal]
+  - id: drupal-0004
+    description: "JSON:API filter or sort path that goes on to the referenced entity after the target_id or target_revision_id column of a reference; the column is always the last part of a legitimate path, and the fixed resolver refuses anything after it"
+    advisories: [CVE-2026-154269, SA-CORE-2026-020]
+    affects: "Drupal core before 10.6.24, 11.0.0 to 11.4.14, 11.5.0, 12.0.0, with the JSON:API module"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.raw]
+    transforms: [urlDecodeUni, lowercase]
+    match:
+      rx: '(?:^|&)[ ]*(?:filter\[[^&=]*?|filter\[[^&=]*\]\[path\]=[^&]*?|sort(?:\[[^&=]*)?=[^&]*?)(?:drupal_internal__|\.)target_(?:revision_)?id\.entity[:.]'
     tags: [attack-cve, product/drupal]

@@ -481,6 +481,20 @@ rules:
       - Markdown inline code (`npm install`, `id`), chat and comment fields that support Markdown.
     tuning:
       - Exclude the rule for Markdown fields; the rule is paranoia level 2.
+  - id: atlassian-0001
+    summary: >-
+      Blocks a request path with a dot-dot sequence next to a double colon. Atlassian products read :: as a path
+      separator in their web resource download routes. The pattern follows the filter that Atlassian published for
+      proxies.
+    danger: >-
+      Critical: without authentication, a client can read files of the web application directory whose path it
+      knows. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: paths with :: (package names, C++ or Rust identifiers) do not put two dots next to it.
+    tuning:
+      - >-
+        Upgrade the Atlassian product to a fixed release (see affects), then turn the rule off.
   - id: drupal-0001
     summary: >-
       Blocks a JSON:API filter whose condition value is an array with a non-numeric key
@@ -512,8 +526,8 @@ rules:
   - id: drupal-0003
     summary: >-
       Blocks every request to the Drupal installer, core/install.php. On an installed site the installer can, under
-      the conditions in SA-CORE-2026-017, be used to attempt a reinstall. The rule also blocks a fresh installation
-      behind the gateway.
+      the conditions in SA-CORE-2026-017 and SA-CORE-2026-019, be used to attempt a reinstall. The rule also blocks a
+      fresh installation behind the gateway.
     danger: >-
       A reinstall would hand the site to the attacker (a new administrator account) and can destroy its content.
     falsePositives:
@@ -521,6 +535,62 @@ rules:
     tuning:
       - Turn the rule off with virtualPatchOverrides.disabledRules while installing, then turn it back on.
       - Upgrade Drupal core to a fixed release.
+  - id: drupal-0004
+    summary: >-
+      Blocks a JSON:API filter or sort path that goes on to the referenced entity after the target_id or
+      target_revision_id column of a reference. That column is always the last part of a legitimate path, and the
+      fixed resolver refuses anything after it.
+    danger: >-
+      Critical (Drupal risk level): an anonymous visitor can learn values that the site restricts. Exploited in the
+      wild.
+    falsePositives:
+      - >-
+        None expected: such a path never worked as documented.
+    tuning:
+      - >-
+        Upgrade Drupal core to a fixed release (see affects), then turn the rule off. Sites without the JSON:API
+        module are not affected.
+  - id: geoserver-0001
+    summary: >-
+      Blocks an OGC service request (WFS, WMS, WCS, WPS, CSW, WMTS or OWS route) whose service parameter, or the
+      service attribute of its XML body, is a service name with a prefix and a slash in front of it. The advisory
+      names this filter as the mitigation.
+    danger: >-
+      High: the prefix keeps GeoServer's service security rules from applying, so anonymous clients can call
+      operations reserved for administrators. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: clients send the bare service name. A client that sends a namespace URL as the service is not
+        matched.
+    tuning:
+      - >-
+        Upgrade GeoServer to a fixed release (see affects), then turn the rule off.
+  - id: geoserver-0002
+    summary: >-
+      Blocks an OGC service request whose feature identifier (the ID parameter of a stored query) holds a single
+      quote followed by a left angle bracket.
+    danger: >-
+      High: GeoServer before the fix puts the identifier into an XML document without escaping it, which lets an
+      anonymous client read files or reach internal addresses. Exploited in the wild.
+    falsePositives:
+      - >-
+        A stored query of your own whose parameter takes escaped XML text with single quotes.
+    tuning:
+      - >-
+        Upgrade GeoServer to a fixed release (see affects), then turn the rule off.
+  - id: geoserver-0003
+    summary: >-
+      Blocks an OGC service request that names the XInclude namespace in a parameter or in the XML body. The OGC
+      request schemas do not use XInclude.
+    danger: >-
+      High: before the fix, GeoServer resolves XInclude elements in stored queries, which discloses files of the
+      server and reaches internal addresses. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected from OGC clients.
+    tuning:
+      - >-
+        Upgrade GeoServer to a fixed release (see affects), then turn the rule off.
   - id: gitlab-0001
     summary: >-
       Blocks a client-sent parameter named file.path (query, form, multipart or JSON) on a GitLab /api/v4/ route.
@@ -534,6 +604,64 @@ rules:
         None expected: only Workhorse sets file.path, behind the gateway.
     tuning:
       - Upgrade GitLab to a fixed release (see affects), then turn the rule off.
+  - id: liferay-0001
+    summary: >-
+      Blocks a redirect parameter (redirect, FORWARD_URL, noSuchEntryRedirect and other names that end in redirect
+      or url) with an absolute URL whose host part holds the Unicode replacement character, also when an invalid
+      byte decodes to it. The fixed check refuses such a URL.
+    danger: >-
+      Medium: a link to the portal sends the visitor to a site of the attacker's choosing, which helps phishing.
+      Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: no valid host name contains the character. A damaged character in the path or query of a URL
+        does not match.
+    tuning:
+      - >-
+        Upgrade Liferay to a fixed release (see affects), then turn the rule off.
+  - id: litellm-0001
+    summary: >-
+      Blocks custom guardrail code, sent to a LiteLLM /guardrails route, that reads interpreter internals: code,
+      frame and traceback attributes, the method resolution order, or special attributes such as __globals__. The
+      sandbox of the fixed release refuses these names.
+    danger: >-
+      High: a client with access to the guardrails API can leave the sandbox and run code in the LiteLLM process.
+      Exploited in the wild.
+    falsePositives:
+      - >-
+        A guardrail that reads such an attribute for a harmless purpose; it stops working with the fixed release
+        too.
+    tuning:
+      - >-
+        Upgrade LiteLLM to a fixed release (see affects), then turn the rule off.
+  - id: litellm-0002
+    summary: >-
+      Logs every request that sends code to /guardrails/test_custom_code, the route that tests custom guardrail code.
+      It is shipped in count because the LiteLLM admin UI uses the route.
+    danger: >-
+      High: before the fix, code sent to this route can leave its sandbox. Exploited in the wild.
+    falsePositives:
+      - >-
+        Every test of a custom guardrail in the admin UI matches.
+    tuning:
+      - >-
+        Where nobody tests guardrails through the gateway, make the rule block by referencing a copy of the pack
+        with stage: block on it.
+  - id: magento-0001
+    summary: >-
+      Blocks a cart item whose custom option embeds a file (file_info) with a name that ends in an extension a web
+      server or browser can execute, such as php, phtml, phar or html. The option accepts images, and the list
+      follows the protected extensions of Magento.
+    danger: >-
+      Critical: without authentication, a client can store an executable file in the media directory, which leads to
+      code execution or to scripts in the store's pages, depending on the web server. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: the REST API accepts only images in this field.
+    tuning:
+      - >-
+        Upgrade Magento or Adobe Commerce to a fixed release (see affects), then turn the rule off. Also deny web
+        access to the custom_options upload directory.
   - id: nextjs-0001
     summary: >-
       Blocks a React Server Components reply payload (the body of a Server Function or Server Action call) with a
@@ -577,6 +705,39 @@ rules:
         Where no legitimate request matches, make it block by referencing a copy of the pack with stage: block on
         this rule from your own ConfigMap.
       - Upgrade Next.js to a fixed release.
+  - id: nextjs-0004
+    summary: >-
+      Blocks an x-middleware-subrequest header that names five or more middleware passes. Next.js writes this
+      header itself on requests that its middleware makes.
+    danger: >-
+      Critical: with the header, a client skips the middleware of the application, and with it the authorization
+      checks that run there. Exploited in the wild.
+    falsePositives:
+      - >-
+        An application whose middleware requests its own pages through the gateway, and runs again on each of them,
+        five levels deep.
+    tuning:
+      - >-
+        Exclude the middleware's own requests from its matcher.
+      - >-
+        Upgrade Next.js to a fixed release (see affects), then turn the rule off.
+  - id: nextjs-0005
+    summary: >-
+      Logs every request with an x-middleware-subrequest header. It is shipped in count because the middleware of a
+      Next.js application sends the header on its own requests, and these can pass the same gateway.
+    danger: >-
+      Critical: with the header, a client skips the middleware of the application, and with it the authorization
+      checks that run there. Exploited in the wild.
+    falsePositives:
+      - >-
+        Requests that the middleware of a Next.js application makes through the gateway.
+    tuning:
+      - >-
+        Next.js advises to keep external requests with this header away from the application. Where no middleware
+        sends requests through the gateway, make the rule block by referencing a copy of the pack with stage: block
+        on it.
+      - >-
+        Upgrade Next.js to a fixed release (see affects).
   - id: spring-0001
     summary: >-
       Logs a request path segment that starts with a URL or Spring resource prefix (classpath:, file:, jar:, http:
@@ -632,6 +793,19 @@ rules:
         None expected: public front ends do not filter by private admin-user fields.
     tuning:
       - Upgrade @strapi/strapi to 5.37.0 or later, then turn the rule off.
+  - id: strapi-0003
+    summary: >-
+      Blocks filters that compare a password or password reset token field with a Strapi operator ($startsWith, $gt
+      and similar), at any nesting.
+    danger: >-
+      High: the answers tell a client, character by character, the password hashes and reset tokens of users and
+      administrators. Exploited in the wild.
+    falsePositives:
+      - >-
+        A content type of your own with a field named password that clients filter with operators.
+    tuning:
+      - >-
+        Upgrade Strapi to a fixed release (see affects), then turn the rule off.
   - id: wordpress-0001
     summary: >-
       Blocks the query or form variable pagename when it carries a dot-dot sequence once WordPress decodes it
@@ -668,6 +842,19 @@ rules:
       - None expected from WordPress clients.
     tuning:
       - Upgrade WordPress to a fixed release.
+  - id: wordpress-0004
+    summary: >-
+      Blocks a request for a file inside the staging directory of a core update: anything below
+      wp-content/upgrade/<package>/, or a PHP file of the staged copy under another content directory.
+    danger: >-
+      High: while an update runs, an anonymous client can reach the installer of the staged copy and take over the
+      site. Exploited in the wild.
+    falsePositives:
+      - >-
+        None expected: WordPress never links to the directory.
+    tuning:
+      - >-
+        Upgrade WordPress to a fixed release (see affects), then turn the rule off.
 fixed:
   - id: "openapi:undefinedEndpoint"
     kind: openapi
