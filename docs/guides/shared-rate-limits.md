@@ -48,6 +48,9 @@ networkPolicy:
 The values apply to the shared data plane and to the proxies of FastWAF's own Gateways, also with
 `dataplane.enabled: false`. Without them `distributed: true` counts per pod and the policy status has a warning.
 
+The counter server decides shared limits: whoever can write to it can let requests through or have them refused. Protect it
+like the data plane: only the data-plane pods reach it, with TLS and a password of its own.
+
 ## When the server does not answer
 
 Each pod waits at most `timeoutMillis` (default 20) and then counts on its own until the server answers again. Requests

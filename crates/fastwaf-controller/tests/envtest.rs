@@ -26,7 +26,8 @@ use k8s_openapi::api::core::v1::ConfigMap;
 use kube::api::DeleteParams;
 use serde_json::{Value, json};
 use support::licensing::{
-    NOOP, NoopExtension, TestClock, TestEntitlements, TestUrlSource, UrlDocs, noop_registry,
+    NOOP, NoopExtension, RecordedUids, TestClock, TestEntitlements, TestUrlSource, UrlDocs,
+    noop_registry,
 };
 use support::*;
 
@@ -2416,6 +2417,7 @@ async fn envtest_suite() {
 
     x.stop().await;
     Box::pin(remote_sources(&e, &ee_sink, &clock)).await;
+    Box::pin(starts_while_the_api_fails(&e, &ee_sink, &clock)).await;
     ee_sink.stop(&c).await;
 }
 
@@ -2737,6 +2739,146 @@ async fn remote_sources(e: &Env, ee_sink: &Sink, clock: &TestClock) {
         }
     );
     x.stop().await;
+}
+
+/// A controller that starts while a read of the API fails: nothing changes until it works.
+async fn starts_while_the_api_fails(e: &Env, ee_sink: &Sink, clock: &TestClock) {
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    let docs: UrlDocs = Arc::new(Mutex::new(HashMap::from([(
+        ORDERS_URL.to_owned(),
+        Some(ORDERS_SPEC.as_bytes().to_vec()),
+    )])));
+    let errors = "fastwaf_controller_reconcile_total{kind=\"full\",result=\"error\"}";
+    let licensed = |status: &'static str, reason: &'static str| {
+        let c = &c;
+        async move {
+            wait_condition(
+                c,
+                "shop",
+                "orders-api",
+                "public-eg",
+                LICENSED,
+                status,
+                reason,
+            )
+            .await;
+        }
+    };
+
+    step!(
+        "a start at which the accepted settings cannot be listed changes nothing",
+        {
+            clock.set("2027-06-01T00:00:00Z");
+            let valid = TestEntitlements::license(
+                "lic-test-3",
+                &["openapi.remoteSources"],
+                "2030-01-01T00:00:00Z",
+            );
+            license_secret(e, Some(&valid)).await;
+            let setup = || ee_setup(Arc::new(TestEntitlements::default()), &docs, clock);
+            let x =
+                Controller::start_with(&cc, "ctl-ee-list", RouteAttachment::Manual, setup()).await;
+            gateway(e, "public-eg", "eg").await;
+            route(e, "orders", "public-eg", EG, &["main"], None).await;
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({})),
+            )
+            .await;
+            licensed("True", "Licensed").await;
+            let served = eventually("the source is served", || async {
+                let (digest, ir, _, _) = sink_route_policy(ee_sink, "orders")?;
+                ir.api.is_some().then_some(digest)
+            })
+            .await;
+            let name = format!(
+                "fastwaf-ee-accepted-{}",
+                policy_uid(e, "shop", "orders-api").await
+            );
+            eventually("the settings are stored", || config_map(e, &name)).await;
+            license_secret(e, Some(b"{not a license")).await;
+            licensed("False", "LicenseInvalid").await;
+            x.stop().await;
+
+            let api = Flaky::start(&cc, "accepted-subset").await;
+            let x = Controller::start_with(
+                &api.client,
+                "ctl-ee-list2",
+                RouteAttachment::Manual,
+                setup(),
+            )
+            .await;
+            fwp(
+                e,
+                "shop",
+                "orders-api",
+                route_target("orders"),
+                orders_remote(json!({"bodyLimits": {"maxBodyBytes": "3Mi"}})),
+            )
+            .await;
+            api.failures(3).await;
+            assert!(x.metric(errors).await >= 2.0);
+            let (digest, _, _, _) = sink_route_policy(ee_sink, "orders").unwrap();
+            assert_eq!(digest, served, "nothing is published");
+            assert!(config_map(e, &name).await.is_some());
+
+            api.repair();
+            eventually("the change is served with the source", || async {
+                let (_, ir, _, _) = sink_route_policy(ee_sink, "orders")?;
+                (ir.body.max_body_bytes == 3 * 1024 * 1024 && ir.api.is_some()).then_some(())
+            })
+            .await;
+            assert!(config_map(e, &name).await.is_some());
+            x.stop().await;
+        }
+    );
+
+    step!(
+        "the UID of the cluster is asked for until it is known, and the license ends meanwhile",
+        {
+            let valid = TestEntitlements::license(
+                "lic-test-4",
+                &["openapi.remoteSources"],
+                "2028-01-01T00:00:00Z",
+            );
+            license_secret(e, Some(&valid)).await;
+            let ent = Arc::new(RecordedUids::default());
+            let api = Flaky::start(&cc, "/api/v1/namespaces/kube-system").await;
+            let x = Controller::start_with(
+                &api.client,
+                "ctl-ee-uid",
+                RouteAttachment::Manual,
+                Setup {
+                    entitlements: ent.clone(),
+                    license_state: None,
+                    ..ee_setup(Arc::new(TestEntitlements::default()), &docs, clock)
+                },
+            )
+            .await;
+            licensed("True", "Licensed").await;
+            api.failures(2).await;
+            clock.set("2028-02-01T00:00:00Z");
+            licensed("False", "LicenseExpired").await;
+            assert!(ent.uids.lock().unwrap().iter().all(String::is_empty));
+
+            api.repair();
+            let uid = get(&c, "v1", "Namespace", "", "kube-system")
+                .await
+                .and_then(|n| n.metadata.uid)
+                .unwrap();
+            eventually("the UID reaches the license check", || async {
+                (ent.uids.lock().unwrap().last() == Some(&uid)).then_some(())
+            })
+            .await;
+            cleanup(e).await;
+            license_secret(e, None).await;
+            x.stop().await;
+        }
+    );
 }
 
 /// A controller with `watchNamespaces` under the namespaced RBAC: glue in the watched

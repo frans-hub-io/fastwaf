@@ -744,9 +744,6 @@ impl Ctl {
                 }
                 Err(e) => {
                     tracing::warn!(error = %short_error(&e), "reading the cluster UID failed; retrying on the next pass");
-                    if let Some(prev) = &self.entitlement {
-                        return prev.clone();
-                    }
                 }
             }
         }

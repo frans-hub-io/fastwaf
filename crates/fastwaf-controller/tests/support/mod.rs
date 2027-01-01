@@ -570,6 +570,73 @@ impl Sink {
     }
 }
 
+/// A client of the same user whose requests can be made to fail.
+pub struct Flaky {
+    pub client: Client,
+    /// `GET` requests whose path and query contain this text are answered with 500.
+    pub failing: Arc<Mutex<Option<&'static str>>>,
+    /// How many were.
+    pub failed: Arc<std::sync::atomic::AtomicUsize>,
+    server: JoinHandle<()>,
+}
+
+impl Drop for Flaky {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+impl Flaky {
+    pub async fn start(upstream: &Client, failing: &'static str) -> Flaky {
+        let failing = Arc::new(Mutex::new(Some(failing)));
+        let failed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (up, f, n) = (upstream.clone(), Arc::clone(&failing), Arc::clone(&failed));
+        let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+            let (up, f, n) = (up.clone(), Arc::clone(&f), Arc::clone(&n));
+            async move {
+                let (mut head, body) = req.into_parts();
+                let fails = f.lock().unwrap().is_some_and(|t| {
+                    head.method == axum::http::Method::GET && head.uri.to_string().contains(t)
+                });
+                if fails {
+                    n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    return Err(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                }
+                head.headers.remove(axum::http::header::HOST);
+                let body = axum::body::to_bytes(body, 16 << 20).await.unwrap();
+                let req = axum::http::Request::from_parts(head, body.to_vec().into());
+                up.send(req)
+                    .await
+                    .map(|r| r.map(axum::body::Body::new))
+                    .map_err(|_| axum::http::StatusCode::BAD_GATEWAY)
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        Flaky {
+            client: Client::try_from(Config::new(url.parse().unwrap())).unwrap(),
+            failing,
+            failed,
+            server,
+        }
+    }
+
+    /// Waits until `n` requests have failed.
+    pub async fn failures(&self, n: usize) {
+        eventually("requests that fail", || async {
+            (self.failed.load(std::sync::atomic::Ordering::Relaxed) >= n).then_some(())
+        })
+        .await;
+    }
+
+    pub fn repair(&self) {
+        *self.failing.lock().unwrap() = None;
+    }
+}
+
 /// A controller instance running in this process.
 pub struct Controller {
     pub name: String,

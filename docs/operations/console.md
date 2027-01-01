@@ -379,11 +379,23 @@ Namespace scopes apply only to the hub's own cluster.
   way, and *Discovery* leaves addresses out. With `console.events.clientIp: truncated` the full address is not stored in
   any of these texts.
 - **Data from the pods.** What the console reads from one data-plane pod is bounded in size and in rate. An event above
-  512 KiB is left out. A pod that sends far more than its share is read more slowly; when its data goes over a hard
-  limit, the console closes the connection to this pod, tries again after five minutes and says so in the log and in
-  `fastwaf_console_ingest_over_limit_total`. Other pods are not affected.
-- **Sign-in.** One address may start 30 sign-ins at once and one more each second; above that it gets `429`. Behind a
-  Gateway the address is the last one in `X-Forwarded-For`.
+  512 KiB is left out. A pod that sends far more than its share, or has a very long backlog, is read more slowly. When its
+  data goes over a hard limit, the console closes the connection to this pod, tries again after five minutes and says so in
+  the log and in `fastwaf_console_ingest_over_limit_total`. Key names of one pod may take 64 MiB; the counts of names
+  beyond that are stored under `(overflow)`. Other pods are not affected.
+- **Sign-in.** Starting a sign-in stores nothing in the console, so there is no limit on it. When the identity provider sends
+  a person back, each replica asks it for at most 64 tokens at once, at most 32 of them for one connection address; others
+  wait up to 10 seconds. Behind a Gateway every client has the connection address of the Gateway. Name the addresses of the
+  Gateway pods and of every other proxy in front of them, so that each client has turns of its own (8 at once) and the audit
+  log has its address. List all of these proxies or none: with a part of them, everybody behind the others counts as one
+  client. Only list proxies that set or extend `X-Forwarded-For`:
+
+  ```yaml
+  console:
+    config:
+      listen:
+        trustedProxies: [198.51.100.0/24]
+  ```
 - **Live traffic.** The page *Live traffic* shows every request as it is decided, allowed ones included, like
   [`fastwaf watch`](watch.md), and needs `events:read`. Client addresses are masked without `events:client-ip`. Nothing
   is stored. While somebody watches, each console replica with viewers keeps one stream to every data-plane pod; the page
