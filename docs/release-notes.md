@@ -24,8 +24,11 @@ The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) 
 
 No object changes. Some requests that passed before can be refused now:
 
-- **Files as the whole body without a declared type.** List the type in `bodyLimits.allowedContentTypes`; see
-  [Binary uploads](concepts/pipeline.md#binary-uploads). Files in forms are not affected.
+- **Files as the whole body without a declared type**, in `Strict`. Text inside a file (archive, document, image, font,
+  program) is inspected to its end now. In `EnforceKnown` what is found only there is recorded with the keyword
+  `undeclaredFile` and does not refuse the request; in `Strict` it counts. List the type in `bodyLimits.allowedContentTypes`,
+  or use `Strict` where no route takes files. Other data without a declared type is inspected to its end in every mode, and
+  can be refused. See [Binary uploads](concepts/pipeline.md#binary-uploads). Files in forms are not affected.
 - **gRPC types on an `HTTPRoute`** add a score of 3 unless they are listed.
 - **Very large bodies of text**, compressed ones most of all, when their inspection takes longer than the
   [budget or the message deadline](concepts/pipeline.md#budgets). The audit log says

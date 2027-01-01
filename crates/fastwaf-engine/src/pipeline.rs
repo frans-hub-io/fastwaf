@@ -339,6 +339,11 @@ fn is_syntax_error(kind: JsonErrorKind) -> bool {
 /// bodies: the request is decided on its head, and a request that is not blocked gets the
 /// decision `log`. The same code as `fastwaf_core::AuditNote::BODY_NOT_DELIVERED`.
 pub const BODY_NOT_DELIVERED: &str = "body.notDelivered";
+/// Keyword of a finding in the text of a body that is one whole file of a type the policy does not
+/// list ([`Transaction::file_signatures`]).
+const UNDECLARED_FILE: &str = "undeclaredFile";
+/// Code of the finding for such a file when the time for its text ended before the text did.
+const FILE_UNFINISHED: &str = "body.undeclaredFileUnfinished";
 /// Code of the finding for a body `Content-Type` outside `body.allowedContentTypes`.
 const CT_NOT_ALLOWED: &str = "body.contentTypeNotAllowed";
 /// Violation keyword of a parameter that is not an array and is sent more than once.
@@ -876,6 +881,8 @@ pub struct Transaction {
     multipart_filenames: Vec<(String, String)>,
     multipart_headers: Vec<(String, String)>,
     body_text: Vec<(String, Vec<u8>)>,
+    /// Text inside a body that is one whole file ([`Transaction::file_signatures`]).
+    file_text: Vec<(String, Vec<u8>)>,
     body_raw: Option<Vec<u8>>,
     body_copy: Option<Vec<u8>>,
     body_media: Option<MediaType>,
@@ -1015,6 +1022,7 @@ impl Transaction {
             multipart_filenames: Vec::new(),
             multipart_headers: Vec::new(),
             body_text: Vec::new(),
+            file_text: Vec::new(),
             body_raw: None,
             body_copy: None,
             body_media: None,
@@ -2109,8 +2117,109 @@ impl Transaction {
             self.eval_error(&e);
             return;
         }
+        self.file_signatures(&policy, skip_sigs);
+        if self.hard.is_some() || self.failure.is_some() {
+            return;
+        }
         if !skip_sigs {
             self.body_detectors(&policy);
+        }
+    }
+
+    /// The rules on the text inside a body that is one whole file of a type the policy does not
+    /// list. `Strict` counts their findings; the other modes record them with score 0, because
+    /// honest files have such text. This comes after all other fields, so that a match here hides
+    /// none there; a rule that matched there is not reported again. Outside `Strict` half of the
+    /// time that is left is for this, and a file that needs more is logged and not refused.
+    fn file_signatures(&mut self, policy: &CompiledPolicy, skip_sigs: bool) {
+        let text = std::mem::take(&mut self.file_text);
+        if text.is_empty() {
+            return;
+        }
+        let strict = self.mode == Mode::Strict;
+        let pairs: Vec<Pair<'_>> = text
+            .iter()
+            .map(|(n, v)| Pair::new(n.as_bytes(), v))
+            .collect();
+        let fields = RequestFields {
+            body_free_text: &pairs,
+            ..RequestFields::default()
+        };
+        let mut budget = if strict {
+            std::mem::replace(&mut self.budget, ScanBudget::unlimited())
+        } else {
+            self.half_budget()
+        };
+        let live = live_exclusions(policy, self.matched_operation(), self.path.as_ref());
+        let mut patched = (Findings::new(), Ok(()));
+        if let Some((set, sel)) = policy.patches.parts() {
+            let sel = self.patch_selection.as_ref().unwrap_or(sel);
+            let judge = live.as_ref().map(|live| PatchExclusions {
+                live,
+                patches: &policy.patches,
+            });
+            let judge = judge.as_ref().map(|j| j as &dyn FieldExclusions);
+            patched = eval_rules(set, sel, &fields, judge, &mut self.patch_state, &mut budget);
+        }
+        let mut signed = (Findings::new(), Ok(()));
+        if !skip_sigs
+            && patched.1.is_ok()
+            && let (Some(set), Some(sel)) =
+                (policy.signatures.rule_set(), policy.signatures.selection())
+        {
+            let judge = live.as_ref().map(|l| l as &dyn FieldExclusions);
+            signed = eval_rules(set, sel, &fields, judge, &mut self.sig_state, &mut budget);
+        }
+        let (mut all, blocked) = patch_findings(policy, patched.0);
+        all.extend(signed.0.into_vec());
+        for f in &mut all {
+            f.keyword = Some(UNDECLARED_FILE.to_owned());
+        }
+        let ended = patched.1.and(signed.1);
+        if strict {
+            self.budget = budget;
+            self.findings.extend(all);
+            if blocked {
+                let status = policy.ir.block_response.status;
+                self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");
+            } else if let Err(e) = ended {
+                self.eval_error(&e);
+            }
+            return;
+        }
+        if ended.is_err() {
+            all.push(issue_finding(FILE_UNFINISHED, Location::Body, ""));
+        }
+        for f in &mut all {
+            f.score = 0;
+            f.counted = false;
+        }
+        self.findings.extend(all);
+        self.charge_scan(&budget);
+    }
+
+    /// A budget with half of the time that is left.
+    fn half_budget(&self) -> ScanBudget {
+        let used = self.budget.segment_cpu().unwrap_or_default();
+        let cpu = self.cpu_budget.saturating_sub(self.cpu_spent + used) / 2;
+        let now = Instant::now();
+        let wall = self
+            .call_started
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        let wall = self.wall_ceiling.saturating_sub(self.wall_spent + wall) / 2;
+        let ms = u64::try_from(cpu.as_millis()).unwrap_or(u64::MAX);
+        ScanBudget::from_cpu_budget_ms(ms)
+            .with_cancel(self.cancel.clone())
+            .with_segment(now, thread_cpu_time(), cpu, wall)
+    }
+
+    /// Charges what a scan with a budget of its own did.
+    fn charge_scan(&mut self, scan: &ScanBudget) {
+        let (bytes, calls) = (scan.bytes_scanned(), scan.regex_calls());
+        if self.budget.charge(bytes, calls).is_err() {
+            self.set_failure(Reason::BudgetExceeded, self.budget_detail());
+        } else {
+            self.out_of_time();
         }
     }
 
@@ -3660,11 +3769,14 @@ impl Transaction {
         if whole && !found.readings.iter().any(|t| t == buf) {
             found.readings.insert(0, buf.to_vec());
         }
-        for text in found.readings.into_iter().filter(|t| !t.is_empty()) {
-            let unescaped = crate::json::unescaped(&text);
-            self.body_text.push((name.to_owned(), text));
-            if let Some(u) = unescaped {
-                self.body_text.push((name.to_owned(), u));
+        for (texts, to) in [
+            (found.readings, &mut self.body_text),
+            (found.file, &mut self.file_text),
+        ] {
+            for text in texts.into_iter().filter(|t| !t.is_empty()) {
+                let unescaped = crate::json::unescaped(&text);
+                to.push((name.to_owned(), text));
+                to.extend(unescaped.map(|u| (name.to_owned(), u)));
             }
         }
         let strings = found.strings.into_iter().map(|s| (name.to_owned(), s));

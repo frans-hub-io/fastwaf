@@ -116,7 +116,8 @@ pub struct Finding {
     /// Violation class (openapi).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub class: Option<ViolationClass>,
-    /// Failing schema keyword (openapi), e.g. `maxLength`.
+    /// Failing schema keyword (openapi), e.g. `maxLength`, or what is special about the finding,
+    /// e.g. `undeclaredFile`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyword: Option<String>,
     /// Score contribution.

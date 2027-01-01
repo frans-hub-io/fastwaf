@@ -73,9 +73,11 @@ requests that passed before can be refused now; see [Upgrading from 0.5.0](docs/
   invalid UTF-8. A body that is one JSON document is inspected field by field whatever its type, also in UTF-16 and UTF-32.
   Of a Protocol Buffers message each string is inspected on its own, like the values of a JSON object. A body that looks
   like binary data is inspected to its end as well, in parts: form fields, strings of JSON, and runs of text too long for
-  chance. Form fields are decoded whatever the type. Some uploads of files as the whole body, without a type or with one
-  that is not allowed, can be refused now; list their type in `bodyLimits.allowedContentTypes`, and only the text at their
-  start is inspected. See [Binary uploads](docs/concepts/pipeline.md#binary-uploads).
+  chance. Form fields are decoded whatever the type. When the body is one whole file of a known format and its type is not
+  listed, what is found only in the text inside the file is recorded with score 0 and the keyword `undeclaredFile` in
+  `EnforceKnown`, and counts in `Strict`, which can refuse such files now: list their type in
+  `bodyLimits.allowedContentTypes`, and only the text at their start is inspected. See
+  [Binary uploads](docs/concepts/pipeline.md#binary-uploads).
 - `application/x-amz-json-*` is parsed as JSON; a body of this type that is not valid JSON is refused with 400.
 - A cookie whose name differs only in case from a cookie of the OpenAPI specification is inspected like every other cookie.
 - In `EnforceKnown`, a request whose path is that of an OpenAPI operation except for letter case, one `/` at the end, `;`
