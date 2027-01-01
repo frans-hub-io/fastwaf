@@ -1141,3 +1141,69 @@ async fn a_dropped_request_ends_its_evaluation() {
     task.abort();
     until_metric(&shared, "fastwaf_eval_in_flight 0").await;
 }
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut e, data).expect("gzip");
+    e.finish().expect("gzip")
+}
+
+/// However a body arrives, its evaluation ends at the deadline and is in the audit log. Where it
+/// can be long, the only thread of the runtime stays free for others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn every_kind_of_body_ends_at_the_deadline() {
+    let json = |len: usize| format!("{{\"c\":\"{}\"}}", mixed(len)).into_bytes();
+    let long = json(300 * 1024);
+    let packed = gzip(&long);
+    assert!(packed.len() < BLOCKING_THRESHOLD, "{}", packed.len());
+    let parts: Vec<Vec<u8>> = long.chunks(50 * 1024).map(<[u8]>::to_vec).collect();
+    let cases = [
+        ("compressed", "gzip", vec![packed], false, true),
+        ("in parts", "identity", parts.clone(), false, true),
+        ("ended by trailers", "identity", parts, true, true),
+        ("short", "identity", vec![json(60 * 1024)], false, false),
+    ];
+    for (name, coding, parts, trailers, free) in cases {
+        let (snap, p) = slow_snapshot();
+        let slow = snap.policy(&p.policy).cloned();
+        let clean = snap.policy(&p.specific).cloned();
+        let (shared, capture) = shared(evaluation_cfg(2, 64, 10_000), Some(snap));
+        let mut ex = real_on(&shared, slow);
+        let task = tokio::spawn(async move {
+            let mut h = json_headers();
+            h.push(b"content-encoding".to_vec(), coding.as_bytes().to_vec());
+            let mut step = ex.headers(&head(&h, b"/", false), far()).await;
+            let started = Instant::now();
+            let deadline = started + Duration::from_secs(1);
+            let count = parts.len();
+            for (i, part) in parts.into_iter().enumerate() {
+                assert!(matches!(step, Step::NeedBody), "{name}");
+                let end = i + 1 == count && !trailers;
+                step = ex.body(part, end, end, deadline).await;
+            }
+            if trailers {
+                step = ex.trailers(&HeaderList::new(), deadline).await;
+            }
+            let took = started.elapsed();
+            ex.finish(StreamEnd::Completed);
+            (step, took)
+        });
+        if free {
+            until_metric(&shared, "fastwaf_eval_in_flight 1").await;
+            let mut ex = real_on(&shared, clean);
+            let h = json_headers();
+            ex.headers(&head(&h, b"/", false), far()).await;
+            let step = ex.body(b"{\"a\":\"b\"}".to_vec(), true, true, far()).await;
+            assert!(matches!(step, Step::Done(v) if v.action == Action::Allow));
+            assert!(!task.is_finished(), "{name}: answered beside it");
+        }
+        let (step, took) = task.await.expect("join");
+        let Step::Done(v) = step else {
+            panic!("{name}: no verdict");
+        };
+        assert_eq!(v.reason, Reason::BudgetExceeded, "{name}");
+        assert!(took < Duration::from_secs(4), "{name}: {took:?}");
+        let events = capture.wait(1).await;
+        assert_eq!(events[0].decision.reason, Reason::BudgetExceeded, "{name}");
+    }
+}

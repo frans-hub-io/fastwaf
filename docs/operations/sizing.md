@@ -133,10 +133,10 @@ long field, and a multipart body with eight text parts. Use it for relative sizi
   once while no rule has matched; such bodies cost less than bodies of the same size with distinct values.
 - Long text without spaces, such as a file in base64 inside JSON or a form, costs the most: about 100 to 160 ms for 1 MiB
   with the CRS on a fast core, and two to three times that on a slow one. The CPU budget grows with the body
-  ([budgets](../concepts/pipeline.md#budgets)), but an evaluation also ends at the message deadline, 150 ms by default. If
-  you accept such bodies, raise `timeouts.messageTimeout` and, on slow cores, `timeouts.requestCpuBudget`, send files as
-  parts of a multipart form, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose bodies are validated
-  by an OpenAPI schema.
+  ([budgets](../concepts/pipeline.md#budgets)), but an evaluation also ends at the message deadline, 150 ms by default. A
+  body that compresses very well has less time than the same body sent without compression. If you accept such bodies,
+  raise `timeouts.messageTimeout` and, on slow cores, `timeouts.requestCpuBudget`, send files as parts of a multipart
+  form, lower `bodyLimits.maxBodyBytes`, or skip signatures on operations whose bodies are validated by an OpenAPI schema.
 
 To measure on your own hardware, run the ignored latency harness, which prints p50, p99 and throughput per input
 class and rule set:
@@ -149,8 +149,8 @@ cargo test --release -p fastwaf-engine --test latency -- --ignored --nocapture
 adds a per-section breakdown (transform chains, automaton scans, single rules, detectors).
 
 Scale data-plane replicas horizontally; they share nothing. The per-request CPU budget (`timeouts.requestCpuBudget`, default
-50 ms, and 10 ms more for each 64 KiB of body) bounds the worst case for any single request. It counts CPU time, so it does
-not depend on load.
+50 ms, and 10 ms more for each 64 KiB of body, up to the message deadline) bounds the worst case for any single request. It
+counts CPU time, so it does not depend on load.
 
 Each pod evaluates at most one request per CPU of its limit at a time (`dataplane.config.evaluation.maxConcurrent`,
 detected from the cgroup CPU quota) and queues the rest for up to `queueTimeoutMillis` (100 ms). Queueing keeps the
@@ -328,7 +328,7 @@ its cost with the base rules and under 1 % with the CRS. Run the latency harness
 | `limits.maxArgs` | 1000 (max 100000) | |
 | `limits.json.*` | depth 32, 1000 keys per object, 10000 array items, 1Mi per string | |
 | `limits.multipart.*` | 100 parts, 4Ki part headers, 255-byte filenames | |
-| `timeouts.messageTimeout` | 200ms (50ms to 5s) | written into the gateway glue |
+| `timeouts.messageTimeout` | 200ms (50ms to 5s) | written into the gateway glue; an evaluation ends at 75 % of it, on every gateway |
 | Streams per data-plane pod | 10000 (`grpc.maxStreams`) | more are refused with `RESOURCE_EXHAUSTED` and the gateway applies its fail mode |
 | Concurrent evaluations per pod | CPUs of the pod (`evaluation.maxConcurrent`) | the rest wait in a queue of 256 (`maxQueued`) for up to 100 ms (`queueTimeoutMillis`), then get `overloaded` |
 | OpenAPI sources per policy | 16 | |

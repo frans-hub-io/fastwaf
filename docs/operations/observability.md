@@ -118,7 +118,7 @@ groups:
 ```
 
 `fastwaf_eval_rejected_total` by `cause` tells why: `queue_full` and `queue_timeout` (no evaluation slot in time),
-`deadline` (the message deadline passed while the evaluation waited for CPU, typical under a tight CPU limit).
+`deadline` (the message deadline passed before the evaluation had its CPU time, typical under a tight CPU limit).
 A shorter, noisier variant fires on any shed request: `sum(increase(fastwaf_shed_total[5m])) > 0` without `for`.
 
 Add your own alerts for what is specific to you, for example a rise in

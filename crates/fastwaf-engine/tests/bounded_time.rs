@@ -61,8 +61,24 @@ fn run(
     body: &[u8],
     cancel: Option<Arc<AtomicBool>>,
 ) -> (Verdict, Transaction, Duration) {
+    run_with(policy, path, &[("content-type", media)], body, |tx| {
+        if let Some(c) = cancel {
+            tx.set_cancel(c);
+        }
+    })
+}
+
+fn run_with(
+    policy: &Arc<CompiledPolicy>,
+    path: &str,
+    fields: &[(&str, &str)],
+    body: &[u8],
+    prepare: impl FnOnce(&mut Transaction),
+) -> (Verdict, Transaction, Duration) {
     let mut headers = HeaderList::new();
-    headers.push("content-type", media.as_bytes().to_vec());
+    for (name, value) in fields {
+        headers.push((*name).to_owned(), value.as_bytes().to_vec());
+    }
     let head = RequestHead {
         method: b"POST",
         path_and_query: path.as_bytes(),
@@ -83,9 +99,7 @@ fn run(
             started: Instant::now(),
         },
     );
-    if let Some(c) = cancel {
-        tx.set_cancel(c);
-    }
+    prepare(&mut tx);
     let start = Instant::now();
     let mut step = tx.on_request_headers(&head);
     if matches!(step, Step::NeedBody) {
@@ -296,4 +310,62 @@ fn a_large_body_keeps_to_the_deadline_of_its_message() {
     let (v, _, took) = run(&p, "/", JSON, &body, Some(cancel));
     assert_eq!(v.reason, Reason::BudgetExceeded);
     assert!(took < SOON, "{took:?}");
+}
+
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut e, data).unwrap();
+    e.finish().unwrap()
+}
+
+/// The engine looks at the clock itself: no one has to stop it.
+#[test]
+fn an_evaluation_ends_at_its_deadline() {
+    let p = policy(&wide_rule(), |ir| {
+        ir.timeouts.request_cpu_budget_ms = 600_000;
+    });
+    let plain = value(&mixed(MIB - 1024));
+    let small = gzip(&plain);
+    let soon = Duration::from_millis(50);
+    for (coding, body) in [("identity", &plain), ("gzip", &small)] {
+        for (window, reason) in [
+            (soon, Reason::BudgetExceeded),
+            (Duration::from_secs(700), Reason::Overloaded),
+        ] {
+            let fields = [("content-type", JSON), ("content-encoding", coding)];
+            let (v, tx, took) = run_with(&p, "/", &fields, body, |tx| {
+                tx.set_deadline(Instant::now() + soon, window);
+            });
+            println!("{coding}: {took:?} {:?}", v.reason);
+            assert_eq!(v.reason, reason);
+            assert_eq!(tx.detail(), Some("budget.wallClock"));
+            assert!(took < SOON, "{took:?}");
+        }
+    }
+}
+
+/// What a body adds to the budget follows what was received, not only what it became.
+#[test]
+fn the_budget_grows_with_the_received_bytes() {
+    const BASE: u64 = 10_000;
+    let p = policy(
+        "  - id: \"one\"\n    family: custom\n    severity: critical\n    targets: [body.freeText]\n    transforms: []\n    match: {rx: \"never here\"}\n",
+        |ir| ir.timeouts.request_cpu_budget_ms = BASE,
+    );
+    let steps = |coding: &str, body: &[u8]| {
+        let fields = [("content-type", JSON), ("content-encoding", coding)];
+        let (v, tx, _) = run_with(&p, "/", &fields, body, |_| {});
+        assert_eq!(v.reason, Reason::Allowed);
+        (tx.cpu_budget().as_millis() as u64 - BASE) / (BASE / 5)
+    };
+    let counted = |sent: usize, body: &[u8]| ((sent * 4).min(body.len()) / (64 * 1024)) as u64;
+    let varied = value(&mixed(MIB - 1024));
+    let uniform = value(&(mixed(8 * 1024) + &"hello ".repeat(10_000)));
+    for (body, at_least, at_most) in [(varied, 5, 14), (uniform, 0, 2)] {
+        let packed = gzip(&body);
+        let expected = counted(packed.len(), &body);
+        assert!((at_least..=at_most).contains(&expected), "{expected}");
+        assert_eq!(steps("gzip", &packed), expected);
+        assert_eq!(steps("identity", &body), counted(body.len(), &body));
+    }
 }

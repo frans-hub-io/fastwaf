@@ -470,6 +470,33 @@ fn a_slow_pattern_of_a_documented_response_ends_at_the_budget() {
     assert!(t < Duration::from_secs(5), "{t:?}");
 }
 
+/// A check of a response ends at the deadline of its message by itself.
+#[test]
+fn a_slow_pattern_ends_at_the_deadline() {
+    let text = mixed(1024 * 1024 - 64);
+    let detect = pattern("[ab][a-z]{3000}[0-9]", 3002);
+    let ir = DlpIr {
+        rules: vec![rule("slow", detect, DlpActionIr::Log)],
+        leaks: None,
+    };
+    let p = policy(&registry(), vec![object(ids::RESPONSE_DLP, &ir)], |p| {
+        p.response = Some(ResponseIr::new(ResponseBodyMode::Buffered));
+        p.timeouts.request_cpu_budget_ms = 600_000;
+    });
+    let (mut tx, _) = request(&p, "GET", "/", &[], None);
+    tx.set_wall_ceiling(Duration::from_secs(600));
+    let started = Instant::now();
+    let window = Duration::from_millis(100);
+    tx.set_deadline(started + window, window);
+    let head = [("content-type", "text/plain")];
+    respond(&mut tx, 200, &head, &[text.as_bytes()]);
+    let v = tx.verdict().expect("verdict");
+    assert_eq!(v.reason, Reason::BudgetExceeded);
+    assert_eq!(tx.detail(), Some("response.budget"));
+    let t = started.elapsed();
+    assert!(t < Duration::from_secs(5), "{t:?}");
+}
+
 /// A check that nobody waits for any more ends, whatever its budget is.
 #[test]
 fn a_slow_pattern_ends_when_the_evaluation_is_cancelled() {

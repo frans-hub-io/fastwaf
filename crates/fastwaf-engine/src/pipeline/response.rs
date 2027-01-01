@@ -317,6 +317,11 @@ impl ResponseState {
         Ok((data, changed))
     }
 
+    /// Whether the body is compressed.
+    pub(super) fn coded(&self) -> bool {
+        self.decoder.is_some()
+    }
+
     /// Bytes kept until the next call.
     fn held(&self) -> u64 {
         let carried: usize = self.stages.iter().map(|s| s.carry.capacity()).sum();
@@ -504,6 +509,7 @@ impl Transaction {
         rest: Vec<u8>,
     ) -> Step {
         state.outcome = ResponseOutcome::Failed;
+        let reason = self.late_reason(reason);
         let undecodable = state.rewriting && state.coded && state.decoder.is_none();
         let v = if undecodable && self.enforcing() {
             self.forced_failure(reason)
@@ -948,7 +954,7 @@ impl Transaction {
         apply: bool,
     ) -> Result<Output, Stop> {
         if !state.streamed {
-            self.grow_budget(0, data.len() as u64);
+            self.grow_budget(0, super::growth(state.received, data.len() as u64));
         }
         let mut findings = Vec::new();
         let budget = std::mem::replace(&mut self.budget, ScanBudget::unlimited());

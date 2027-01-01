@@ -47,7 +47,7 @@ use crate::metrics::{
 };
 use crate::state::Shared;
 
-/// Body chunks at least this large run on the blocking pool under the message deadline.
+/// Bodies and messages at least this large are evaluated on the blocking pool.
 pub(crate) const BLOCKING_THRESHOLD: usize = 64 * 1024;
 /// Most `Step::Pending` rounds per phase call.
 const MAX_PENDING_ROUNDS: usize = 16;
@@ -119,6 +119,12 @@ pub trait Inspect: Phases + Send + 'static {
     fn set_capture(&mut self, _max_bytes: usize) {}
     /// A flag that ends the evaluation soon after it is set.
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
+    /// When the next call has to end, and the time from the arrival of its message until then.
+    fn set_deadline(&mut self, _deadline: Instant, _window: Duration) {}
+    /// Whether the body of the request or the response is compressed.
+    fn reads_coded_body(&self) -> bool {
+        false
+    }
     /// Whether the policy inspects the response of this request.
     fn wants_response(&self) -> bool {
         false
@@ -210,6 +216,12 @@ impl Inspect for Transaction {
     }
     fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
         Transaction::set_cancel(self, cancel);
+    }
+    fn set_deadline(&mut self, deadline: Instant, window: Duration) {
+        Transaction::set_deadline(self, deadline, window);
+    }
+    fn reads_coded_body(&self) -> bool {
+        Transaction::reads_coded_body(self)
     }
     fn wants_response(&self) -> bool {
         Transaction::wants_response(self)
@@ -378,6 +390,7 @@ pub struct Exchange {
     facts: Facts,
     waf_time: Duration,
     body_bytes: u64,
+    response_bytes: u64,
     message_timeout: Duration,
     gateway_decides: bool,
     otel: Option<Box<fastwaf_observe::RequestSpan>>,
@@ -580,6 +593,7 @@ impl Exchange {
             facts,
             waf_time: Duration::ZERO,
             body_bytes: 0,
+            response_bytes: 0,
             message_timeout: Duration::from_millis(ms.saturating_mul(3) / 4),
             gateway_decides: false,
             otel,
@@ -695,8 +709,51 @@ impl Exchange {
     fn decided(&mut self, step: Step) -> Step {
         if let Step::Done(v) = &step {
             self.verdict = Some(v.clone());
+            if v.reason == Reason::Overloaded {
+                self.count_late(v.reason);
+            }
         }
         step
+    }
+
+    /// Counts an evaluation that the message deadline ended.
+    fn count_late(&self, reason: Reason) {
+        let metrics = &self.shared.metrics;
+        if reason == Reason::Overloaded {
+            metrics
+                .shed
+                .get_or_create(&AdapterLabels {
+                    adapter: self.adapter.as_str(),
+                })
+                .inc();
+            metrics
+                .eval_rejected
+                .get_or_create(&CauseLabels {
+                    cause: labels::EVAL_DEADLINE,
+                })
+                .inc();
+        } else {
+            metrics
+                .internal_errors
+                .get_or_create(&KindLabels {
+                    kind: labels::INTERNAL_BUDGET,
+                })
+                .inc();
+        }
+    }
+
+    /// How long to wait for an evaluation that has to end at `deadline`: the engine looks at the
+    /// clock itself and then knows the reason, so this is for one that does not get to it.
+    fn patience(&self, deadline: Instant) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(deadline + self.message_timeout / 15)
+    }
+
+    /// Whether the next part of a body of `bytes` so far may be more work than a thread of the
+    /// runtime should do: it is long, compressed, or the last of a long body.
+    fn heavy(&self, len: usize, last: bool, bytes: u64) -> bool {
+        len >= BLOCKING_THRESHOLD
+            || (last && bytes >= BLOCKING_THRESHOLD as u64)
+            || matches!(&self.slot, Slot::Idle(tx) if tx.reads_coded_body())
     }
 
     fn panicked(&mut self) -> Step {
@@ -785,15 +842,19 @@ impl Exchange {
         if !matches!(self.slot, Slot::Idle(_)) {
             return Step::Continue;
         }
+        let window = deadline.saturating_duration_since(Instant::now());
         let Some(_slot) = self.admit(deadline).await else {
             return self.decided_step();
         };
-        self.run_sync(phase, f)
+        self.run_sync(phase, |tx| {
+            tx.set_deadline(deadline, window);
+            f(tx)
+        })
     }
 
-    /// Request headers; `deadline` bounds the wait for an evaluation slot. The safe request
-    /// context of the head is kept unless the request was decided here as an allow that
-    /// will not be recorded.
+    /// Request headers; `deadline` bounds the wait for an evaluation slot and the evaluation.
+    /// The safe request context of the head is kept unless the request was decided here as an
+    /// allow that will not be recorded.
     pub async fn headers(&mut self, head: &RequestHead<'_>, deadline: Instant) -> Step {
         let step = self
             .run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
@@ -830,13 +891,20 @@ impl Exchange {
         test_mode || sampled(&self.request_id, permille)
     }
 
-    /// Request trailers; `deadline` bounds the wait for an evaluation slot.
+    /// Request trailers; `deadline` bounds the wait for an evaluation slot and the evaluation.
     pub async fn trailers(&mut self, trailers: &HeaderList, deadline: Instant) -> Step {
-        let step = self
-            .run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
+        let step = if self.heavy(0, !self.reads_messages(), self.body_bytes) {
+            let trailers = trailers.clone();
+            self.run_pooled(labels::PHASE_REQUEST_BODY, deadline, move |tx| {
+                tx.on_request_trailers(&trailers)
+            })
+            .await
+        } else {
+            self.run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
                 tx.on_request_trailers(trailers)
             })
-            .await;
+            .await
+        };
         self.settle(step, deadline).await
     }
 
@@ -863,20 +931,21 @@ impl Exchange {
             if p.extends {
                 deadline = deadline.max(Instant::now() + self.message_timeout);
             }
-            step = self
-                .run_gated(labels::PHASE_REQUEST_HEADERS, deadline, |tx| {
-                    tx.resume(outcome)
-                })
-                .await;
+            let phase = labels::PHASE_REQUEST_HEADERS;
+            step = if self.heavy(0, true, self.body_bytes) {
+                self.run_pooled(phase, deadline, |tx| tx.resume(outcome))
+                    .await
+            } else {
+                self.run_gated(phase, deadline, |tx| tx.resume(outcome))
+                    .await
+            };
         }
         step
     }
 
     /// A request body chunk, evaluated while holding an evaluation slot (waiting for one at
-    /// most until the queue timeout or `deadline`). Large chunks run on the blocking pool;
-    /// when the message deadline passes first the request gets the failure mode with
-    /// [`Self::deadline_reason`] and the evaluation is told to end. It keeps its slot until it
-    /// has, so that late evaluations never add to the CPU and memory the slots allow.
+    /// most until the queue timeout or `deadline`). The engine ends the evaluation at the
+    /// deadline. Chunks that can be a lot of work run on the blocking pool.
     pub async fn body(
         &mut self,
         data: impl AsRef<[u8]> + Send + 'static,
@@ -886,18 +955,31 @@ impl Exchange {
     ) -> Step {
         let len = data.as_ref().len();
         self.body_bytes = self.body_bytes.saturating_add(len as u64);
-        if len < BLOCKING_THRESHOLD {
-            let step = self
-                .run_gated(labels::PHASE_REQUEST_BODY, deadline, |tx| {
-                    tx.on_request_body(BodyChunk {
-                        data: data.as_ref(),
-                        end_of_stream,
-                        last_delivery,
-                    })
-                })
-                .await;
-            return self.settle(step, deadline).await;
-        }
+        let last = (end_of_stream || last_delivery) && !self.reads_messages();
+        let call = move |tx: &mut dyn Inspect| {
+            tx.on_request_body(BodyChunk {
+                data: data.as_ref(),
+                end_of_stream,
+                last_delivery,
+            })
+        };
+        let phase = labels::PHASE_REQUEST_BODY;
+        let step = if self.heavy(len, last, self.body_bytes) {
+            self.run_pooled(phase, deadline, call).await
+        } else {
+            self.run_gated(phase, deadline, call).await
+        };
+        self.settle(step, deadline).await
+    }
+
+    /// [`Self::run_gated`] on the blocking pool. An evaluation that has not ended soon after the
+    /// deadline is told to end, and the request gets the failure mode with
+    /// [`Self::deadline_reason`]. It keeps its slot until it has ended, so that late
+    /// evaluations never add to the CPU and memory the slots allow.
+    async fn run_pooled<F>(&mut self, phase: &'static str, deadline: Instant, f: F) -> Step
+    where
+        F: FnOnce(&mut dyn Inspect) -> Step + Send + 'static,
+    {
         if let Some(v) = &self.verdict {
             return Step::Done(v.clone());
         }
@@ -916,13 +998,8 @@ impl Exchange {
         let handle = tokio::task::spawn_blocking(move || {
             let _eval_slot = eval_slot;
             let running = Instant::now();
-            let r = catch_unwind(AssertUnwindSafe(|| {
-                tx.on_request_body(BodyChunk {
-                    data: data.as_ref(),
-                    end_of_stream,
-                    last_delivery,
-                })
-            }));
+            tx.set_deadline(deadline, window);
+            let r = catch_unwind(AssertUnwindSafe(|| f(tx.as_mut())));
             busy.inc_by(running.elapsed().as_secs_f64());
             match r {
                 Ok(step) => {
@@ -933,44 +1010,21 @@ impl Exchange {
             }
         });
         let mut handle = handle;
-        let until = tokio::time::Instant::from_std(deadline);
-        match tokio::time::timeout_at(until, &mut handle).await {
+        match tokio::time::timeout_at(self.patience(deadline), &mut handle).await {
             Ok(Ok((tx, _, Some(step)))) => {
                 self.slot = Slot::Idle(tx);
-                self.phase_time(labels::PHASE_REQUEST_BODY, started);
-                let step = self.decided(step);
-                self.settle(step, deadline).await
+                self.phase_time(phase, started);
+                self.decided(step)
             }
             Ok(Ok((_, _, None))) | Ok(Err(_)) => {
-                self.phase_time(labels::PHASE_REQUEST_BODY, started);
+                self.phase_time(phase, started);
                 self.panicked()
             }
             Err(_) => {
                 self.cancel.set();
-                self.phase_time(labels::PHASE_REQUEST_BODY, started);
+                self.phase_time(phase, started);
                 let reason = self.deadline_reason(window);
-                let metrics = &self.shared.metrics;
-                if reason == Reason::Overloaded {
-                    metrics
-                        .shed
-                        .get_or_create(&AdapterLabels {
-                            adapter: self.adapter.as_str(),
-                        })
-                        .inc();
-                    metrics
-                        .eval_rejected
-                        .get_or_create(&CauseLabels {
-                            cause: labels::EVAL_DEADLINE,
-                        })
-                        .inc();
-                } else {
-                    metrics
-                        .internal_errors
-                        .get_or_create(&KindLabels {
-                            kind: labels::INTERNAL_BUDGET,
-                        })
-                        .inc();
-                }
+                self.count_late(reason);
                 let mapped = tokio::spawn(async move {
                     match handle.await {
                         Ok((tx, ok, _)) => (tx, ok),
@@ -985,17 +1039,14 @@ impl Exchange {
         }
     }
 
-    /// The reason when the message deadline passes while an admitted evaluation still runs;
-    /// `window` is the time from the message's arrival at the evaluation to its deadline.
+    /// The reason when an admitted evaluation still runs after the message deadline; `window` is
+    /// the time from the message's arrival at the evaluation to its deadline.
     ///
-    /// The deadline is wall time and also covers the wait for a slot, the start on the
-    /// blocking pool and any time the evaluating thread waits for CPU under the pod's quota.
-    /// None of that is the request's own cost: the engine stops a request itself, with
-    /// `budget_exceeded`, as soon as its thread has used the policy's CPU budget (CPU time never
-    /// exceeds wall time). So when the window could hold the whole CPU budget, a request still
-    /// running at the deadline was delayed, not expensive: `overloaded`, counted as shed. Only
-    /// a window shorter than the CPU budget (a message timeout too short for the budget) makes
-    /// it `budget_exceeded`.
+    /// The engine ends an evaluation itself at the policy's CPU budget and at the deadline, so
+    /// one that is still running did not get the CPU for it: `overloaded`, counted as shed. The
+    /// deadline is wall time and also covers the wait for a slot, the start on the blocking pool
+    /// and the pod's CPU quota. Only a window shorter than the CPU budget (a message timeout
+    /// too short for the budget) makes it `budget_exceeded`.
     fn deadline_reason(&self, window: Duration) -> Reason {
         let budget = self.policy.as_ref().map_or(Duration::ZERO, |p| {
             Duration::from_millis(p.ir.timeouts.request_cpu_budget_ms)
