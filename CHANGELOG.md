@@ -76,7 +76,8 @@ requests that passed before can be refused now; see [Upgrading from 0.5.0](docs/
   chance. Form fields are decoded whatever the type. When the body is one whole file of a known format and its type is not
   listed, what is found only in the text inside the file is recorded with score 0 and the keyword `undeclaredFile` in
   `EnforceKnown`, and counts in `Strict`, which can refuse such files now: list their type in
-  `bodyLimits.allowedContentTypes`, and only the text at their start is inspected. See
+  `bodyLimits.allowedContentTypes`, and only the text at their start is inspected. Form fields with a plain name and virtual
+  patches act inside a file in every mode. A part of a form without a plain `filename` is a field and counts as a whole. See
   [Binary uploads](docs/concepts/pipeline.md#binary-uploads).
 - `application/x-amz-json-*` is parsed as JSON; a body of this type that is not valid JSON is refused with 400.
 - A cookie whose name differs only in case from a cookie of the OpenAPI specification is inspected like every other cookie.

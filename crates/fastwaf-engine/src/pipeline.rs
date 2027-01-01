@@ -2127,9 +2127,9 @@ impl Transaction {
     }
 
     /// The rules on the text inside a body that is one whole file of a type the policy does not
-    /// list. `Strict` counts their findings; the other modes record them with score 0, because
-    /// honest files have such text. This comes after all other fields, so that a match here hides
-    /// none there; a rule that matched there is not reported again. Outside `Strict` half of the
+    /// list. Virtual patches act as on every other field. `Strict` counts the findings of
+    /// signatures; the other modes record them with score 0, because honest files have such text.
+    /// This comes after all other fields, so that a match here hides none there; a rule that matched there is not reported again. Outside `Strict` half of the
     /// time that is left is for this, and a file that needs more is logged and not refused.
     fn file_signatures(&mut self, policy: &CompiledPolicy, skip_sigs: bool) {
         let text = std::mem::take(&mut self.file_text);
@@ -2170,31 +2170,33 @@ impl Transaction {
             let judge = live.as_ref().map(|l| l as &dyn FieldExclusions);
             signed = eval_rules(set, sel, &fields, judge, &mut self.sig_state, &mut budget);
         }
-        let (mut all, blocked) = patch_findings(policy, patched.0);
-        all.extend(signed.0.into_vec());
-        for f in &mut all {
+        let (mut patches, blocked) = patch_findings(policy, patched.0);
+        let mut found = signed.0.into_vec();
+        for f in patches.iter_mut().chain(&mut found) {
             f.keyword = Some(UNDECLARED_FILE.to_owned());
+        }
+        self.findings.extend(patches);
+        if blocked {
+            let status = policy.ir.block_response.status;
+            self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");
         }
         let ended = patched.1.and(signed.1);
         if strict {
             self.budget = budget;
-            self.findings.extend(all);
-            if blocked {
-                let status = policy.ir.block_response.status;
-                self.set_hard(Reason::VirtualPatch, status, "virtualPatch.block");
-            } else if let Err(e) = ended {
+            self.findings.extend(found);
+            if let (false, Err(e)) = (blocked, ended) {
                 self.eval_error(&e);
             }
             return;
         }
         if ended.is_err() {
-            all.push(issue_finding(FILE_UNFINISHED, Location::Body, ""));
+            found.push(issue_finding(FILE_UNFINISHED, Location::Body, ""));
         }
-        for f in &mut all {
+        for f in &mut found {
             f.score = 0;
             f.counted = false;
         }
-        self.findings.extend(all);
+        self.findings.extend(found);
         self.charge_scan(&budget);
     }
 
@@ -3766,8 +3768,10 @@ impl Transaction {
         }
         let mut found = if whole && buf.len() > text_runs::MANY_READINGS {
             text_runs::form_text(buf)
-        } else {
+        } else if name.is_empty() {
             text_runs::text(buf, self.data_type)
+        } else {
+            text_runs::field_text(buf)
         };
         if whole && !found.readings.iter().any(|t| t == buf) {
             found.readings.insert(0, buf.to_vec());

@@ -71,6 +71,15 @@ pub(crate) struct Text {
 /// Collects the text of a body. `data` says that the operator expects binary data here; nothing
 /// in the bytes says so, because the client chooses them.
 pub(crate) fn text(body: &[u8], data: bool) -> Text {
+    text_of(body, data, !data)
+}
+
+/// Collects the text of a field or a line: a part of a body is never a file by its bytes.
+pub(crate) fn field_text(value: &[u8]) -> Text {
+    text_of(value, false, false)
+}
+
+fn text_of(body: &[u8], data: bool, file: bool) -> Text {
     if is_clean(body) {
         let mut readings = vec![body.to_vec()];
         if !data {
@@ -84,7 +93,7 @@ pub(crate) fn text(body: &[u8], data: bool) -> Text {
     if let Some(text) = message_text(body, data) {
         return text;
     }
-    if !data && is_file(body) {
+    if file && is_file(body) {
         return file_text(body);
     }
     Text {
@@ -150,20 +159,43 @@ fn file_text(body: &[u8]) -> Text {
     let mut file = Vec::new();
     let form = pairs(start(body))
         .next()
-        .is_some_and(|(name, _)| !name.iter().any(u8::is_ascii_whitespace));
+        .is_some_and(|(name, _)| !trim_name(name).iter().any(u8::is_ascii_whitespace));
     for (name, value) in pairs(body) {
-        let to = if form || is_plain(name) {
+        let to = if form || is_plain(trim_name(name)) {
             &mut readings
         } else {
             &mut file
         };
         add_form_value(value, to);
     }
+    // For readers that split at `;` too. The values above are whole.
+    for pair in body.split(|b| *b == b'&').filter(|p| p.contains(&b';')) {
+        for (name, value) in pairs_at(pair, b';') {
+            if form || is_plain(trim_name(name)) {
+                add_form_value(value, &mut readings);
+            }
+        }
+    }
     Runs::of(body).add(body, |_| true, &mut file);
     Text {
         readings: at_most(readings),
         file: at_most(file),
         ..Text::default()
+    }
+}
+
+/// The name of a form field without the white space around it, also when it is encoded.
+fn trim_name(mut name: &[u8]) -> &[u8] {
+    loop {
+        name = match name {
+            [b' ' | b'+' | b'\t'..=b'\r', rest @ ..]
+            | [b'%', b'2', b'0', rest @ ..]
+            | [b'%', b'0', b'9' | b'a'..=b'd' | b'A'..=b'D', rest @ ..]
+            | [rest @ .., b' ' | b'+' | b'\t'..=b'\r']
+            | [rest @ .., b'%', b'2', b'0']
+            | [rest @ .., b'%', b'0', b'9' | b'a'..=b'd' | b'A'..=b'D'] => rest,
+            _ => return name,
+        };
     }
 }
 
@@ -211,7 +243,11 @@ fn add_form_value(raw: &[u8], out: &mut Vec<Vec<u8>>) {
 
 /// The pairs `name=value` at the start of the body and after each `&`. The name is text.
 fn pairs(body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
-    body.split(|b| *b == b'&').filter_map(|pair| {
+    pairs_at(body, b'&')
+}
+
+fn pairs_at(body: &[u8], separator: u8) -> impl Iterator<Item = (&[u8], &[u8])> {
+    body.split(move |b| *b == separator).filter_map(|pair| {
         let at = memchr::memchr(b'=', pair)?;
         let (name, value) = (&pair[..at], &pair[at + 1..]);
         (!value.is_empty() && is_clean(name)).then_some((name, value))

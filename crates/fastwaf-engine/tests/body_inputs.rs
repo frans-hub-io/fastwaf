@@ -13,10 +13,11 @@ use fastwaf_core::{
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{
-    Additional, ApiModel, ApiSpec, CaseVariantKeys, FastwafExt, Format, Method, NumberC, ObjectC,
-    Operation, Param, ParamIn, PathMatchIr, PathMatchType, PolicyIr, RequestBodyIr, Schema,
-    SchemaId, SchemaNode, ServerBinding, SpecVersion, StaticAction, StaticMatchIr, StaticRuleIr,
-    StringC, Style, TypeSet,
+    Additional, ApiModel, ApiSpec, CaseVariantKeys, Family, FastwafExt, Format, MatchIr, Method,
+    NumberC, ObjectC, Operation, Operator, Param, ParamIn, PatchStage, PathMatchIr, PathMatchType,
+    PolicyIr, RequestBodyIr, RuleIr, RuleSeverity, Schema, SchemaId, SchemaNode, ServerBinding,
+    SpecVersion, StaticAction, StaticMatchIr, StaticRuleIr, StringC, Style, TypeSet,
+    VirtualPatchIr,
 };
 use fastwaf_rules::crs::load_crs_v4_31_0;
 
@@ -693,6 +694,121 @@ fn what_is_not_text_of_the_file_counts() {
         let (head, _) = pdf.split_once("startxref").unwrap();
         let (v, _) = send(&p, None, format!("{head}{at}\n%%EOF\n").as_bytes());
         assert_eq!(v.action, Action::Block, "start");
+    }
+}
+
+/// A field and a line of NDJSON count as a whole, also when they have the form of a file.
+#[test]
+fn a_field_with_the_content_of_a_file_counts() {
+    let p = crs_policy(false, |_| {});
+    for (kind, file) in [XSS, SQLI].iter().flat_map(|x| whole_files(x)) {
+        for disposition in [
+            "; filename=\"\"",
+            "; filename*=UTF-8''a.bin",
+            "; filename=\"a.bin\"; filename*=UTF-8''",
+        ] {
+            let form = part(disposition, "CONTENT");
+            let (head, tail) = form.split_once("CONTENT").unwrap();
+            let body = [head.as_bytes(), &file, tail.as_bytes()].concat();
+            let (v, tx) = send(&p, Some("multipart/form-data; boundary=XyZ"), &body);
+            assert_eq!(v.action, Action::Block, "{kind} {disposition}");
+            assert!(signature_hit(&tx), "{kind} {disposition}");
+            let of_file = |f: &Finding| f.keyword.as_deref() == Some("undeclaredFile");
+            assert!(!tx.findings().iter().any(of_file), "{kind} {disposition}");
+        }
+        if !file.contains(&b'\n') {
+            let body = [b"{\"a\":1}\n", &file[..], b"\n{\"a\":2}\n"].concat();
+            let (v, tx) = send(&p, Some("application/x-ndjson"), &body);
+            assert_eq!(v.action, Action::Block, "{kind} {:?}", tx.findings());
+            assert!(tx.findings().iter().any(|f| f.counted
+                && f.kind == FindingKind::Signature
+                && f.field.as_deref() == Some("/1")));
+        }
+    }
+}
+
+/// White space around the name of a form field does not change the field, and `;` ends one too.
+#[test]
+fn form_fields_in_a_file_count_however_they_are_separated() {
+    let p = crs_policy(false, |_| {});
+    for x in [XSS, SQLI] {
+        for text in [
+            format!("& q=\x01{x}&z="),
+            format!("&\t q \r\n=\x01{x}&z="),
+            format!("&+q+=\x01{x}&z="),
+            format!("&%20q%0a%09=\x01{x}&z="),
+            format!("\x01;q=\x01{x};z="),
+            format!("&a b=1; q=\x01{x};z="),
+            format!("&q=1;\x01;{x}&z="),
+        ] {
+            for (kind, body) in whole_files(&text) {
+                let (v, tx) = send(&p, None, &body);
+                assert_eq!(v.action, Action::Block, "{kind} {text:?}");
+                let counted = tx.findings().iter().any(|f| f.counted && f.score > 0);
+                assert!(counted, "{kind} {text:?}");
+            }
+        }
+    }
+}
+
+/// A virtual patch acts inside a file as in every other part of the request.
+#[test]
+fn a_virtual_patch_acts_inside_an_undeclared_file() {
+    let with = |mode: Mode, stage: PatchStage| {
+        crs_policy(false, |ir| {
+            ir.mode = mode;
+            ir.virtual_patches = vec![patch("vp-1", stage)];
+        })
+    };
+    for (mode, stage, action) in [
+        (Mode::EnforceKnown, PatchStage::Block, Action::Block),
+        (Mode::Strict, PatchStage::Block, Action::Block),
+        (Mode::Monitor, PatchStage::Block, Action::Log),
+        (Mode::EnforceKnown, PatchStage::Count, Action::Log),
+        (Mode::Strict, PatchStage::Count, Action::Log),
+    ] {
+        let p = with(mode, stage);
+        for (kind, body) in whole_files("the needle7 word") {
+            let (v, tx) = send(&p, None, &body);
+            let case = format!("{kind} {mode:?} {stage:?} {:?}", tx.findings());
+            assert_eq!(v.action, action, "{case}");
+            let found = tx
+                .findings()
+                .iter()
+                .find(|f| f.rule.as_deref() == Some("vp-1"));
+            let found = found.unwrap_or_else(|| panic!("{case}"));
+            assert!(!found.counted, "{case}");
+            assert_eq!(found.keyword.as_deref(), Some("undeclaredFile"), "{case}");
+            let blocks = stage == PatchStage::Block;
+            let held = (mode == Mode::Monitor && blocks).then_some(Action::Block);
+            assert_eq!(v.would_be, held, "{case}");
+            assert_eq!(v.reason == Reason::VirtualPatch, blocks, "{case}");
+        }
+    }
+}
+
+fn patch(id: &str, stage: PatchStage) -> VirtualPatchIr {
+    VirtualPatchIr {
+        id: id.into(),
+        comment: "test".into(),
+        owner: None,
+        expires: None,
+        stage,
+        rule: RuleIr {
+            id: id.into(),
+            family: Family::Custom,
+            paranoia: 1,
+            severity: RuleSeverity::Critical,
+            targets: vec!["body.freeText".into()],
+            transforms: vec![],
+            r#match: MatchIr {
+                op: Operator::Contains("needle7".into()),
+                prefilter: vec![],
+            },
+            tags: vec![],
+            engine: Default::default(),
+        },
+        scope: None,
     }
 }
 
