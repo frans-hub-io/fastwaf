@@ -24,9 +24,11 @@ The [changelog](https://github.com/frans-hub-io/fastwaf/blob/main/CHANGELOG.md) 
 
 No object changes. Some requests that passed before can be refused now:
 
-- **Files as the whole body without a declared type**, in `Strict`. Text inside a file (archive, document, image, font,
+- **Files as the whole body without a declared type**, most of all in `Strict`. Text inside a file (archive, document, image, font,
   program) is inspected to its end now. In `EnforceKnown` what is found only there is recorded with the keyword
-  `undeclaredFile` and does not refuse the request, except for a virtual patch that blocks; in `Strict` it counts. List the
+  `undeclaredFile` and does not refuse the request, except for a virtual patch that blocks; in `Strict` it counts.
+  Text at the start of a file and text in it that reads as a form field count in every mode, so a few files, mostly programs, can
+  be refused in `EnforceKnown` too. List the
   type in `bodyLimits.allowedContentTypes`, or use `Strict` where no route takes files. Other data without a declared type
   is inspected to its end in every mode, and can be refused. See
   [Binary uploads](concepts/pipeline.md#binary-uploads). Files in forms are not affected, except for the next point.
