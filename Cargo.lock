@@ -1156,6 +1156,7 @@ dependencies = [
  "fastwaf-testkit",
  "hex",
  "ipnet",
+ "k8s-openapi",
  "reqwest",
  "serde",
  "serde_json",

@@ -24,6 +24,7 @@ url.workspace = true
 
 [dev-dependencies]
 fastwaf-testkit.workspace = true
+k8s-openapi = { workspace = true, features = ["v1_35"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 
 [lints]
