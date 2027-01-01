@@ -18,7 +18,10 @@ use std::time::Duration;
 
 use fastwaf_controller::ControllerPlugins;
 use fastwaf_controller::config::{PackSource, RouteAttachment};
-use fastwaf_controller::ruleset::{FastWafRuleSet, LABEL_DEFAULT_PACK};
+use fastwaf_controller::ruleset::{
+    ANNOTATION_FEED_SEQUENCE, FEED, FastWafRuleSet, LABEL_DEFAULT_PACK, LABEL_MANAGED_BY,
+    MANAGED_BY,
+};
 use fastwaf_core::{Digest, RouteKind};
 use fastwaf_snapshot::ObjectKind;
 use k8s_openapi::api::coordination::v1::Lease;
@@ -1950,6 +1953,11 @@ async fn envtest_suite() {
         Box::pin(configuration_objects(&e, &sink)).await
     );
 
+    step!(
+        "one writer for each pack while the rule feed is on, and after it was turned off",
+        Box::pin(packs_and_the_feed(&e)).await
+    );
+
     step!("gateway TLS glue is accepted by the API server", {
         Box::pin(gateway_tls_glue(&e)).await;
     });
@@ -3642,6 +3650,100 @@ async fn configuration_objects(e: &Env, sink: &Sink) {
     second.stop().await;
     for n in installed().await {
         let name = n.split_once('/').unwrap().1;
+        delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, name).await;
+    }
+}
+
+/// The rights of the controller are enough to take a pack back, and it touches no other.
+async fn packs_and_the_feed(e: &Env) {
+    let c = e.cluster.client.clone();
+    let cc = e.cluster.controller_client.clone();
+    let builtin = |name: &str| {
+        fastwaf_controller::ruleset::builtin_packs(&Default::default())
+            .into_iter()
+            .find(|o| o.metadata.name.as_deref() == Some(name))
+            .unwrap()
+    };
+    let put = async |name: &str, owner: Option<&str>, version: &str| {
+        let mut o = builtin(name);
+        o.metadata.namespace = Some(CONTROLLER_NS.to_owned());
+        o.metadata.annotations = Some([(ANNOTATION_FEED_SEQUENCE.into(), "7".into())].into());
+        o.metadata.labels = Some(
+            [(LABEL_DEFAULT_PACK.to_owned(), "true".to_owned())]
+                .into_iter()
+                .chain(owner.map(|v| (LABEL_MANAGED_BY.to_owned(), v.to_owned())))
+                .collect(),
+        );
+        o.spec.version = Some(version.to_owned());
+        o.spec.product = Some("from elsewhere".to_owned());
+        kube::Api::<FastWafRuleSet>::namespaced(c.clone(), CONTROLLER_NS)
+            .create(&Default::default(), &o)
+            .await
+            .unwrap();
+    };
+    let pack = async |name: &str| {
+        kube::Api::<FastWafRuleSet>::namespaced(c.clone(), CONTROLLER_NS)
+            .get_opt(name)
+            .await
+            .unwrap()
+    };
+    let owner = |o: &FastWafRuleSet| {
+        let labels = o.metadata.labels.as_ref().unwrap();
+        labels.get(LABEL_MANAGED_BY).cloned().unwrap_or_default()
+    };
+    put("strapi", Some(FEED), "9999.1.0").await;
+    put("drupal", Some(FEED), "2000.1.0").await;
+    put("gitlab", None, "0.1").await;
+    let on = Setup {
+        tune: Some(Arc::new(|cfg| {
+            cfg.cve_packs.source = PackSource::Builtin;
+            cfg.cve_packs.feed.enabled = true;
+            cfg.cve_packs.feed.virtual_patches = true;
+        })),
+        ..Setup::community()
+    };
+    let first = Controller::start_with(&cc, "ctl-feed-1", RouteAttachment::Manual, on).await;
+    let drupal = eventually("the controller takes the older pack back", || async {
+        pack("drupal").await.filter(|o| owner(o) == MANAGED_BY)
+    })
+    .await;
+    assert_eq!(drupal.spec, builtin("drupal").spec, "nothing is left over");
+    let annotations = drupal.metadata.annotations.unwrap_or_default();
+    assert!(!annotations.contains_key(ANNOTATION_FEED_SEQUENCE));
+    eventually("the missing packs are installed", || async {
+        pack("wordpress").await
+    })
+    .await;
+    let strapi = pack("strapi").await.unwrap();
+    assert_eq!(strapi.spec.version.as_deref(), Some("9999.1.0"));
+    assert_eq!(owner(&strapi), FEED);
+    first.stop().await;
+
+    let off = Setup {
+        tune: Some(Arc::new(|cfg| {
+            cfg.cve_packs.source = PackSource::Builtin;
+            cfg.cve_packs
+                .packs
+                .entry("strapi".into())
+                .or_default()
+                .action = fastwaf_controller::crd::PatchActionSpec::Log;
+        })),
+        ..Setup::community()
+    };
+    let second = Controller::start_with(&cc, "ctl-feed-2", RouteAttachment::Manual, off).await;
+    let strapi = eventually("the action of the settings is applied", || async {
+        pack("strapi")
+            .await
+            .filter(|o| o.spec.action == fastwaf_controller::crd::PatchActionSpec::Log)
+    })
+    .await;
+    assert_eq!(strapi.spec.version.as_deref(), Some("9999.1.0"));
+    assert_eq!(owner(&strapi), FEED);
+    let gitlab = pack("gitlab").await.unwrap();
+    assert_eq!(gitlab.spec.version.as_deref(), Some("0.1"));
+    assert_eq!(owner(&gitlab), "");
+    second.stop().await;
+    for (name, _) in fastwaf_rules::CVE_PACKS {
         delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, name).await;
     }
 }

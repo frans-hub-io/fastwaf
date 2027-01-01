@@ -142,7 +142,7 @@ fn own_pack(o: &Unconverted, namespace: &str, settings: &CvePackSettings) -> Opt
 }
 
 /// Writes one of the built-in packs into `namespace`.
-pub(crate) async fn write_pack(
+async fn write_pack(
     client: &Client,
     namespace: &str,
     pack: &FastWafRuleSet,

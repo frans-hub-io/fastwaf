@@ -91,6 +91,45 @@ pub struct PackRule {
     pub description: Option<String>,
 }
 
+/// A version: two to four numbers with dots, compared number by number.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PackVersion(Vec<u32>, String);
+
+impl PackVersion {
+    /// Parses `2026.12.0`.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut parts = s
+            .split('.')
+            .map(|p| {
+                (p.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| p.parse::<u32>().ok())
+                    .flatten()
+            })
+            .collect::<Option<Vec<_>>>()?;
+        if !(2..=4).contains(&parts.len()) {
+            return None;
+        }
+        parts.resize(4, 0);
+        Some(PackVersion(parts, s.to_owned()))
+    }
+
+    /// True when both name the same version.
+    pub fn same(&self, other: &PackVersion) -> bool {
+        self.0 == other.0
+    }
+
+    /// True when `self` is newer.
+    pub fn newer_than(&self, other: &PackVersion) -> bool {
+        self.0 > other.0
+    }
+}
+
+impl std::fmt::Display for PackVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
 /// A calendar date (`YYYY-MM-DD`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ReviewDate {
@@ -612,6 +651,16 @@ fn valid_advisory(a: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_compare_by_number() {
+        let v = |s| PackVersion::parse(s).unwrap();
+        assert!(v("2026.12.0").newer_than(&v("2026.9.4")));
+        assert!(v("2026.12").same(&v("2026.12.0")));
+        for bad in ["1", "1.x", "1..2", "v1.2", "1.2.3.4.5", "1.-2", "1.+2"] {
+            assert!(PackVersion::parse(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn dates() {

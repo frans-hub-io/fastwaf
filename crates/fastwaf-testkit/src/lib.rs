@@ -1,6 +1,7 @@
 //! Test helpers for the inspection plugins: a policy with the native base rules and
 //! some extension objects, and requests, responses and messages driven through the engine.
 
+pub mod https;
 pub mod mmdb;
 
 use std::sync::Arc;

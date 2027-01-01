@@ -16,6 +16,8 @@ members = [
     "crates/fastwaf-memcheck",
     "crates/fastwaf",
     "crates/fastwaf-mqtt",
+    "crates/fastwaf-fetch",
+    "crates/fastwaf-rule-feed",
     "crates/fastwaf-gw-model",
     "crates/fastwaf-gw-proxy",
     "crates/fastwaf-gw-controller",
@@ -48,6 +50,8 @@ fastwaf-glue = { path = "crates/fastwaf-glue" }
 fastwaf-controller = { path = "crates/fastwaf-controller" }
 fastwaf-observe = { path = "crates/fastwaf-observe" }
 fastwaf-mqtt = { path = "crates/fastwaf-mqtt" }
+fastwaf-fetch = { path = "crates/fastwaf-fetch" }
+fastwaf-rule-feed = { path = "crates/fastwaf-rule-feed" }
 fastwaf-gw-model = { path = "crates/fastwaf-gw-model" }
 fastwaf-gw-proxy = { path = "crates/fastwaf-gw-proxy" }
 fastwaf-heapstats = { path = "crates/fastwaf-heapstats" }
@@ -106,6 +110,7 @@ quick-xml = "=0.42.0"
 serde = { version = "=1.0.228", features = ["derive"] }
 thiserror = "=2.0.21"
 anyhow = "=1.0.105"
+async-trait = "=0.1.92"
 sha2 = "=0.11.1"
 md-5 = { version = "=0.11.0", default-features = false }
 bcrypt = { version = "=0.19.3", default-features = false, features = ["std", "zeroize"] }

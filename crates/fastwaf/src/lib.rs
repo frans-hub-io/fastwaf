@@ -22,6 +22,7 @@
 //! - `fastwaf explain`: [`explain`], an audit line explained (FW-R110).
 //! - `fastwaf watch`: [`watch`], requests as they are decided, from every pod.
 //! - `fastwaf mcp`: [`mcp`], the read-only MCP server (FW-R111).
+//! - `fastwaf feed sync|verify`: [`fastwaf_rule_feed`], the client of the signed rule feed.
 //! - `fastwaf gateway controller|proxy|rbac`: [`gateway_cmd`], the L4 gateway.
 
 pub mod apis;

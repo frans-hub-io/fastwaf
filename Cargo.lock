@@ -987,6 +987,7 @@ dependencies = [
  "fastwaf-ir",
  "fastwaf-observe",
  "fastwaf-openapi",
+ "fastwaf-rule-feed",
  "fastwaf-rules",
  "fastwaf-snapshot",
  "http",
@@ -1143,6 +1144,25 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "smallvec",
+]
+
+[[package]]
+name = "fastwaf-fetch"
+version = "0.5.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "fastwaf-controller",
+ "fastwaf-testkit",
+ "hex",
+ "ipnet",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
@@ -1406,6 +1426,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "fastwaf-rule-feed"
+version = "0.5.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "fastwaf-controller",
+ "fastwaf-fetch",
+ "fastwaf-ir",
+ "fastwaf-observe",
+ "fastwaf-rules",
+ "fastwaf-testkit",
+ "hex",
+ "ipnet",
+ "k8s-openapi",
+ "kube",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
 name = "fastwaf-rules"
 version = "0.5.1"
 dependencies = [
@@ -1461,9 +1510,12 @@ dependencies = [
  "fastwaf-engine",
  "fastwaf-ir",
  "fastwaf-rules",
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

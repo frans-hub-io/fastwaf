@@ -3,6 +3,7 @@
 pub mod apispec;
 pub mod crd;
 pub mod entitlements;
+pub mod feed;
 pub mod freeze;
 pub mod inspection;
 pub mod installation;

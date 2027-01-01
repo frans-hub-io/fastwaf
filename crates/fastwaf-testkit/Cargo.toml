@@ -10,13 +10,16 @@ publish.workspace = true
 
 [dependencies]
 bytes.workspace = true
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { workspace = true, features = ["aws_lc_rs"] }
 fastwaf-core.workspace = true
 fastwaf-engine.workspace = true
 fastwaf-ir.workspace = true
 fastwaf-rules.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["io-util", "net", "rt", "time"] }
 
 [lints]
 workspace = true

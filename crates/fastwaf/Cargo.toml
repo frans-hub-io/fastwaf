@@ -27,6 +27,7 @@ fastwaf-snapshot.workspace = true
 fastwaf-glue.workspace = true
 fastwaf-crs.workspace = true
 fastwaf-observe.workspace = true
+fastwaf-rule-feed.workspace = true
 fastwaf-gw-controller.workspace = true
 fastwaf-gw-model.workspace = true
 fastwaf-gw-proxy.workspace = true

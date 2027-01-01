@@ -56,8 +56,8 @@ pub use loader::{
     API_VERSION, KIND, LoadedRuleSet, MAX_ALL_OF_ITEMS, OPERATORS, from_value, load_rule_set_yaml,
 };
 pub use pack::{
-    LoadedPack, PACK_KIND, PackRule, ReviewDate, VirtualPatchPack, load_virtual_patch_pack_yaml,
-    pack_from_value,
+    LoadedPack, PACK_KIND, PackRule, PackVersion, ReviewDate, VirtualPatchPack,
+    load_virtual_patch_pack_yaml, pack_from_value,
 };
 pub use scope::{CompiledScope, METHOD_OVERRIDE_HEADERS};
 pub use target::{Target, TargetKind};
