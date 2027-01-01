@@ -112,6 +112,25 @@ impl Entitlements for TestEntitlements {
     }
 }
 
+/// [`TestEntitlements`] that keeps the cluster UID of every evaluation.
+#[derive(Default)]
+pub struct RecordedUids {
+    pub inner: TestEntitlements,
+    pub uids: Mutex<Vec<String>>,
+}
+
+impl Entitlements for RecordedUids {
+    fn evaluate(
+        &self,
+        license: Option<&[u8]>,
+        cluster_uid: &str,
+        now: DateTime<Utc>,
+    ) -> EntitlementState {
+        self.uids.lock().unwrap().push(cluster_uid.to_owned());
+        self.inner.evaluate(license, cluster_uid, now)
+    }
+}
+
 impl LicenseStateStore for TestEntitlements {
     fn restore(&self, stored: Option<&[u8]>) {
         let seen = stored

@@ -100,18 +100,24 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
 - Checking a `FastWafRuleSet` keeps nothing compiled in memory. Compiled rule sets and API models of policies share 128 MiB,
   divided fairly between namespaces, and unused ones are dropped after ten minutes. The import cache is divided the same way.
 - Enterprise console: what the console reads from one data-plane pod is bounded in size and in rate. A pod that goes over a
-  limit loses its own connection for five minutes; the console and the other pods are not affected. New metrics:
+  limit loses its own connection for five minutes; the console and the other pods are not affected. Key names beyond 64 MiB
+  for one pod are counted under `(overflow)`. New metrics:
   `fastwaf_console_ingest_over_limit_total`, `fastwaf_console_ingest_slowed_total`, `fastwaf_console_ingest_keys_left_out_total`.
 - Enterprise: when the controller starts and a read of the Kubernetes API fails, accepted Enterprise settings stay in force
   until it can be read, and the log says why.
 - Enterprise console and SIEM export: where client addresses are masked, they are also masked inside hosts, paths and other
-  texts of an event, in the report to a hub, and in the store with `console.events.clientIp: truncated`.
+  texts of an event, also right beside letters, in the report to a hub, and in the store with
+  `console.events.clientIp: truncated`. Masking a long text takes a bounded time.
 - Enterprise console: the difference of a proposed change names everything that differs, also items with similar names and a
-  changed order; what the console cannot judge counts as weakening.
-- Enterprise console: many sign-ins started from one address no longer stop the sign-ins of others.
+  changed order; what the console cannot judge counts as weakening, also an item whose name is used a second time in the
+  same policy or in another one.
+- Enterprise console: a started sign-in is kept in the browser and no longer in the console, so many of them no longer stop
+  the sign-ins of others. New setting `listen.trustedProxies` in `console.config`: the proxies whose `X-Forwarded-For` names
+  the client, for the audit log and for the order in which sign-ins are finished.
 - Enterprise shared rate limits and token budgets: answers of the counter server are limited in size, and impossible values
   count as an outage, in which each pod counts on its own. Tokens that the server refused to count are sent again.
-- Enterprise SIEM export: characters that end a line or start a terminal sequence are escaped.
+- Enterprise SIEM export: characters that end a line, start a terminal sequence or change the direction of text are escaped
+  in every text of an event.
 
 ### Documentation
 
