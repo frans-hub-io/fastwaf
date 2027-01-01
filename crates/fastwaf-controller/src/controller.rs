@@ -564,6 +564,8 @@ struct Ctl {
     client_ip: Option<(Instant, crate::clientip::Totals)>,
     /// Problems of the rule feed that were logged.
     feed_problems: Vec<String>,
+    /// Packs of the rule feed that were logged as left behind with rules that count.
+    left_counting: BTreeSet<String>,
 }
 
 /// How often the client-address counts of the data-plane pods are summed again.
@@ -1333,6 +1335,7 @@ impl Ctl {
         let api_specs = self.watches.api_specs();
         let mut rule_sets = self.watches.rule_sets();
         self.install_packs(&mut rule_sets).await;
+        self.report_left_counting(&rule_sets);
         self.report_feed().await;
         let env = FetchEnv {
             client: Some(self.client.clone()),
@@ -1610,6 +1613,24 @@ impl Ctl {
                 }
             }
         }
+    }
+
+    /// Logs once which packs of the rule feed nobody updates any more while some of their rules
+    /// still count.
+    fn report_left_counting(&mut self, rule_sets: &HashMap<NsName, Arc<FastWafRuleSet>>) {
+        if !self.leading() {
+            return;
+        }
+        let have: BTreeMap<&str, &FastWafRuleSet> = rule_sets
+            .iter()
+            .filter(|((n, _), _)| *n == self.cfg.pod.namespace)
+            .map(|((_, name), o)| (name.as_str(), &**o))
+            .collect();
+        let left = ruleset::left_counting(&self.cfg.cve_packs.feed, &have);
+        for name in left.difference(&self.left_counting) {
+            tracing::warn!(rule_set = %name, "the rule feed does not update this rule set any more, and some of its rules still count; they do not block until you remove their stage or delete the rule set");
+        }
+        self.left_counting = left;
     }
 
     /// Reports what the client of the rule feed saved after its last check, as metrics and, when
@@ -2953,6 +2974,7 @@ pub async fn run_controller_with(
         summary_written: None,
         client_ip: None,
         feed_problems: Vec::new(),
+        left_counting: BTreeSet::new(),
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));

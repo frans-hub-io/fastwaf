@@ -9,7 +9,7 @@
 //! `action: Log` reports matches without acting on them: every rule of a pack becomes a
 //! `count` patch, and signatures run as `count` patches instead of adding to the score.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use fastwaf_core::Digest;
@@ -295,6 +295,8 @@ pub const LABEL_MANAGED_BY: &str = "app.kubernetes.io/managed-by";
 pub const MANAGED_BY: &str = "fastwaf-controller";
 /// Value of [`LABEL_MANAGED_BY`] on rule sets the client of the rule feed installs.
 pub const FEED: &str = "fastwaf-feed";
+/// Name of the rule set with the IP reputation list of the rule feed.
+const FEED_IP_RULE_SET: &str = "ip-reputation";
 /// Annotation with the sequence of the feed a rule set came from.
 pub const ANNOTATION_FEED_SEQUENCE: &str = "fastwaf.franshub.io/feed-sequence";
 
@@ -378,6 +380,45 @@ pub fn plan_packs(
         }
     }
     steps
+}
+
+/// The packs of `have` the client of the rule feed left behind: they came from the feed, the client
+/// does not update them (any more), and some of their rules still count, so these stay as they are.
+/// A rule that the built-in pack of this image also only counts is not a reason.
+pub fn left_counting(
+    feed: &FeedClient,
+    have: &BTreeMap<&str, &FastWafRuleSet>,
+) -> BTreeSet<String> {
+    let counting = |rules: &[Value]| -> BTreeSet<String> {
+        rules
+            .iter()
+            .filter(|r| r["stage"] == "count")
+            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut left: BTreeMap<&str, BTreeSet<String>> = have
+        .iter()
+        .filter(|(name, o)| {
+            managed_by(o) == Some(FEED)
+                && if **name == FEED_IP_RULE_SET {
+                    !feed.enabled
+                } else {
+                    !feed.installs(name)
+                }
+        })
+        .map(|(name, o)| (*name, counting(&o.spec.rules)))
+        .filter(|(_, rules)| !rules.is_empty())
+        .collect();
+    if !left.is_empty() {
+        for o in builtin_packs(&BTreeMap::new()) {
+            if let Some(rules) = o.metadata.name.as_deref().and_then(|n| left.get_mut(n)) {
+                let shipped = counting(&o.spec.rules);
+                rules.retain(|id| !shipped.contains(id));
+            }
+        }
+    }
+    left.retain(|_, rules| !rules.is_empty());
+    left.into_keys().map(str::to_owned).collect()
 }
 
 /// The object to write over `have`, where `builtin` is the pack of this image.
@@ -570,6 +611,49 @@ pub fn status(
 mod tests {
     use super::*;
     use fastwaf_rules::{LoadLimits, load_rule_set_yaml, load_virtual_patch_pack_yaml};
+
+    #[test]
+    fn packs_the_feed_left_behind_with_counting_rules_are_found() {
+        let of_feed = |name: &str, change: &dyn Fn(&mut FastWafRuleSet)| {
+            let mut o = builtin_packs(&BTreeMap::new())
+                .into_iter()
+                .find(|o| o.metadata.name.as_deref() == Some(name))
+                .unwrap();
+            let labels = o.metadata.labels.get_or_insert_default();
+            labels.insert(LABEL_MANAGED_BY.to_owned(), FEED.to_owned());
+            change(&mut o);
+            o
+        };
+        let count = |o: &mut FastWafRuleSet| o.spec.rules[0]["stage"] = json!("count");
+        let strapi = of_feed("strapi", &count);
+        let drupal = of_feed("drupal", &|_| ());
+        let nextjs = of_feed("nextjs", &|_| ());
+        assert!(nextjs.spec.rules.iter().any(|r| r["stage"] == "count"));
+        let ours = of_feed("gitlab", &|o| {
+            count(o);
+            let labels = o.metadata.labels.as_mut().unwrap();
+            labels.insert(LABEL_MANAGED_BY.to_owned(), MANAGED_BY.to_owned());
+        });
+        let list = of_feed("wordpress", &count);
+        let have = BTreeMap::from([
+            ("strapi", &strapi),
+            ("drupal", &drupal),
+            ("nextjs", &nextjs),
+            ("gitlab", &ours),
+            (FEED_IP_RULE_SET, &list),
+        ]);
+        let left =
+            |feed: &FeedClient| -> Vec<String> { left_counting(feed, &have).into_iter().collect() };
+        assert_eq!(left(&FeedClient::default()), [FEED_IP_RULE_SET, "strapi"]);
+        let mut on = FeedClient {
+            enabled: true,
+            virtual_patches: true,
+            ..FeedClient::default()
+        };
+        assert!(left(&on).is_empty());
+        on.without.insert("strapi".into());
+        assert_eq!(left(&on), ["strapi"]);
+    }
 
     #[test]
     fn shipped_packs_survive_the_round_trip() {
