@@ -325,6 +325,15 @@ for name in a b c d e f g h; do
   schedules["$line"]=1
 done
 [ "${#schedules[@]}" -ge 6 ] || fail "releases check the rule feed at the same time"
+feed_render secret "${default_values[@]}" --set feed.source.credentials=true --set-string feed.source.existingSecret=123
+grep -q '^ *secretName: "123"$' "$feed_out/secret.yaml" || fail "the Secret of the rule feed is not rendered as a string"
+for key in feed.source.existingSecret otel.tls.existingSecret otel.headers.existingSecret challenge.existingSecret \
+  tls.internal.existingSecrets.controller gateway.tls.existingSecrets.ca; do
+  if "$helm" "${render[@]}" "${default_values[@]}" --set-string "$key=Not a name" > /dev/null 2> "$feed_out/error.txt"; then
+    fail "$key accepts a name that no Secret can have"
+  fi
+  grep -qi 'pattern' "$feed_out/error.txt" || fail "$key is not refused by the schema"
+done
 if "$helm" "${render[@]}" "${default_values[@]}" --set feed.enabled=true --set feed.virtualPatches.enabled=false >/dev/null 2>&1; then
   fail "a rule feed without anything to install is accepted"
 fi

@@ -130,7 +130,7 @@ spec:
         {{- if include "fastwaf.otelTls" . }}
         - name: otel-tls
           secret:
-            secretName: {{ .Values.otel.tls.existingSecret }}
+            secretName: {{ .Values.otel.tls.existingSecret | quote }}
             defaultMode: 0440
         {{- end }}
         - name: config
@@ -138,11 +138,11 @@ spec:
             name: {{ include "fastwaf.controllerName" . }}-config
         - name: tls
           secret:
-            secretName: {{ include "fastwaf.controllerTlsSecret" . }}
+            secretName: {{ include "fastwaf.controllerTlsSecret" . | quote }}
             defaultMode: 0440
         - name: peer-ca
           secret:
-            secretName: {{ include "fastwaf.dataplaneTlsSecret" . }}
+            secretName: {{ include "fastwaf.dataplaneTlsSecret" . | quote }}
             defaultMode: 0440
             items:
               - key: ca.crt
@@ -150,11 +150,11 @@ spec:
         {{- if $gateway }}
         - name: gateway-tls
           secret:
-            secretName: {{ $gwTls.controller | default "fastwaf-gateway-controller-tls" }}
+            secretName: {{ $gwTls.controller | default "fastwaf-gateway-controller-tls" | quote }}
             defaultMode: 0440
         - name: gateway-ca
           secret:
-            secretName: {{ $gwTls.ca | default "fastwaf-gateway-mtls-ca" }}
+            secretName: {{ $gwTls.ca | default "fastwaf-gateway-mtls-ca" | quote }}
             defaultMode: 0440
             items:
               - key: tls.crt

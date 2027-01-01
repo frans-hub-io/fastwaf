@@ -137,7 +137,7 @@ spec:
             {{- if $f.source.existingSecret }}
             - name: source
               secret:
-                secretName: {{ $f.source.existingSecret }}
+                secretName: {{ $f.source.existingSecret | quote }}
                 defaultMode: 0440
             {{- end }}
           {{- with $f.nodeSelector }}

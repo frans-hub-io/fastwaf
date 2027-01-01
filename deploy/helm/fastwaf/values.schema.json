@@ -589,8 +589,8 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
-                "controller": {"type": "string"},
-                "dataplane": {"type": "string"}
+                "controller": {"$ref": "#/definitions/secretName"},
+                "dataplane": {"$ref": "#/definitions/secretName"}
               }
             }
           }
@@ -747,7 +747,7 @@
           "properties": {
             "url": {"type": "string", "pattern": "^(https://[^?#]+)?$", "description": "URL of feed.json; the signature is read from the same URL with .sig. Used instead of oci when set."},
             "oci": {"type": "string", "description": "registry/repository:tag or @sha256:... of an artifact with the layers feed.json and feed.json.sig."},
-            "existingSecret": {"type": "string", "maxLength": 253, "description": "Secret in the release namespace: token, or username and password, with credentials; ca.crt with customCa."},
+            "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret in the release namespace: token, or username and password, with credentials; ca.crt with customCa."},
             "credentials": {"type": "boolean"},
             "customCa": {"type": "boolean"},
             "allowedCIDRs": {"type": "array", "items": {"type": "string", "minLength": 2}}
@@ -873,12 +873,12 @@
         "headers": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"existingSecret": {"type": "string"}, "key": {"type": "string", "minLength": 1}}
+          "properties": {"existingSecret": {"$ref": "#/definitions/secretName"}, "key": {"type": "string", "minLength": 1}}
         },
         "tls": {
           "type": "object",
           "additionalProperties": false,
-          "properties": {"existingSecret": {"type": "string"}, "caKey": {"type": "string", "minLength": 1}, "clientCertificate": {"type": "boolean"}}
+          "properties": {"existingSecret": {"$ref": "#/definitions/secretName"}, "caKey": {"type": "string", "minLength": 1}, "clientCertificate": {"type": "boolean"}}
         }
       }
     },
@@ -886,7 +886,7 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "existingSecret": {"type": "string", "description": "Secret whose data key named key holds the keys that sign browser challenges, one per line, the active one first; empty: the chart makes one."}
+        "existingSecret": {"$ref": "#/definitions/secretName", "description": "Secret whose data key named key holds the keys that sign browser challenges, one per line, the active one first; empty: the chart makes one."}
       }
     },
     "fileScan": {
@@ -1324,7 +1324,7 @@
               "type": "object",
               "description": "Secrets you provide instead of chart-generated ones: controller (tls.crt, tls.key, ca.crt) and ca (tls.crt, tls.key of the CA that signs each Gateway's proxy certificate and the controller's).",
               "additionalProperties": false,
-              "properties": {"controller": {"type": "string"}, "ca": {"type": "string"}}
+              "properties": {"controller": {"$ref": "#/definitions/secretName"}, "ca": {"$ref": "#/definitions/secretName"}}
             },
             "proxyCertificates": {
               "type": "object",

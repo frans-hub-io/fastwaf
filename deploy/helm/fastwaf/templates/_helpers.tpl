@@ -339,7 +339,7 @@ true
 {{- define "fastwaf.pluginVolumes" -}}
 - name: challenge
   secret:
-    secretName: {{ .Values.challenge.existingSecret | default "fastwaf-challenge" }}
+    secretName: {{ .Values.challenge.existingSecret | default "fastwaf-challenge" | quote }}
     defaultMode: 0440
 {{- if include "fastwaf.geoEnabled" . }}
 - {{ merge (dict "name" "geo") .Values.geo.volume | toYaml | nindent 2 | trim }}
@@ -347,14 +347,14 @@ true
 {{- range $i, $name := .Values.webhooks.secrets }}
 - name: webhooks-{{ $i }}
   secret:
-    secretName: {{ $name }}
+    secretName: {{ $name | quote }}
     optional: true
     defaultMode: 0440
 {{- end }}
 {{- if include "fastwaf.otelTls" . }}
 - name: otel-tls
   secret:
-    secretName: {{ .Values.otel.tls.existingSecret }}
+    secretName: {{ .Values.otel.tls.existingSecret | quote }}
     defaultMode: 0440
 {{- end }}
 {{- with include "fastwaf.valkeySecrets" . }}
@@ -376,7 +376,7 @@ true
 {{- if .existingSecret }}
 - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
   secret:
-    secretName: {{ .existingSecret }}
+    secretName: {{ .existingSecret | quote }}
     defaultMode: 0440
 {{- end }}
 {{- end }}
