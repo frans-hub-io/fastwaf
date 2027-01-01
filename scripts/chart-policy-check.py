@@ -22,7 +22,8 @@ the two leaf certificates have different CAs.
 Console (Enterprise, when rendered): the console Deployment and the migration Job meet the same
 Pod fields (the Job without probes); the console ServiceAccount is bound only to read verbs (plus
 its collector Lease), never to Secrets, and to ConfigMaps only by name (fastwaf-entitlements, and
-fastwaf-feed-state when the rule feed is rendered); the rule feed Role is fixed;
+fastwaf-feed-state when the rule feed is rendered); the rule feed Role is fixed, and its NetworkPolicy
+opens 0.0.0.0/0 only without the private ranges and never ::/0;
 the console container never mounts the schema-owner login; besides the two internal leaf
 Secrets, only the console collector certificate and the console CA (cert-manager mode, by
 design) may hold a private key.
@@ -34,6 +35,7 @@ has no RBAC binding.
 Requires Python 3.9+ and PyYAML.
 """
 
+import ipaddress
 import sys
 
 import yaml
@@ -93,6 +95,8 @@ def pod_errors(name, spec, probes=True):
     return errors
 
 
+PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16", "127.0.0.0/8"]
+
 FEED_RULES = [
     {"apiGroups": ["fastwaf.franshub.io"], "resources": ["fastwafrulesets"], "verbs": ["get", "list", "create", "update"]},
     {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["fastwaf-feed-state"], "verbs": ["get", "update"]},
@@ -149,6 +153,23 @@ def feed_errors(kinds):
             continue
         if r["kind"] != "Role" or r["rules"] != FEED_RULES:
             errors.append("fastwaf-feed: rights other than its rule sets and its state ConfigMap")
+    policies = [p for p in kinds.get("NetworkPolicy", []) if p["metadata"]["name"] == "fastwaf-feed"]
+    if kinds.get("NetworkPolicy") and any(j["metadata"]["name"] == "fastwaf-feed" for j in kinds.get("CronJob", [])) \
+            and not policies:
+        errors.append("fastwaf-feed: no NetworkPolicy")
+    for p in policies:
+        if p["spec"].get("policyTypes") != ["Ingress", "Egress"] or p["spec"].get("ingress"):
+            errors.append("fastwaf-feed: the NetworkPolicy does not close ingress")
+        for peer in [t for r in p["spec"]["egress"] for t in r.get("to") or []]:
+            block = peer.get("ipBlock") or {}
+            net = ipaddress.ip_network(block.get("cidr", "192.0.2.0/32"))
+            if net.version == 6 and net.prefixlen < 3:
+                errors.append(f"fastwaf-feed: egress to {net}; 2000::/3 is every public IPv6 address")
+            if net.version == 4 and net.prefixlen == 0:
+                left_out = [ipaddress.ip_network(e) for e in block.get("except") or []]
+                for private in PRIVATE:
+                    if not any(ipaddress.ip_network(private).subnet_of(e) for e in left_out):
+                        errors.append(f"fastwaf-feed: egress to the private range {private}")
     return errors
 
 

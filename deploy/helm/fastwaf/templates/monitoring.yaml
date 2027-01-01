@@ -132,6 +132,16 @@ spec:
             summary: A gateway extension sends traffic to FastWAF fail-open
             description: Found {{ "{{ $value }}" }} {{ "{{ $labels.gateway }}" }} {{ "{{ $labels.filter }}" }} extension(s) not written by FastWAF call the data plane with failOpen while a covered policy is failClosed or no policy covers the traffic; requests pass uninspected when the data plane is unavailable. See the GatewayFailMode condition on the affected policies.
         {{- end }}
+        {{- if include "fastwaf.feedEnabled" . }}
+        - alert: FastWafRuleFeedStale
+          expr: time() - max(fastwaf_controller_feed_last_success_timestamp_seconds{namespace="{{ $ns }}"}) > 259200
+          for: 12h
+          labels:
+            severity: warning
+          annotations:
+            summary: The rule feed was not checked successfully for three days
+            description: The installed CVE rules stay in force, but new ones do not arrive. What to do - read state.json in ConfigMap fastwaf-feed-state for the reason; in a cluster without internet use a mirror (feed.source) or set feed.enabled=false.
+        {{- end }}
         - alert: FastWafPoliciesInvalid
           expr: max(fastwaf_policies{namespace="{{ $ns }}", state=~"invalid|conflicted|target_not_found|license_required"}) > 0
           for: 15m

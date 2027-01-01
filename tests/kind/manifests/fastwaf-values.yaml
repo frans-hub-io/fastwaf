@@ -15,3 +15,5 @@ dataplane:
     limits:
       cpu: "2"
       memory: 1Gi
+feed:
+  enabled: false

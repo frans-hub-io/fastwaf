@@ -193,11 +193,11 @@ siem:
   destinations: []
 
 feed:
-  enabled: false
-  schedule: "17 * * * *"
+  enabled: auto
+  schedule: ""
   source:
     url: ""
-    oci: ""
+    oci: ghcr.io/frans-hub-io/fastwaf-feed:stable
     existingSecret: ""
     credentials: false
     customCa: false

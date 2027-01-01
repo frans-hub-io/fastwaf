@@ -1,4 +1,4 @@
-{{- if .Values.feed.enabled }}
+{{- if include "fastwaf.feedEnabled" . }}
 {{- $f := .Values.feed -}}
 {{- $config := include "fastwaf.feedConfig" . -}}
 {{- $labels := include "fastwaf.componentLabels" (dict "root" . "component" "feed") -}}
@@ -54,7 +54,7 @@ data:
   feed.yaml: |
     {{- $config | nindent 4 }}
   key.pub: |
-    {{- $f.publicKey | trim | nindent 4 }}
+    {{- include "fastwaf.feedKey" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -72,11 +72,11 @@ metadata:
   labels:
     {{- $labels | nindent 4 }}
 spec:
-  schedule: {{ $f.schedule | quote }}
+  schedule: {{ include "fastwaf.feedSchedule" . | quote }}
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: 600
   successfulJobsHistoryLimit: 1
-  failedJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 1
   jobTemplate:
     metadata:
       labels:
@@ -114,9 +114,11 @@ spec:
                 - name: config
                   mountPath: /etc/fastwaf/feed
                   readOnly: true
+                {{- if $f.ipReputation.enabled }}
                 - name: entitlements
                   mountPath: /etc/fastwaf/entitlements
                   readOnly: true
+                {{- end }}
                 {{- if $f.source.existingSecret }}
                 - name: source
                   mountPath: /etc/fastwaf/feed-source
@@ -126,10 +128,12 @@ spec:
             - name: config
               configMap:
                 name: fastwaf-feed-config
+            {{- if $f.ipReputation.enabled }}
             - name: entitlements
               configMap:
                 name: fastwaf-entitlements
                 optional: true
+            {{- end }}
             {{- if $f.source.existingSecret }}
             - name: source
               secret:
@@ -182,8 +186,6 @@ spec:
           protocol: UDP
         - port: 53
           protocol: TCP
-    {{- with $np.feedEgress }}
-    {{- toYaml . | nindent 4 }}
-    {{- end }}
+    {{- include "fastwaf.feedEgress" . | nindent 4 }}
 {{- end }}
 {{- end }}

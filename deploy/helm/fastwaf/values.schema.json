@@ -691,7 +691,7 @@
         "dnsSelector": {"$ref": "#/definitions/peer"},
         "otelEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "siemEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
-        "feedEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
+        "feedEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}, "description": "Egress of the rule feed client besides DNS and the API server; empty: port 443 on public addresses and on feed.source.allowedCIDRs."},
         "valkeyEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "scanEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}},
         "controllerExtraEgress": {"type": "array", "items": {"$ref": "#/definitions/egressRule"}}
@@ -739,13 +739,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "enabled": {"type": "boolean"},
-        "schedule": {"type": "string", "minLength": 9, "description": "Cron expression of the checks."},
+        "enabled": {"enum": ["auto", "on", "off", true, false], "description": "auto: on while the built-in CVE rule packs are installed (cvePacks.install, cvePacks.source builtin) or ipReputation is on; false: off."},
+        "schedule": {"type": "string", "pattern": "^(\\S+( +\\S+){4})?$", "description": "Cron expression of the checks; empty: every six hours, at a time made from the release name and namespace."},
         "source": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "url": {"type": "string", "pattern": "^(https://[^?#]+)?$", "description": "URL of feed.json; the signature is read from the same URL with .sig."},
+            "url": {"type": "string", "pattern": "^(https://[^?#]+)?$", "description": "URL of feed.json; the signature is read from the same URL with .sig. Used instead of oci when set."},
             "oci": {"type": "string", "description": "registry/repository:tag or @sha256:... of an artifact with the layers feed.json and feed.json.sig."},
             "existingSecret": {"type": "string", "maxLength": 253, "description": "Secret in the release namespace: token, or username and password, with credentials; ca.crt with customCa."},
             "credentials": {"type": "boolean"},
@@ -753,7 +753,7 @@
             "allowedCIDRs": {"type": "array", "items": {"type": "string", "minLength": 2}}
           }
         },
-        "publicKey": {"type": "string"},
+        "publicKey": {"type": "string", "description": "PEM public key the feed is signed with; empty: the key of the FransHub feed."},
         "stagingHours": {"type": "integer", "minimum": 0, "maximum": 2160},
         "virtualPatches": {
           "type": "object",

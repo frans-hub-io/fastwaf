@@ -30,12 +30,12 @@ PROMQL_WORDS = {
     "state", "result", "kind", "namespace", "database", "rule", "family", "offset",
 }
 INSTANT = {"FastWafUnlistedPageScript", "FastWafSnapshotApplyFailed", "FastWafInternalPanics"}
-ACTION = {"FastWafUnlistedPageScript", "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafLicenseExpiring"}
+ACTION = {"FastWafUnlistedPageScript", "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafLicenseExpiring", "FastWafRuleFeedStale"}
 BASE = [
     "FastWafNoLeader", "FastWafDataPlaneDisconnected", "FastWafSnapshotApplyFailed", "FastWafDataPlanesOutOfSync",
     "FastWafUnlistedPageScript", "FastWafInternalPanics", "FastWafShedding", "FastWafGatewayFailOpen",
     "FastWafPoliciesInvalid",
-    "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh",
+    "FastWafPolicyNotProgrammed", "FastWafDataPlaneMemoryHigh", "FastWafRuleFeedStale",
 ]
 DATA_PLANE = {
     "FastWafDataPlaneDisconnected", "FastWafSnapshotApplyFailed", "FastWafDataPlanesOutOfSync", "FastWafShedding",
