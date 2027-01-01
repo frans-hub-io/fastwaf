@@ -37,6 +37,28 @@ feed:
 This removes the CronJob, its rights and its network rule. Packs that came from the feed stay in force. The controller takes
 each of them back once the image has the same or a newer version.
 
+Until then a pack stays as it is. Rules that block keep blocking, and rules that still [count](#staging) keep counting: only
+the client ends the counting period. The same holds for one pack that you exclude with
+`feed.virtualPatches.packs.<name>.enabled: false`. The controller logs each such rule set once, as `the rule feed does not
+update this rule set any more`. To see which rules count:
+
+```sh
+kubectl -n fastwaf-system get fastwafrulesets -l app.kubernetes.io/managed-by=fastwaf-feed \
+  -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.rules[?(@.stage=="count")].id}{"\n"}{end}'
+```
+
+There are three ways on:
+
+- Wait with turning it off until `counting` is 0 for every pack in the [state](#state).
+- Go back to the pack of the image: `kubectl -n fastwaf-system delete fastwafruleset <name>`. The controller installs its
+  built-in version again, and that one blocks at once. A pack the image does not have is gone after that, and so is every pack
+  with `cvePacks.install: false` or `cvePacks.source: external`.
+- Let a rule block: `kubectl -n fastwaf-system edit fastwafruleset <name>` and remove its `stage: count`. For a rule
+  `<id>.next`, also delete the rule `<id>` and take `.next` off the id. Some rules count because the pack wants it; their
+  description says why.
+
+When you turn the feed on again, rules that still count start a new period.
+
 `feed.enabled: auto` (the default) is on while the chart installs the built-in packs. With `cvePacks.install: false` or
 `cvePacks.source: external` it is off, and `feed.enabled: true` turns it on there.
 
@@ -105,7 +127,7 @@ Repeat the copy regularly: clients accept a feed for 30 days after it was built.
 
 ## What is checked
 
-A check changes something only when all of this holds. Otherwise the installed rules stay in force, and the
+A check installs something only when all of this holds. Otherwise the installed rules stay in force, and the
 [state](#state) says why:
 
 - the signature over the whole document verifies with the public key;
@@ -121,11 +143,17 @@ controller. A rule set of yours with the same name is left alone. The client nev
 
 A rule is known by its content. A new one is installed with `stage: count` and blocks once it was installed for
 `stagingHours`. When a new version changes a rule that blocks today, the old rule keeps blocking and the new one counts
-next to it as `<id>.next` until its time comes, so an update does not open a gap. The promotion happens at a check, so
-the source must be reachable then.
+next to it as `<id>.next` until its time comes, so an update does not open a gap. A rule that the pack itself ships with
+`stage: count` keeps counting.
+
+The change from counting to blocking happens at a check. It does not need the feed: when the source is not reachable or the
+feed is refused or expired, the rules that were installed before still block once their time comes. Nothing else changes then,
+and the problem stays in the [state](#state). A pack with `enabled: false`, and one pinned to another version than the installed
+one, waits.
 
 For IP reputation every address has its own window: addresses that are already blocked stay blocked, new ones count
-first, and addresses that left the list are released at the next check.
+first, and addresses that left the list are released at the next check. Addresses change hands, so this list moves on only
+with a feed that is valid.
 
 Look at what the new rules match before the window ends, in the [console](console.md) or in the audit log (`.next` ids
 and rules with `stage: count`).
@@ -163,6 +191,11 @@ at most 50,000 addresses and networks; private ranges and networks larger than /
 
 The client keeps its state in ConfigMap `fastwaf-feed-state`: the accepted sequence, the installed versions, when each rule
 was first installed, the `problems` of the last check, and `notes` about what it left alone on purpose.
+
+The highest accepted `sequence` is also in the annotation `fastwaf.franshub.io/feed-sequence` of each installed rule set, so it
+survives a lost state. When a feed is refused as older and the problem names a rule set, look at that rule set: if it did not
+come from your feed, delete it or remove its label `app.kubernetes.io/managed-by`. Rule sets with this label that the state does
+not list are in the `notes`.
 
 ```sh
 kubectl -n fastwaf-system get configmap fastwaf-feed-state -o jsonpath='{.data.state\.json}'

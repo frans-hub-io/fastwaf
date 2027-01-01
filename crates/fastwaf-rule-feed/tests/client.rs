@@ -197,18 +197,15 @@ async fn wrong_old_changed_and_expired_feeds_are_refused() {
         "other content",
     )
     .await;
-    refused(
-        feed(6, vec![pack("demo", "1.6", "/x")]),
-        at(24 * 30),
-        "expired",
-    )
-    .await;
+    let mut expired = feed(6, vec![pack("demo", "1.6", "/x")]);
+    expired.expires_at = at(1);
+    refused(expired, at(1), "expired").await;
 
     c.state.lock().unwrap().sequence = 0;
     let s = go(&c, &cfg, &feed(4, vec![pack("demo", "1.6", "/x")]), at(1)).await;
     assert!(
         s.problems[0].contains("is older"),
-        "a lost state does not allow a downgrade"
+        "a state without its number does not allow a downgrade"
     );
 
     let older = feed(6, vec![pack("demo", "1.4", "/x")]);
@@ -301,6 +298,199 @@ async fn an_unreachable_feed_is_recorded_and_changes_nothing() {
         (1, good.succeeded_at, Some(at(6)))
     );
     assert_eq!(c.state().await.unwrap().problems, s.problems);
+}
+
+/// Two packs at 1.1: `demo-1` changed and waits next to the old rule, `demo-2` always counts.
+async fn waiting(c: &Memory) -> (FeedConfig, Feed) {
+    let cfg = config("");
+    let packs = vec![pack("demo", "1.0", "/a"), pack("other", "1.0", "/a")];
+    let first = feed(1, packs);
+    go(c, &cfg, &first, at(0)).await;
+    go(c, &cfg, &first, at(24)).await;
+    let mut v2 = pack("demo", "1.1", "/b");
+    let mut watch = v2["rules"][0].clone();
+    watch["id"] = json!("demo-2");
+    watch["stage"] = json!("count");
+    watch["match"]["contains"] = json!("/watch");
+    v2["rules"].as_array_mut().unwrap().push(watch);
+    let f = feed(2, vec![v2, pack("other", "1.0", "/a")]);
+    go(c, &cfg, &f, at(24)).await;
+    assert_eq!(
+        c.rules("demo"),
+        [
+            "demo-1 block /a",
+            "demo-1.next count /b",
+            "demo-2 count /watch"
+        ]
+    );
+    (cfg, f)
+}
+
+async fn without_a_feed(c: &Memory, cfg: &FeedConfig, now: DateTime<Utc>) -> State {
+    let pinned = PublicKey::from_pem(public_pem(&key(1)).as_bytes()).unwrap();
+    let down = Err("rules.example.com: connection refused".to_owned());
+    let all = ["feeds.ipReputation".to_owned()];
+    apply(cfg, c, &all, &pinned, &down, now).await.unwrap()
+}
+
+#[tokio::test]
+async fn rules_go_on_to_block_without_a_usable_feed() {
+    const DONE: [&str; 2] = ["demo-1 block /b", "demo-2 count /watch"];
+    let normal = Memory::default();
+    let (cfg, f) = waiting(&normal).await;
+    go(&normal, &cfg, &f, at(48)).await;
+    assert_eq!(normal.rules("demo"), DONE);
+
+    for why in ["down", "expired", "older", "changed", "signature"] {
+        let c = Memory::default();
+        let (cfg, f) = waiting(&c).await;
+        let before = c.get("demo");
+        let newer = pack("demo", "1.2", "/x");
+        let check = async |now| match why {
+            "down" => without_a_feed(&c, &cfg, now).await,
+            "expired" => {
+                let mut f = feed(3, vec![newer.clone()]);
+                f.expires_at = at(25);
+                go(&c, &cfg, &f, now).await
+            }
+            "older" => go(&c, &cfg, &feed(1, vec![newer.clone()]), now).await,
+            "changed" => go(&c, &cfg, &feed(2, vec![newer.clone()]), now).await,
+            _ => signed(&c, &cfg, &f, &key(2), now).await,
+        };
+        let s = check(at(47)).await;
+        assert_eq!(s.problems.len(), 1, "{why}: {:?}", s.problems);
+        assert_eq!(c.get("demo"), before, "{why}: the window has not ended");
+        assert_eq!(s.rule_sets["demo"].next_at, Some(at(48)), "{why}");
+        let s = check(at(48)).await;
+        assert_eq!(s.problems.len(), 1, "{why}: {:?}", s.problems);
+        assert_eq!(s.sequence, 2, "{why}");
+        assert!(s.succeeded_at < s.checked_at, "{why}");
+        let after = c.get("demo");
+        assert_eq!(after, normal.get("demo"), "{why}: as with a usable feed");
+        assert_eq!(after["spec"]["version"], "1.1", "{why}");
+        assert_eq!(s.rule_sets["demo"].counting, 0, "{why}");
+        let writes = *c.writes.lock().unwrap();
+        check(at(100)).await;
+        assert_eq!(c.rules("demo"), DONE, "{why}: a rule the pack counts stays");
+        assert_eq!(*c.writes.lock().unwrap(), writes, "{why}");
+        let s = go(&c, &cfg, &f, at(101)).await;
+        assert!(s.problems.is_empty(), "{why}: {:?}", s.problems);
+        assert_eq!(*c.writes.lock().unwrap(), writes, "{why}: nothing to fix");
+    }
+}
+
+#[tokio::test]
+async fn without_a_feed_only_known_packs_of_this_client_change() {
+    let untouched = async |cfg: &str, change: &dyn Fn(&Memory)| {
+        let c = Memory::default();
+        waiting(&c).await;
+        change(&c);
+        let before = c.get("demo");
+        without_a_feed(&c, &config(cfg), at(60)).await;
+        assert_eq!(c.get("demo"), before, "{cfg}");
+    };
+    let label = |v: Value| {
+        move |c: &Memory| {
+            let mut all = c.objects.lock().unwrap();
+            all.get_mut("demo").unwrap()["metadata"]["labels"][MANAGED_BY] = v.clone();
+        }
+    };
+    untouched(
+        "virtualPatches: {enabled: false}\nipReputation: {enabled: true}\n",
+        &|_| (),
+    )
+    .await;
+    untouched(
+        "virtualPatches: {packs: {demo: {enabled: false}}}\n",
+        &|_| (),
+    )
+    .await;
+    untouched(
+        "virtualPatches: {packs: {demo: {version: '1.0'}}}\n",
+        &|_| (),
+    )
+    .await;
+    untouched("", &label(json!("fastwaf-controller"))).await;
+    untouched("", &label(json!("somebody"))).await;
+    untouched("", &|c| {
+        let mut all = c.objects.lock().unwrap();
+        all.get_mut("demo").unwrap()["spec"]["version"] = json!("1.3");
+    })
+    .await;
+    untouched("", &|c| *c.state.lock().unwrap() = State::default()).await;
+}
+
+#[tokio::test]
+async fn a_state_of_an_older_version_waits_for_a_feed() {
+    let c = Memory::default();
+    let (cfg, f) = waiting(&c).await;
+    let mut old = serde_json::to_value(&*c.state.lock().unwrap()).unwrap();
+    for s in old["ruleSets"].as_object_mut().unwrap().values_mut() {
+        assert!(s.as_object_mut().unwrap().remove("waiting").is_some());
+    }
+    *c.state.lock().unwrap() = serde_json::from_value(old).unwrap();
+    let before = c.get("demo");
+    without_a_feed(&c, &cfg, at(60)).await;
+    assert_eq!(c.get("demo"), before);
+    go(&c, &cfg, &f, at(61)).await;
+    assert_eq!(c.rules("demo"), ["demo-1 block /b", "demo-2 count /watch"]);
+}
+
+#[tokio::test]
+async fn a_pinned_version_the_feed_dropped_still_goes_on_to_block() {
+    let c = Memory::default();
+    waiting(&c).await;
+    let cfg = config("virtualPatches: {packs: {demo: {version: '1.1'}}}\n");
+    let f = feed(3, vec![pack("demo", "1.2", "/x")]);
+    let s = go(&c, &cfg, &f, at(48)).await;
+    assert!(s.problems.is_empty(), "{:?}", s.problems);
+    assert_eq!(c.rules("demo"), ["demo-1 block /b", "demo-2 count /watch"]);
+}
+
+#[tokio::test]
+async fn the_feed_number_comes_from_rule_sets_the_state_lists() {
+    let c = Memory::default();
+    let cfg = config("");
+    go(&c, &cfg, &feed(5, vec![pack("demo", "1.0", "/a")]), at(0)).await;
+    c.objects.lock().unwrap().insert(
+        "stray".into(),
+        json!({
+            "metadata": {
+                "name": "stray",
+                "labels": {MANAGED_BY: "fastwaf-feed"},
+                "annotations": {SEQUENCE: "900"},
+            },
+            "spec": {"version": "1.0", "rules": []},
+        }),
+    );
+    let s = go(&c, &cfg, &feed(6, vec![pack("demo", "1.1", "/a")]), at(1)).await;
+    assert!(s.problems.is_empty(), "{:?}", s.problems);
+    assert_eq!((s.sequence, s.notes.len()), (6, 1), "{:?}", s.notes);
+    assert!(s.notes[0].starts_with("stray: "), "{:?}", s.notes);
+
+    *c.state.lock().unwrap() = State::default();
+    let older = feed(4, vec![pack("demo", "1.2", "/x")]);
+    let before = c.get("demo");
+    let s = go(&c, &cfg, &older, at(2)).await;
+    assert!(
+        s.problems[0].contains("older than feed 900")
+            && s.problems[0].contains(SEQUENCE)
+            && s.problems[0].contains("rule set stray"),
+        "{:?}",
+        s.problems
+    );
+    assert_eq!((s.sequence, c.get("demo")), (0, before.clone()));
+    c.objects.lock().unwrap().remove("stray");
+    let s = go(&c, &cfg, &older, at(3)).await;
+    assert!(
+        s.problems[0].contains("older than feed 6") && s.problems[0].contains("rule set demo"),
+        "{:?}",
+        s.problems
+    );
+    assert_eq!(c.get("demo"), before, "an empty state does not go back");
+    let s = go(&c, &cfg, &feed(7, vec![pack("demo", "1.2", "/x")]), at(4)).await;
+    assert!(s.problems.is_empty(), "{:?}", s.problems);
+    assert_eq!(s.sequence, 7);
 }
 
 #[tokio::test]

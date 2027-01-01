@@ -29,6 +29,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   API server cannot be read.
 - With `networkPolicy.feedEgress` empty, the feed client may reach port 443 on public addresses.
 - The controller no longer overwrites a built-in pack that changed since it was read.
+- Rules of the feed go on from counting to blocking also when a check finds no usable feed.
+- The controller logs once which rule sets of the feed still have counting rules after the feed or the pack was turned off.
+- The names of Secrets in the chart values are checked against the schema and quoted in the manifests.
 
 ## [0.5.1] - 2027-01-01
 

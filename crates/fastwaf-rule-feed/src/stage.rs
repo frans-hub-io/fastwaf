@@ -27,6 +27,9 @@ pub struct Staged {
     pub counting: usize,
     /// When the next one may block.
     pub next_at: Option<DateTime<Utc>>,
+    /// Digests of the rules that count only until their window ends. A rule the pack itself ships
+    /// with `stage: count` is not among them.
+    pub waiting: BTreeSet<String>,
 }
 
 impl Staged {
@@ -96,11 +99,12 @@ pub fn pack_rules(
             out.rules.push(r.clone());
             continue;
         }
-        let since = *seen.entry(d).or_insert(now);
+        let since = *seen.entry(d.clone()).or_insert(now);
         if counts(r) || now - since >= window {
             out.rules.push(r.clone());
         } else {
             out.counts_until(since + window, 1);
+            out.waiting.insert(d);
             match before {
                 Some(b) => {
                     out.rules.push(b.clone());
@@ -114,6 +118,43 @@ pub fn pack_rules(
                 }
                 None => out.rules.push(with(r, &[("stage", json!("count"))])),
             }
+        }
+    }
+    out
+}
+
+/// The rules of an object without its pack: those of `waiting` whose window ended block, and a
+/// changed rule takes the place of the one it was counting next to. Everything else stays as it
+/// is, so the answer is what [`pack_rules`] gives for the same version.
+pub fn promote(
+    installed: &Value,
+    waiting: &BTreeSet<String>,
+    seen: &FirstSeen,
+    window: Duration,
+    now: DateTime<Utc>,
+) -> Staged {
+    let mut out = Staged::default();
+    for r in installed["rules"].as_array().into_iter().flatten() {
+        let base = id(r).strip_suffix(NEXT_SUFFIX).unwrap_or(id(r));
+        let mut ready = with(r, &[("id", json!(base))]);
+        if let Some(o) = ready.as_object_mut() {
+            o.remove("stage");
+        }
+        let d = rule_digest(&ready);
+        let since = seen.get(&d).filter(|_| counts(r) && waiting.contains(&d));
+        match since {
+            Some(since) if now - *since >= window => {
+                match out.rules.iter_mut().find(|o| id(o) == base) {
+                    Some(old) => *old = ready,
+                    None => out.rules.push(ready),
+                }
+            }
+            Some(since) => {
+                out.counts_until(*since + window, 1);
+                out.waiting.insert(d);
+                out.rules.push(r.clone());
+            }
+            None => out.rules.push(r.clone()),
         }
     }
     out
@@ -285,6 +326,38 @@ mod tests {
         let back = pack_rules(&v1, Some(&spec(&v2, &s)), &mut seen, day, t(55));
         assert_eq!(shape(&back), [("demo-1".into(), false)]);
         assert_eq!(back.rules[0]["match"]["contains"], "/old");
+    }
+
+    #[test]
+    fn promotion_without_the_pack_gives_the_same_rules() {
+        let day = Duration::hours(24);
+        let mut seen = FirstSeen::new();
+        let v1 = a_pack("1.0", &[("demo-1", "/old"), ("demo-2", "/same")]);
+        let s = pack_rules(&v1, None, &mut seen, day, t(0));
+        let s = pack_rules(&v1, Some(&spec(&v1, &s)), &mut seen, day, t(24));
+        let mut v2 = a_pack(
+            "1.1",
+            &[
+                ("demo-1", "/new"),
+                ("demo-2", "/same"),
+                ("demo-3", "/more"),
+                ("demo-4", "/watch"),
+            ],
+        );
+        v2.rules[3]["stage"] = json!("count");
+        let s = pack_rules(&v2, Some(&spec(&v1, &s)), &mut seen, day, t(30));
+        assert_eq!((s.counting, s.waiting.len()), (2, 2));
+        let obj = spec(&v2, &s);
+
+        let early = promote(&obj, &s.waiting, &seen, day, t(53));
+        assert_eq!(early, s, "nothing changes before the window ends");
+        let old_state = promote(&obj, &BTreeSet::new(), &seen, day, t(54));
+        assert_eq!(old_state.rules, s.rules, "unknown rules stay as they are");
+
+        let done = promote(&obj, &s.waiting, &seen, day, t(54));
+        assert_eq!(done, pack_rules(&v2, Some(&obj), &mut seen, day, t(54)));
+        assert_eq!(done.rules, v2.rules);
+        assert!(counts(&done.rules[3]), "the pack wants this one to count");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! `fastwaf feed sync`: one check of the feed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context as _, anyhow, bail};
 use chrono::{DateTime, Duration, Utc};
@@ -92,6 +92,9 @@ pub struct Installed {
     pub next_at: Option<DateTime<Utc>>,
     /// First installation of each rule.
     pub seen: FirstSeen,
+    /// Digests of the rules that count only until their window ends. A state saved by an older
+    /// version has none; then the next usable feed fills it in.
+    pub waiting: BTreeSet<String>,
 }
 
 /// The objects the client reads and writes.
@@ -402,6 +405,7 @@ impl Run<'_> {
                 counting: t.staged.counting,
                 next_at: t.staged.next_at,
                 seen: t.seen,
+                waiting: t.staged.waiting,
             },
         );
         Ok(())
@@ -484,7 +488,7 @@ impl Run<'_> {
             id.as_deref(),
         )?;
         let Some(p) = pick else {
-            return Ok(());
+            return self.promote(name, now).await;
         };
         let mut seen = self
             .state
@@ -512,6 +516,59 @@ impl Run<'_> {
             seen,
         })
         .await
+    }
+
+    /// Goes on with the staging of the packs that are installed when there is no usable feed: their
+    /// rules were accepted before, so they block once their window ended. An expired feed is no
+    /// exception; it only brings nothing new.
+    async fn promote_all(&mut self, now: DateTime<Utc>) {
+        let names: Vec<String> = self.state.rule_sets.keys().cloned().collect();
+        for name in names.iter().filter(|n| *n != IP_RULE_SET) {
+            if let Err(e) = self.promote(name, now).await {
+                self.problems.push(format!("pack {name}: {e}"));
+            }
+        }
+    }
+
+    /// Lets the rules of an installed pack block whose window ended. Only the stage changes, and
+    /// only in an object of this client that still has the version the state was saved for.
+    async fn promote(&mut self, name: &str, now: DateTime<Utc>) -> Result<(), String> {
+        let settings = self.cfg.virtual_patches.packs.get(name);
+        let (Some(o), Some(st)) = (self.objects.get(name), self.state.rule_sets.get_mut(name))
+        else {
+            return Ok(());
+        };
+        let version = o["spec"]["version"].as_str().unwrap_or_default();
+        let pinned_elsewhere = settings
+            .and_then(|s| s.version.as_deref())
+            .and_then(Version::parse)
+            .is_some_and(|p| !Version::parse(version).is_some_and(|v| v.same(&p)));
+        if settings.is_some_and(|s| !s.enabled)
+            || label(Some(o), MANAGED_BY) != Some(OWNER)
+            || version != st.version
+            || pinned_elsewhere
+            || st.waiting.is_empty()
+        {
+            return Ok(());
+        }
+        let window = Duration::hours(i64::from(self.cfg.staging_hours));
+        let staged = stage::promote(&o["spec"], &st.waiting, &st.seen, window, now);
+        if o["spec"]["rules"].as_array() != Some(&staged.rules) {
+            let mut next = o.clone();
+            next["spec"]["rules"] = json!(staged.rules);
+            if let Some(m) = next.as_object_mut() {
+                m.remove("status");
+            }
+            if let Err(e) = self.cluster.write(next).await {
+                self.state.conflict |= is_conflict(&e);
+                return Err(format!("writing the rule set: {e:#}"));
+            }
+            tracing::info!(rule_set = name, version = %st.version, counting = staged.counting, "rules block now, their counting period is over");
+        }
+        st.counting = staged.counting;
+        st.next_at = staged.next_at;
+        st.waiting = staged.waiting;
+        Ok(())
     }
 
     async fn ip(&mut self, feed: &Feed, now: DateTime<Utc>) -> Result<(), String> {
@@ -575,6 +632,32 @@ impl Run<'_> {
         .await
     }
 
+    /// The highest feed number accepted before, and the rule set that holds it when that is not
+    /// the state. Only rule sets the state lists are asked. A state without a number was lost or
+    /// never written; then every rule set with the label of this client is asked.
+    fn newest(&mut self) -> (u64, Option<String>) {
+        let lost = self.state.sequence == 0;
+        let mut newest = (self.state.sequence, None);
+        for (name, o) in &self.objects {
+            if label(Some(o), MANAGED_BY) != Some(OWNER) {
+                continue;
+            }
+            if !lost && !self.state.rule_sets.contains_key(name) {
+                self.notes.push(format!(
+                    "{name}: has the label of the rule feed but is not in its state; its feed number is ignored"
+                ));
+                continue;
+            }
+            let number = o["metadata"]["annotations"][SEQUENCE].as_str();
+            if let Some(n) = number.and_then(|n| n.parse().ok())
+                && n > newest.0
+            {
+                newest = (n, Some(name.clone()));
+            }
+        }
+        newest
+    }
+
     /// Checks the document against what was accepted before.
     fn accept(
         &mut self,
@@ -584,20 +667,13 @@ impl Run<'_> {
     ) -> Result<Feed, String> {
         let feed = Feed::verified(&document.0, &document.1, key)?;
         let digest = format::sha256(&document.0);
-        let newest = self
-            .objects
-            .values()
-            .filter(|o| label(Some(o), MANAGED_BY) == Some(OWNER))
-            .filter_map(|o| {
-                o["metadata"]["annotations"][SEQUENCE]
-                    .as_str()?
-                    .parse()
-                    .ok()
-            })
-            .fold(self.state.sequence, u64::max);
+        let (newest, holder) = self.newest();
         if feed.sequence < newest {
+            let from = holder.map_or_else(String::new, |name| {
+                format!(" according to the annotation {SEQUENCE} of the rule set {name}")
+            });
             return Err(format!(
-                "feed {} is older than feed {newest}, which was accepted before; refused",
+                "feed {} is older than feed {newest}, which was accepted before{from}; refused",
                 feed.sequence
             ));
         }
@@ -623,7 +699,9 @@ impl Run<'_> {
 }
 
 /// Applies a downloaded document (or records why there is none) and saves the state. The
-/// answer is the state; its `problems` are empty when everything worked.
+/// answer is the state; its `problems` are empty when everything worked. Without a usable
+/// document nothing new is installed, but the rules that are installed still go on from counting
+/// to blocking.
 ///
 /// The CVE rule packs need no license. IP reputation needs [`IP_FEATURE`] in `features`.
 pub async fn apply(
@@ -664,7 +742,12 @@ pub async fn apply(
                     run.problems.push(format!("IP reputation: {e}"));
                 }
             }
-            Err(e) => run.problems.push(e),
+            Err(e) => {
+                run.problems.push(e);
+                if packs {
+                    run.promote_all(now).await;
+                }
+            }
         }
     }
     let mut state = run.state;
