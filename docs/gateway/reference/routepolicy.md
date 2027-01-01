@@ -229,7 +229,8 @@ spec:
 ## Session affinity
 
 `sessionAffinity` keeps the requests of a client on one endpoint of the backend with a cookie. The backend does not see
-the cookie, and it tells nothing about the endpoint.
+the cookie. Its value names the endpoint in a form that is not meant for reading, but do not rely on it to hide how many
+endpoints there are.
 
 | Field | Default | Description |
 |---|---|---|

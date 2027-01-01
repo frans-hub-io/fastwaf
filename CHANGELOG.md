@@ -47,8 +47,8 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
 - A rule accepts a session only for its own `sessionDuration` since the login, also one that another rule with the same
   provider and client began. Sessions from before the upgrade keep working at the rule where they began; at a rule with a
   shorter `sessionDuration` they can need a new login.
-- An upgrade stops every Pod of the old controller before it starts the new ones, so controllers of two versions do not work
-  side by side. It leaves the cluster without a controller for some seconds; the data plane keeps its rules and serves traffic.
+- An upgrade ends all Pods of the old controller at once instead of one after another, and a new controller works only when
+  no old one leads. It leaves the cluster without a controller for some seconds; the data plane keeps its rules and serves traffic.
 - In a chain of policies, a route policy that names its own object for a pack in `enforcedPacks` no longer replaces the pack:
   the reference of the policy above or the installed pack stays, and the status shows a warning. Rules of an enforced pack
   are also kept when another pack has a rule with the same id.

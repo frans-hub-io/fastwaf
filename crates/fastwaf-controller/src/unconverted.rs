@@ -337,7 +337,8 @@ pub fn message(objects: &[Unconverted]) -> String {
     format!(
         "these objects are still in the format of 0.4: {}; nothing is changed until they are converted. \
          Stop every controller of 0.4 first: it would drop settings of converted objects. Then convert \
-         the objects with fastwaf migrate v1beta1 and replace them",
+         the objects with fastwaf migrate v1beta1 and replace them. Do not edit, patch, label or annotate \
+         them before: that drops the settings whose names changed",
         named.join("; ")
     )
 }

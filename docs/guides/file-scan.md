@@ -59,7 +59,8 @@ the finding. With `action: Log` it is only recorded. To try it, upload the harml
 - a body that is called a form or lines of JSON and is not;
 - XML that no [OpenAPI document](../getting-started/first-policy.md) of the route declares.
 
-JSON and form bodies are data, not files; a file inside them, such as Base64 text, is not scanned. A request that
+JSON and form bodies are data, not files; a file inside them, such as Base64 text, is not scanned. The same holds for gRPC
+messages: bytes in their fields are not sent to the scanner. A request that
 another rule refuses is not sent to the scanner. A compressed body is unpacked first; archives are the scanner's job. With
 `decompression` set to `PassThrough` a compressed body, JSON included, counts as one without an answer.
 

@@ -105,6 +105,7 @@ add:
 | `staticRules` with action `Allow` | matching requests skip route validation, signatures and the checks of MCP and LLM traffic | protocol checks, limits, rate limits, CVE rule packs and access rules; static rules with action `Block`, which win over every `Allow` |
 | `exclusions` | signature rules do not look at the named parts of a request | the other rules and parts |
 | `signatures.disabledRules` | the named signature rules are off | the other rules |
+| `botProtection.rules` with action `Allow` | matching clients get no browser check | everything else |
 
 `overrides.staticRules` does not close this: a `Block` rule refuses what it names, but no rule takes the `Allow` of a route
 back. When route owners must not have these items, close them where the policies are written:

@@ -94,8 +94,15 @@ changes nothing: the data plane and the gateway keep the last configuration. Its
 kubectl -n fastwaf-system get events --field-selector reason=WaitingForConversion
 ```
 
-If you upgraded the chart without these steps, nothing is lost: the chart stops the controller of 0.4 before the new one
-starts. Check with `kubectl -n fastwaf-system get pods` that no Pod of 0.4 is left, convert the objects that are named and
+If you upgraded the chart without these steps, the objects still hold all their settings: the chart stops the controller of 0.4
+before the new one starts.
+
+**Do not change an object that is not converted in any other way than replacing it with the converted manifest.** An edit, a
+patch, a label or an annotation makes Kubernetes store the object in the new format without the settings whose names changed, and
+the controller then takes it as converted. Pause tools that write to these objects, and export them (step 1) before anything
+else.
+
+Check with `kubectl -n fastwaf-system get pods` that no Pod of 0.4 is left, convert the objects that are named and
 replace them. The new controller goes on by itself within seconds. Do not wait long: new Pods of the data plane become Ready
 only when the controller works.
 
