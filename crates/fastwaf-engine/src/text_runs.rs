@@ -6,10 +6,10 @@
 //! nothing).
 //!
 //! In binary data chance looks like attacks, so it is read in another way, but also to its end:
-//! the values of form fields, and every run of text that is too long for chance. Only a whole
-//! file of a known format ([`is_file`]), whose text is that of the file, is not searched for runs.
-//! Of a Protocol Buffers message each string is inspected on its own, and each run of text that
-//! is more than one string.
+//! the values of form fields, and every run of text that is too long for chance. Of a Protocol
+//! Buffers message each string is inspected on its own, and each run of text that is more than
+//! one string. The text inside one whole file of a known format ([`is_file`]) is kept apart,
+//! because honest files have text that looks like an attack.
 //!
 //! The client chooses the bytes, so no property of them reduces the inspection to the start of
 //! the body. The operator can: of types expected to be binary only the text at the start is
@@ -41,7 +41,7 @@ const FEW_INVALID: usize = 2;
 /// and one for so many bytes of text.
 const MAX_GAP: usize = 8;
 const GAP_SHARE: usize = 4;
-/// Longest name of a form field.
+/// Longest plain name of a form field.
 const MAX_FIELD_NAME: usize = 64;
 /// Messages inside messages.
 const PROTO_DEPTH: u8 = 8;
@@ -64,6 +64,8 @@ pub(crate) struct Text {
     pub(crate) readings: Vec<Vec<u8>>,
     /// The strings of a Protocol Buffers message.
     pub(crate) strings: Vec<Vec<u8>>,
+    /// Text inside a whole file of a known format.
+    pub(crate) file: Vec<Vec<u8>>,
 }
 
 /// Collects the text of a body. `data` says that the operator expects binary data here; nothing
@@ -76,13 +78,19 @@ pub(crate) fn text(body: &[u8], data: bool) -> Text {
         }
         return Text {
             readings: at_most(readings),
-            strings: Vec::new(),
+            ..Text::default()
         };
     }
-    message_text(body, data).unwrap_or_else(|| Text {
+    if let Some(text) = message_text(body, data) {
+        return text;
+    }
+    if !data && is_file(body) {
+        return file_text(body);
+    }
+    Text {
         readings: readings(body, data),
-        strings: Vec::new(),
-    })
+        ..Text::default()
+    }
 }
 
 /// The form fields of a long body of a text type, which itself is inspected as it is.
@@ -91,7 +99,7 @@ pub(crate) fn form_text(body: &[u8]) -> Text {
     add_form_values(body, FormIn::Text, &mut readings);
     Text {
         readings: at_most(readings),
-        strings: Vec::new(),
+        ..Text::default()
     }
 }
 
@@ -104,11 +112,11 @@ fn readings(body: &[u8], data: bool) -> Vec<Vec<u8>> {
         }
     };
     let control = body.iter().filter(|b| is_control(**b)).count();
-    let format = is_file(body)
-        || data
-            && (body.starts_with(b"%PDF-")
-                || body.starts_with(b"PK\x03\x04")
-                || body.get(257..262) == Some(b"ustar"));
+    let format = data
+        && (is_file(body)
+            || body.starts_with(b"%PDF-")
+            || body.starts_with(b"PK\x03\x04")
+            || body.get(257..262) == Some(b"ustar"));
     if format || control >= BINARY_MIN.max(body.len() / BINARY_SHARE) {
         return binary();
     }
@@ -130,53 +138,83 @@ fn readings(body: &[u8], data: bool) -> Vec<Vec<u8>> {
 /// The text of binary data for readers of text and of forms.
 fn data_readings(body: &[u8]) -> Vec<Vec<u8>> {
     let mut out = vec![start(body).to_vec()];
-    if is_file(body) {
-        add_form_values(body, FormIn::File, &mut out);
-    } else {
-        let runs = Runs::of(body);
-        add_form_values(body, FormIn::Data(shortest_run(runs.count)), &mut out);
-        runs.add(body, 0, |_| true, &mut out);
-    }
+    add_form_values(body, FormIn::Data, &mut out);
+    Runs::of(body).add(body, |_| true, &mut out);
     at_most(out)
 }
 
+/// The text of a whole file, apart from what belongs to a form: the readings are the text at the
+/// start and the form fields.
+fn file_text(body: &[u8]) -> Text {
+    let mut readings = vec![start(body).to_vec()];
+    let mut file = Vec::new();
+    let form = pairs(start(body))
+        .next()
+        .is_some_and(|(name, _)| !name.iter().any(u8::is_ascii_whitespace));
+    for (name, value) in pairs(body) {
+        let to = if form || is_plain(name) {
+            &mut readings
+        } else {
+            &mut file
+        };
+        add_form_value(value, to);
+    }
+    Runs::of(body).add(body, |_| true, &mut file);
+    Text {
+        readings: at_most(readings),
+        file: at_most(file),
+        ..Text::default()
+    }
+}
+
+/// Whether a form field has a name as programs give it.
+fn is_plain(name: &[u8]) -> bool {
+    name.len() <= MAX_FIELD_NAME
+        && name.iter().any(u8::is_ascii_alphanumeric)
+        && name
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.:$[]%+".contains(b))
+}
+
 /// Where form fields are looked for.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum FormIn {
     /// Only values that the decoding changes are added: the others are in the text as they are.
     Text,
-    /// Of a value with noise in it the runs of this length are added.
-    Data(usize),
-    /// Of a value with noise in it only the text at the start is added.
-    File,
+    /// Every value is added: a short one is no run of its own.
+    Data,
 }
 
 /// Adds the decoded value of each form field.
 fn add_form_values(body: &[u8], place: FormIn, out: &mut Vec<Vec<u8>>) {
-    for raw in form_values(body) {
-        if matches!(place, FormIn::Text) && !raw.iter().any(|b| matches!(b, b'%' | b'+')) {
-            continue;
-        }
-        let (value, _) = form_decode(raw);
-        match place {
-            _ if is_clean(&value) => out.push(value),
-            FormIn::Text => Runs::of(&value).add(&value, 0, |_| true, out),
-            FormIn::Data(least) => Runs::of(&value).add(&value, least, |_| true, out),
-            FormIn::File => out.push(start(&value).to_vec()),
+    for (_, raw) in pairs(body) {
+        if place == FormIn::Data || raw.iter().any(|b| matches!(b, b'%' | b'+')) {
+            add_form_value(raw, out);
         }
     }
 }
 
-/// The values of `name=value` at the start of the body and after each `&`.
-fn form_values(body: &[u8]) -> impl Iterator<Item = &[u8]> {
-    let in_name = |b: &u8| b.is_ascii_alphanumeric() || b"_-.[]%+".contains(b);
-    body.split(|b| *b == b'&').filter_map(move |pair| {
-        let name = pair
-            .iter()
-            .take(MAX_FIELD_NAME + 1)
-            .take_while(|b| in_name(b));
-        let value = pair.get(name.count()..)?.strip_prefix(b"=")?;
-        (!value.is_empty()).then_some(value)
+/// Adds the decoded value of a form field. Of a value with noise in it the text at the start and
+/// each run are added.
+fn add_form_value(raw: &[u8], out: &mut Vec<Vec<u8>>) {
+    let (value, _) = form_decode(raw);
+    if is_clean(&value) {
+        out.push(value);
+        return;
+    }
+    let runs = Runs::of(&value);
+    if runs.count > FEW_RUNS {
+        out.push(start(&value).to_vec());
+    }
+    runs.add(&value, |_| true, out);
+}
+
+/// The pairs `name=value` at the start of the body and after each `&`. The name is text.
+fn pairs(body: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    body.split(|b| *b == b'&').filter_map(|pair| {
+        let at = memchr::memchr(b'=', pair)?;
+        let (name, value) = (&pair[..at], &pair[at + 1..]);
+        (!value.is_empty() && is_clean(name)).then_some((name, value))
     })
 }
 
@@ -243,15 +281,9 @@ impl Runs {
         }
     }
 
-    /// Adds each run, not below `least` bytes, that `wanted` accepts by its place in `body`, and
-    /// runs with control bytes between them as one text.
-    fn add(
-        mut self,
-        body: &[u8],
-        least: usize,
-        wanted: impl Fn(&Range<usize>) -> bool,
-        out: &mut Vec<Vec<u8>>,
-    ) {
+    /// Adds each long run that `wanted` accepts by its place in `body`, and runs with control
+    /// bytes between them as one text.
+    fn add(mut self, body: &[u8], wanted: impl Fn(&Range<usize>) -> bool, out: &mut Vec<Vec<u8>>) {
         if self.invalid <= FEW_INVALID {
             // The control bytes are noise in a text, however many.
             self.joined.clear();
@@ -268,7 +300,7 @@ impl Runs {
                 at += text.len() + chunk.invalid().len();
             }
         }
-        let min = shortest_run(self.count).max(least);
+        let min = shortest_run(self.count);
         for (place, text) in self.joined {
             if text >= min && wanted(&place) {
                 out.push(without_noise(&body[place], None, false));
@@ -474,11 +506,12 @@ fn message_text(body: &[u8], data: bool) -> Option<Text> {
             from = v.end;
         }
         blank(&mut framed[from..]);
-        Runs::of(&framed).add(&framed, 0, more_than_one, &mut out);
+        Runs::of(&framed).add(&framed, more_than_one, &mut out);
     }
     Some(Text {
         readings: at_most(out),
         strings: at_most(strings.into_iter().map(<[u8]>::to_vec).collect()),
+        ..Text::default()
     })
 }
 
@@ -732,32 +765,31 @@ mod tests {
     #[test]
     fn of_binary_data_every_form_value_is_read() {
         let body = [
-            &b"PK\x03\x04=1&q=a b&long name=x&r%5B%5D=\x01c=d&s=&t"[..],
+            &b"PK\x03\x04=1&q=a b&$long name=x&\x01no=y&r%5B%5D=\x01c=d&s=&t"[..],
             &[1; 40],
         ]
         .concat();
         assert_eq!(
-            form_values(&body).collect::<Vec<_>>(),
-            [&b"a b"[..], b"\x01c=d"]
+            pairs(&body).map(|p| p.1).collect::<Vec<_>>(),
+            [&b"a b"[..], b"x", b"\x01c=d"]
         );
         assert!(texts(&body).iter().any(|t| t == "a b"));
         let split: Vec<u8> = b"&q=some text".iter().flat_map(|b| [*b, 1, 2]).collect();
         let body = [&[1; 40][..], b"&q=", &split[9..], b"&"].concat();
         assert!(texts(&body).iter().any(|t| t == "some text"));
         assert_eq!(
-            form_values(b"=1&a==b").collect::<Vec<_>>(),
+            pairs(b"=1&a==b").map(|p| p.1).collect::<Vec<_>>(),
             [&b"1"[..], b"=b"]
         );
     }
 
     #[test]
-    fn a_whole_file_is_not_searched_for_runs() {
-        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x28tEXt".to_vec();
-        png.extend(b"a few words in a row, longer than chance\0\0\0\0");
-        png.extend(b"\0\0\0\0IEND\xae\x42\x60\x82");
-        assert!(!texts(&png).concat().contains("words"));
-        png.push(0);
-        assert!(texts(&png).concat().contains("words"));
+    fn a_short_form_value_is_read_in_any_data() {
+        let noise = random(40_000);
+        for value in [&b"short\xff"[..], b"\xff\x01short", b"short", b"sh\x01ort"] {
+            let body = [&noise[..20_000], b"&a=", value, b"&", &noise[20_000..]].concat();
+            assert!(texts(&body).iter().any(|t| t == "short"), "{value:?}");
+        }
     }
 
     #[test]

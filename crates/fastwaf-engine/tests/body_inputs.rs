@@ -7,8 +7,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use fastwaf_core::{
-    Action, AdapterKind, BodyChunk, Digest, GatewayKind, HeaderList, MediaRange, Mode, Phases,
-    PluginRegistry, Reason, RequestHead, RequestId, Step, TxMeta, Verdict,
+    Action, AdapterKind, BodyChunk, Digest, Finding, FindingKind, GatewayKind, HeaderList,
+    Location, MediaRange, Mode, Phases, PluginRegistry, Reason, RequestHead, RequestId, Step,
+    TxMeta, Verdict,
 };
 use fastwaf_engine::{CompileLimits, CompiledPolicy, ObjectStore, Transaction, compile_policy};
 use fastwaf_ir::{
@@ -545,6 +546,21 @@ fn a_body_that_looks_like_data_is_scanned_to_its_end() {
             "message",
             fields(&[r#"{"a":1,"A":1,"#, "\"\x7f\":", &format!("\"{x}\""), "}"]),
         );
+        // A file by its first and last bytes.
+        for (start, end) in [
+            ("%PDF-", "startxref%%EOF"),
+            ("RIFF\x40\0\0\0", ""),
+            ("GIF89a\x01\0\x01\0\0\0\0!\x7e\x7f", "\0;"),
+            (
+                "PK\x03\x04",
+                "PK\x05\x06\0\0\0\0\x01\0\x01\0\0\0\0\0\0\0\0\0\0\0",
+            ),
+            ("\0asm\x01\0\0\0\0\x7f", ""),
+            ("\x7fELF\x01\x01\x01", ""),
+        ] {
+            add("file", format!("{start}=1&q=\x01{x}&z={end}"));
+            add("file, text", format!("{start} 1.7\n\x01{x}\n{end}"));
+        }
         add("message, form", in_field(format!("&x=\x7f&q={x}&pad=")));
         add("message, number", format!("\x08\x01{}", fields(&[x])));
         // Noise inside the value, for a reader that drops it.
@@ -568,6 +584,135 @@ fn a_body_that_looks_like_data_is_scanned_to_its_end() {
             }
         }
     }
+}
+
+/// Whole files with `text` inside.
+fn whole_files(text: &str) -> [(&'static str, Vec<u8>); 3] {
+    let chunk = |kind: &str, data: &str| {
+        let len = (data.len() as u32).to_be_bytes();
+        [&len, kind.as_bytes(), data.as_bytes(), b"crc!"].concat()
+    };
+    let png = [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk("IHDR", &"\0".repeat(13)),
+        chunk("tEXt", &format!("\x01{text}\x01")),
+        chunk("IDAT", &"\x02".repeat(40)),
+        chunk("IEND", ""),
+    ];
+    let pdf = format!("%PDF-1.7\n\x01\n{text}\n");
+    let end = format!("xref\n0 0\ntrailer\nstartxref\n{}\n%%EOF\n", pdf.len());
+    let data = format!("\x01{text}\x01{}", " ".repeat(text.len() % 2));
+    let riff = [
+        b"RIFF",
+        &(data.len() as u32 + 12).to_le_bytes()[..],
+        b"WEBPVP8 ",
+        &(data.len() as u32).to_le_bytes(),
+        data.as_bytes(),
+    ];
+    [
+        ("image/png", png.concat()),
+        ("application/pdf", (pdf + &end).into_bytes()),
+        ("image/webp", riff.concat()),
+    ]
+}
+
+/// Modes count text inside a whole file differently; a listed type and a file in a form do not.
+#[test]
+fn text_inside_an_undeclared_file_is_recorded_and_strict_counts_it() {
+    let default = crs_policy(false, |_| {});
+    let monitor = crs_policy(false, |ir| ir.mode = Mode::Monitor);
+    let strict = crs_policy(false, strict);
+    let listed = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = ["image/*", "application/pdf"].map(String::from).to_vec();
+    });
+    let marked = |tx: &Transaction| {
+        let is_rule = |f: &&Finding| f.kind == FindingKind::Signature;
+        let of_file = |f: &Finding| f.keyword.as_deref() == Some("undeclaredFile");
+        signature_hit(tx) && tx.findings().iter().filter(is_rule).all(of_file)
+    };
+    for (ct, body) in [XSS, SQLI].iter().flat_map(|x| whole_files(x)) {
+        for sent in [None, Some(ct), Some("application/octet-stream")] {
+            for p in [&default, &monitor] {
+                let (v, tx) = send(p, sent, &body);
+                assert_eq!(v.action, Action::Log, "{ct} {sent:?} {:?}", tx.findings());
+                assert_eq!((v.would_be, v.score <= 3), (None, true), "{ct} {sent:?}");
+                assert!(marked(&tx), "{ct} {sent:?} {:?}", tx.findings());
+                for f in tx
+                    .findings()
+                    .iter()
+                    .filter(|f| f.kind == FindingKind::Signature)
+                {
+                    assert_eq!((f.score, f.counted), (0, false), "{f:?}");
+                    assert_eq!((f.location, f.field.as_deref()), (Location::Body, Some("")));
+                }
+            }
+            let (v, tx) = send(&strict, sent, &body);
+            assert_eq!(v.action, Action::Block, "{ct} {sent:?}");
+            let refused = match sent {
+                None => v.reason == Reason::SignatureScore && marked(&tx),
+                Some(_) => v.reason == Reason::ContentTypeMismatch,
+            };
+            assert!(refused, "{ct} {sent:?} {:?} {:?}", v.reason, tx.findings());
+        }
+        let (v, tx) = send(&listed, Some(ct), &body);
+        assert_eq!(v.action, Action::Allow, "{ct} {:?}", tx.findings());
+    }
+    for (ct, body) in whole_files("nothing to see") {
+        let (v, tx) = send(&default, None, &body);
+        assert_eq!(v.action, Action::Allow, "{ct} {:?}", tx.findings());
+    }
+}
+
+/// A form, the text at the start and other parts of the request count as without the file, also
+/// for a rule that matches in the file too.
+#[test]
+fn what_is_not_text_of_the_file_counts() {
+    let p = crs_policy(false, |_| {});
+    for x in [XSS, SQLI] {
+        for text in [
+            format!("&q={x}&z="),
+            format!("&q=\x01{x}&z="),
+            format!("&user%5Bid%5D=\x01\x7f{}&z=", urlencode(x)),
+            format!("{x}&q=\x01{x}&z="),
+        ] {
+            for (ct, body) in whole_files(&text) {
+                let (v, tx) = send(&p, None, &body);
+                assert_eq!(v.action, Action::Block, "{ct} {text:?}");
+                let counted = |f: &&Finding| f.counted && f.score > 0;
+                assert!(tx.findings().iter().any(|f| counted(&f)), "{ct} {text:?}");
+            }
+        }
+        let [_, (ct, pdf), _] = whole_files(x);
+        let (v, _) = run(&p, post(&format!("/comments?q={}", urlencode(x)), ct, &pdf));
+        assert_eq!(v.action, Action::Block, "query");
+        let tail = pdf.strip_prefix(b"%PDF-1.7\n\x01\n").unwrap();
+        let start = format!("%PDF-1.7\n{x}\n\x01\n");
+        let pdf = [start.as_bytes(), tail].concat();
+        let at = format!("startxref\n{}", start.len() + x.len() + 1);
+        let pdf = String::from_utf8(pdf).unwrap();
+        let (head, _) = pdf.split_once("startxref").unwrap();
+        let (v, _) = send(&p, None, format!("{head}{at}\n%%EOF\n").as_bytes());
+        assert_eq!(v.action, Action::Block, "start");
+    }
+}
+
+/// A file that takes longer than the time for it is logged.
+#[test]
+fn a_long_undeclared_file_is_not_refused_for_its_length() {
+    let text = "select a from b where c ' or \" <a href= ; cat x | ".repeat(4000);
+    let [_, (_, pdf), _] = whole_files(&text);
+    let p = crs_policy(false, |ir| {
+        ir.timeouts.request_cpu_budget_ms = if cfg!(debug_assertions) { 200 } else { 8 };
+    });
+    let (v, tx) = send(&p, None, &pdf);
+    assert_eq!(
+        v.action,
+        Action::Log,
+        "{:?} {:?}",
+        tx.failure(),
+        tx.findings()
+    );
+    assert_eq!(has(&tx, "body.undeclaredFileUnfinished"), Some(0));
 }
 
 #[test]
