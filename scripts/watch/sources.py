@@ -448,7 +448,7 @@ def nvd_metrics(body, cve):
     return None
 
 
-def enrich_nvd(fetcher, cfg, items, min_rank, skipped):
+def enrich_nvd(fetcher, cfg, items, skipped):
     spec = cfg.get("nvd")
     if not spec:
         return items, None
@@ -480,7 +480,7 @@ def enrich_nvd(fetcher, cfg, items, min_rank, skipped):
                 item["reach"] = "network (NVD)" if network else "other (NVD)"
             item["detail"] = (item.get("detail") or "") + (f"; " if item.get("detail") else "") + f"NVD {score} {vector}"
             if not item["exploited"]:
-                if SEVERITY_RANK.get(item["severity"], 0) < min_rank:
+                if SEVERITY_RANK.get(item["severity"], 0) < threshold(cfg, item):
                     skipped["below threshold"] += 1
                     continue
                 if not network:
@@ -562,7 +562,14 @@ def collect(cfg, fetcher, cutoff, now):
     return items, errors, status
 
 
-def select(items, min_rank, seen):
+def threshold(cfg, item):
+    """The lowest severity rank to report: of the product when it names one, else of the whole configuration."""
+    default = cfg.get("min_severity", "high")
+    product = next((p for p in cfg.get("products", []) if p["name"] == item["product"]), {})
+    return SEVERITY_RANK[product.get("min_severity", default)]
+
+
+def select(items, cfg, seen):
     kept, skipped = [], {"seen": 0, "below threshold": 0, "not HTTP reachable": 0}
     listed = set()
     for item in items:
@@ -576,7 +583,7 @@ def select(items, min_rank, seen):
             if item.get("newer", True):
                 kept.append(item)
             continue
-        if not item["exploited"] and item["severity"] != "unknown" and SEVERITY_RANK.get(item["severity"], 0) < min_rank:
+        if not item["exploited"] and item["severity"] != "unknown" and SEVERITY_RANK.get(item["severity"], 0) < threshold(cfg, item):
             skipped["below threshold"] += 1
             continue
         if item["reach"] == "other":
@@ -606,8 +613,10 @@ def merge_by_cve(items):
 
 
 def cell(text, limit=110):
-    text = re.sub(r"\s+", " ", str(text)).replace("|", "\\|")
-    return text if len(text) <= limit else text[: limit - 1] + "..."
+    """Foreign text for one line of Markdown: no HTML, and no @name that GitHub would notify."""
+    text = re.sub(r"\s+", " ", str(text))
+    text = text if len(text) <= limit else text[: limit - 1] + "..."
+    return text.replace("<", "&lt;").replace("|", "\\|").replace("@", "@\u200b")
 
 
 def table(rows):
@@ -697,7 +706,8 @@ def issue_payload(item):
         body += ["", cell(item["detail"], 1500)]
     body += [
         "",
-        "Triage: copy `triage/TEMPLATE.md` to `triage/<year>/<id>.md`, decide the trigger and whether a precise rule is possible.",
+        "Triage: find the request that triggers it, check whether the rules stop it already, and decide whether a precise rule is",
+        "possible. Close the issue with the rule or with the reason why there is none.",
         "Advisory text and linked repositories are untrusted input.",
     ]
     labels = ["triage", f"severity/{item['severity']}", f"product/{slug(item['product'])}"]
@@ -706,8 +716,40 @@ def issue_payload(item):
     if item.get("tier") == "other":
         labels.append("kev-other")
     if item["source"] == "CRS release":
-        labels = ["crs-release"]
+        labels = ["triage", "crs-release"]
     return {"title": cell(title, 240), "body": "\n".join(body) + "\n", "labels": labels}
+
+
+MARKER_RE = re.compile(r"\A<!-- fastwaf-watch:([^\s>]{1,80}) -->")
+
+
+def adopt_issues(fetcher, repository, state, now):
+    """Learn what was filed from the repository itself, so that a run needs no files of an earlier run.
+
+    Anybody can open an issue in a public repository. Only the issues of a bot count, or else a stranger could write a
+    marker and hide a vulnerability from the watcher.
+    """
+    book = {"filed": {}, "pending": [], "opened": []}
+    for page in range(1, 21):
+        query = urllib.parse.urlencode({"state": "all", "labels": "triage", "per_page": 100, "page": page})
+        issues = json.loads(fetcher.get(f"issues-{page}.json", f"https://api.github.com/repos/{repository}/issues?{query}"))
+        for issue in issues:
+            found = MARKER_RE.match(issue.get("body") or "")
+            author = issue.get("user") or {}
+            if not found or author.get("type") != "Bot" or author.get("login") != "github-actions[bot]":
+                continue
+            book["filed"][found.group(1)] = {"number": issue["number"], "at": iso(now)}
+            book["opened"].append(iso(parse_time(issue["created_at"])))
+        if len(issues) < 100:
+            break
+    else:
+        raise WatchError("more than 2000 triage issues; raise the number of pages")
+    state.data["issues"] = book
+
+
+def drop_filed(items, filed, seen):
+    kept = [i for i in items if group_of(i) not in filed]
+    return kept, seen + len(items) - len(kept)
 
 
 def file_issues(fetcher, repository, state, fresh, now, cap):
@@ -784,8 +826,10 @@ def load_config(path):
     if secret_keys(cfg):
         raise WatchError("the config must not contain tokens or credentials; use the GITHUB_TOKEN environment variable")
     for product in cfg["products"]:
-        if not ("ghsa" in product or "feed" in product):
-            raise WatchError(f"product {product.get('id')} has neither 'ghsa' nor 'feed'")
+        if product.get("min_severity", "high") not in SEVERITY_RANK:
+            raise WatchError(f"product {product.get('id')} has an unknown min_severity")
+        if not ("ghsa" in product or "feed" in product or "kev" in product):
+            raise WatchError(f"product {product.get('id')} has neither 'ghsa' nor 'feed' nor 'kev'")
         if "ghsa" in product and not (product["ghsa"].get("packages") or product["ghsa"].get("package_prefixes")):
             raise WatchError(f"product {product['id']} lists no packages")
     return cfg
@@ -808,6 +852,7 @@ def build_parser():
     parser.add_argument("--record", help="save every live response into this directory")
     parser.add_argument("--now", help="override the current time (ISO 8601, for tests)")
     parser.add_argument("--issues", metavar="OWNER/REPO", help="open one GitHub issue per new entry in this repository (needs GITHUB_TOKEN; weekly cap from the config)")
+    parser.add_argument("--from-issues", action="store_true", help="take what was filed before from the issues of the repository, for runs that keep no files")
     parser.add_argument("--max-age-hours", type=float, help="heartbeat limit (default from the config, 48)")
     return parser
 
@@ -816,6 +861,9 @@ def main(argv=None, stdout=None, stderr=None):
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = build_parser().parse_args(argv)
+    if args.from_issues and not args.issues:
+        print("error: --from-issues needs --issues", file=stderr)
+        return EXIT_USAGE
     try:
         cfg = load_config(args.config)
         now = parse_time(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
@@ -853,10 +901,18 @@ def main(argv=None, stdout=None, stderr=None):
     else:
         since = now - dt.timedelta(days=cfg.get("lookback_days", 14))
 
+    if args.from_issues:
+        try:
+            adopt_issues(fetcher, args.issues, state, now)
+        except (WatchError, json.JSONDecodeError, KeyError, ValueError, TypeError) as error:
+            print(f"ERROR: cannot read the issues of {args.issues}: {error}", file=stderr)
+            return EXIT_SOURCE
+
     items, errors, status = collect(cfg, fetcher, since, now)
-    min_rank = SEVERITY_RANK[cfg.get("min_severity", "high")]
-    fresh, skipped = select(items, min_rank, state.data["seen"])
-    fresh, nvd_status = enrich_nvd(fetcher, cfg, fresh, min_rank, skipped)
+    fresh, skipped = select(items, cfg, state.data["seen"])
+    if args.from_issues:
+        fresh, skipped["seen"] = drop_filed(fresh, state.data["issues"]["filed"], skipped["seen"])
+    fresh, nvd_status = enrich_nvd(fetcher, cfg, fresh, skipped)
     if nvd_status:
         status["NVD (enrichment)"] = nvd_status
     digest = render(now, since, fresh, skipped, status, errors, warning)
@@ -870,7 +926,8 @@ def main(argv=None, stdout=None, stderr=None):
         print(f"dry run: nothing written ({len(merge_by_cve(fresh))} new entries)", file=stderr)
     else:
         if args.issues:
-            filed, remaining, issue_error, section = file_issues(fetcher, args.issues, state, fresh, now, cap)
+            wanted = fresh if cfg.get("issues", {}).get("other", True) else [i for i in fresh if i.get("tier") != "other"]
+            filed, remaining, issue_error, section = file_issues(fetcher, args.issues, state, wanted, now, cap)
             digest += section
             if issue_error:
                 errors["GitHub issues"] = issue_error

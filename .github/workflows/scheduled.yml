@@ -5,6 +5,7 @@ on:
     - cron: "23 4 * * *"
     - cron: "41 5 * * 1"
     - cron: "17 6 * * 3"
+    - cron: "7 7 * * *"
   workflow_dispatch:
     inputs:
       job:
@@ -14,7 +15,12 @@ on:
         options:
           - audit
           - crs
+          - cve
           - keepalive
+      dry_run:
+        description: For cve, only show what is new and open no issues
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -70,6 +76,43 @@ jobs:
         run: |
           echo "::error::cargo deny or cargo audit failed"
           exit 1
+
+  cve-watch:
+    name: new vulnerabilities in the covered products
+    if: ${{ (github.event_name == 'schedule' && github.event.schedule == '7 7 * * *') || (github.event_name == 'workflow_dispatch' && inputs.job == 'cve') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: cve-watch
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event_name == 'schedule' && 'main' || github.ref }}
+          persist-credentials: false
+      - name: read the sources and open issues
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          FASTWAF_WATCH_DIR: ${{ runner.temp }}/watch
+        run: |
+          set -euo pipefail
+          mode=()
+          if [ "$DRY_RUN" = true ]; then
+            mode=(--dry-run)
+          fi
+          status=0
+          python3 -I scripts/watch/sources.py --issues "$GITHUB_REPOSITORY" --from-issues "${mode[@]}" > "$RUNNER_TEMP/watch.md" || status=$?
+          cat "$RUNNER_TEMP/watch.md"
+          if [ -s "$FASTWAF_WATCH_DIR/digests/latest.md" ]; then
+            cat "$FASTWAF_WATCH_DIR/digests/latest.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            cat "$RUNNER_TEMP/watch.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
 
   crs-check:
     name: CRS release watcher

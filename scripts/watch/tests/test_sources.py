@@ -1,6 +1,7 @@
 import datetime as dt
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -136,9 +137,11 @@ class HeartbeatTest(unittest.TestCase):
 class ConfigTest(unittest.TestCase):
     def test_shipped_config_is_valid_and_covers_the_tier_one_products(self):
         cfg = sources.load_config(WATCH / "sources.json")
-        self.assertEqual(
-            [p["id"] for p in cfg["products"]], ["strapi", "spring", "nextjs", "wordpress", "drupal", "gitlab"]
-        )
+        ids = [p["id"] for p in cfg["products"]]
+        self.assertEqual(ids[:6], ["strapi", "spring", "nextjs", "wordpress", "drupal", "gitlab"])
+        self.assertEqual(len(ids), len(set(ids)))
+        names = [p["name"] for p in cfg["products"]]
+        self.assertEqual(len(names), len(set(names)))
         self.assertEqual(sources.secret_keys(cfg), [])
 
     def test_a_token_in_the_config_is_refused(self):
@@ -173,6 +176,21 @@ def entry(key, severity="high", exploited=False, published="2026-12-10T00:00:00Z
         "published": published, "title": "t", "detail": "", "url": "https://example.com/" + key,
         "exploited": exploited, "source": "GHSA", "tier": tier,
     }
+
+
+def bot_issue(number, group):
+    return {
+        "number": number, "created_at": "2026-12-12T06:00:00Z", "user": {"login": "github-actions[bot]", "type": "Bot"},
+        "body": f"<!-- fastwaf-watch:{group} -->\n\ntext",
+    }
+
+
+class Pages:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def get(self, key, url):
+        return self.pages.pop(0)
 
 
 class IssueTest(unittest.TestCase):
@@ -226,6 +244,59 @@ class IssueTest(unittest.TestCase):
         self.assertIn("0 opened in o/r", out)
 
 
+    def test_without_files_a_second_run_finds_its_issues_in_the_repository(self):
+        directory = Path(self.tmp.name)
+        fixtures = directory / "fixtures"
+        shutil.copytree(FIXTURES, fixtures)
+        (fixtures / "issues-1.json").write_text("[]")
+        args = ["--fixtures", str(fixtures), "--now", NOW, "--issues", "o/r", "--from-issues"]
+        code, out, err = run(args, directory / "first")
+        self.assertEqual(code, 0, err)
+        groups = list(json.loads((directory / "first" / "state.json").read_text())["issues"]["filed"])
+        self.assertTrue(groups)
+        (fixtures / "issues-1.json").write_text(json.dumps([bot_issue(n, g) for n, g in enumerate(groups, 1)]))
+        code, out, err = run(args, directory / "second")
+        self.assertEqual(code, 0, err)
+        self.assertIn("issues: 0 opened in o/r", out)
+
+    def test_the_marker_of_a_stranger_hides_nothing(self):
+        stranger = dict(bot_issue(1, "CVE-2026-1"), user={"login": "somebody", "type": "User"})
+        other_bot = dict(bot_issue(2, "CVE-2026-2"), user={"login": "other[bot]", "type": "Bot"})
+        later = dict(bot_issue(3, "CVE-2026-3"), body="text <!-- fastwaf-watch:CVE-2026-3 -->")
+        answer = json.dumps([stranger, other_bot, later, bot_issue(4, "CVE-2026-4")]).encode()
+        sources.adopt_issues(Pages([answer]), "o/r", self.state, self.now)
+        self.assertEqual(list(self.state.data["issues"]["filed"]), ["CVE-2026-4"])
+
+    def test_every_page_of_issues_is_read(self):
+        first = json.dumps([bot_issue(n, f"CVE-2026-{n}") for n in range(100)]).encode()
+        sources.adopt_issues(Pages([first, json.dumps([bot_issue(100, "CVE-2026-100")]).encode()]), "o/r", self.state, self.now)
+        self.assertEqual(len(self.state.data["issues"]["filed"]), 101)
+
+    def test_an_unreadable_list_of_issues_opens_none(self):
+        code, out, err = run(["--now", NOW, "--issues", "o/r", "--from-issues"], Path(self.tmp.name) / "s3")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot read the issues", err)
+        self.assertNotIn("opened", out)
+
+    def test_from_issues_needs_a_repository(self):
+        code, _, _ = run(["--now", NOW, "--from-issues"], Path(self.tmp.name) / "s4")
+        self.assertEqual(code, 2)
+
+    def test_advisory_text_mentions_nobody(self):
+        payload = sources.issue_payload(dict(entry("A"), title="thanks @someone", detail="see @org/team <img src=x>"))
+        self.assertNotIn("@someone", payload["title"] + payload["body"])
+        self.assertNotIn("@org/team", payload["body"])
+        self.assertNotIn("<img", payload["body"])
+
+
+class ThresholdTest(unittest.TestCase):
+    def test_a_product_can_report_critical_entries_only(self):
+        cfg = {"min_severity": "high", "products": [{"name": "Strapi", "min_severity": "critical"}]}
+        kept, skipped = sources.select([entry("A"), entry("B", "critical"), entry("C", exploited=True)], cfg, {})
+        self.assertEqual([i["key"] for i in kept], ["B", "C"])
+        self.assertEqual(skipped["below threshold"], 1)
+
+
 class NvdTest(unittest.TestCase):
     def test_kev_entries_get_real_severity_and_vector_from_nvd(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -247,7 +318,7 @@ class NvdTest(unittest.TestCase):
         item = entry("kev:CVE-2026-1", "critical", exploited=True)
         item.update(cve="CVE-2026-1", source="CISA KEV")
         skipped = {"below threshold": 0, "not HTTP reachable": 0}
-        kept, status = sources.enrich_nvd(Broken(), cfg, [item], 3, skipped)
+        kept, status = sources.enrich_nvd(Broken(), cfg, [item], skipped)
         self.assertEqual(kept, [item])
         self.assertTrue(status.startswith("FAILED"))
 
@@ -265,7 +336,7 @@ class NvdTest(unittest.TestCase):
         item = entry("CVE-2026-2", "unknown")
         item.update(cve="CVE-2026-2", reach="unknown")
         skipped = {"below threshold": 0, "not HTTP reachable": 0}
-        kept, status = sources.enrich_nvd(One(), {"nvd": {"url": "u"}}, [item], 3, skipped)
+        kept, status = sources.enrich_nvd(One(), {"nvd": {"url": "u"}}, [item], skipped)
         self.assertEqual(kept, [])
         self.assertEqual(skipped["below threshold"], 1)
         self.assertEqual(status, "ok, 1 enriched")

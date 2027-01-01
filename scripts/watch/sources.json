@@ -151,14 +151,598 @@
           "vendor": "gitlab"
         }
       ]
+    },
+    {
+      "id": "tomcat",
+      "name": "Apache Tomcat",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.apache.tomcat:tomcat-catalina",
+          "org.apache.tomcat:tomcat-coyote",
+          "org.apache.tomcat.embed:tomcat-embed-core"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "apache",
+          "product": "tomcat"
+        }
+      ]
+    },
+    {
+      "id": "struts",
+      "name": "Apache Struts",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.apache.struts:struts2-core"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "apache",
+          "product": "struts"
+        }
+      ]
+    },
+    {
+      "id": "aspnet",
+      "name": "ASP.NET Core",
+      "ghsa": {
+        "ecosystem": "nuget",
+        "packages": [
+          "Microsoft.AspNetCore.App.Runtime.linux-x64",
+          "Microsoft.AspNetCore.Server.Kestrel.Core",
+          "Microsoft.AspNetCore.Mvc.Core"
+        ]
+      },
+      "kev": [
+        {
+          "product": "asp.net"
+        }
+      ]
+    },
+    {
+      "id": "laravel",
+      "name": "Laravel and Livewire",
+      "ghsa": {
+        "ecosystem": "composer",
+        "packages": [
+          "laravel/framework",
+          "livewire/livewire"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "laravel",
+          "product": ""
+        },
+        {
+          "product": "livewire"
+        }
+      ]
+    },
+    {
+      "id": "symfony",
+      "name": "Symfony and Twig",
+      "ghsa": {
+        "ecosystem": "composer",
+        "packages": [
+          "symfony/symfony",
+          "symfony/http-foundation",
+          "twig/twig"
+        ]
+      },
+      "kev": [
+        {
+          "product": "symfony"
+        }
+      ]
+    },
+    {
+      "id": "rails",
+      "name": "Ruby on Rails and Rack",
+      "ghsa": {
+        "ecosystem": "rubygems",
+        "packages": [
+          "rails",
+          "actionpack",
+          "activestorage",
+          "rack",
+          "rack-session"
+        ]
+      },
+      "kev": [
+        {
+          "product": "rails"
+        }
+      ]
+    },
+    {
+      "id": "django",
+      "name": "Django",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "django"
+        ]
+      },
+      "kev": [
+        {
+          "product": "django"
+        }
+      ]
+    },
+    {
+      "id": "python-web",
+      "name": "Flask, Starlette and FastAPI",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "flask",
+          "werkzeug",
+          "starlette",
+          "fastapi",
+          "jinja2"
+        ]
+      }
+    },
+    {
+      "id": "node-web",
+      "name": "Express, Fastify and NestJS",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "express",
+          "fastify",
+          "@nestjs/core"
+        ]
+      }
+    },
+    {
+      "id": "js-frameworks",
+      "name": "Nuxt, SvelteKit, Astro, React Router and Angular SSR",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "nuxt",
+          "@sveltejs/kit",
+          "astro",
+          "react-router",
+          "@remix-run/server-runtime",
+          "@angular/ssr"
+        ]
+      }
+    },
+    {
+      "id": "go-web",
+      "name": "Gin and Fiber",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "github.com/gin-gonic/gin",
+          "github.com/gofiber/fiber/v2"
+        ]
+      }
+    },
+    {
+      "id": "vite",
+      "name": "Vite development server",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "vite"
+        ]
+      },
+      "kev": [
+        {
+          "product": "vite"
+        }
+      ]
+    },
+    {
+      "id": "keycloak",
+      "name": "Keycloak",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.keycloak:keycloak-services",
+          "org.keycloak:keycloak-core",
+          "org.keycloak:keycloak-quarkus-server"
+        ]
+      },
+      "kev": [
+        {
+          "product": "keycloak"
+        }
+      ]
+    },
+    {
+      "id": "grafana",
+      "name": "Grafana",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "github.com/grafana/grafana"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "grafana",
+          "product": ""
+        }
+      ]
+    },
+    {
+      "id": "argocd",
+      "name": "Argo CD",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "github.com/argoproj/argo-cd",
+          "github.com/argoproj/argo-cd/v2",
+          "github.com/argoproj/argo-cd/v3"
+        ]
+      },
+      "kev": [
+        {
+          "product": "argo cd"
+        }
+      ]
+    },
+    {
+      "id": "gitea",
+      "name": "Gitea",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "code.gitea.io/gitea"
+        ]
+      },
+      "kev": [
+        {
+          "product": "gitea"
+        }
+      ]
+    },
+    {
+      "id": "harbor",
+      "name": "Harbor",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "github.com/goharbor/harbor"
+        ]
+      },
+      "kev": [
+        {
+          "product": "harbor"
+        }
+      ]
+    },
+    {
+      "id": "minio",
+      "name": "MinIO",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "go",
+        "packages": [
+          "github.com/minio/minio"
+        ]
+      },
+      "kev": [
+        {
+          "product": "minio"
+        }
+      ]
+    },
+    {
+      "id": "jenkins",
+      "name": "Jenkins",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.jenkins-ci.main:jenkins-core"
+        ]
+      },
+      "kev": [
+        {
+          "product": "jenkins"
+        }
+      ]
+    },
+    {
+      "id": "solr",
+      "name": "Apache Solr",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.apache.solr:solr-core"
+        ]
+      },
+      "kev": [
+        {
+          "product": "solr"
+        }
+      ]
+    },
+    {
+      "id": "geoserver",
+      "name": "GeoServer",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "org.geoserver.web:gs-web-app",
+          "org.geoserver:gs-wms",
+          "org.geotools:gt-xsd-core"
+        ]
+      },
+      "kev": [
+        {
+          "product": "geoserver"
+        }
+      ]
+    },
+    {
+      "id": "liferay",
+      "name": "Liferay Portal",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "maven",
+        "packages": [
+          "com.liferay.portal:release.portal.bom",
+          "com.liferay.portal:com.liferay.portal.impl"
+        ]
+      },
+      "kev": [
+        {
+          "vendor": "liferay",
+          "product": ""
+        }
+      ]
+    },
+    {
+      "id": "magento",
+      "name": "Magento and Adobe Commerce",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "composer",
+        "packages": [
+          "magento/community-edition"
+        ]
+      },
+      "kev": [
+        {
+          "product": "magento"
+        },
+        {
+          "vendor": "adobe",
+          "product": "commerce"
+        }
+      ]
+    },
+    {
+      "id": "craftcms",
+      "name": "Craft CMS",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "composer",
+        "packages": [
+          "craftcms/cms"
+        ]
+      },
+      "kev": [
+        {
+          "product": "craft cms"
+        },
+        {
+          "vendor": "craft",
+          "product": ""
+        }
+      ]
+    },
+    {
+      "id": "php-cms",
+      "name": "TYPO3, Joomla, PrestaShop and Shopware",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "composer",
+        "packages": [
+          "typo3/cms-core",
+          "joomla/joomla-cms",
+          "prestashop/prestashop",
+          "shopware/platform"
+        ]
+      },
+      "kev": [
+        {
+          "product": "typo3"
+        },
+        {
+          "product": "joomla"
+        },
+        {
+          "product": "prestashop"
+        }
+      ]
+    },
+    {
+      "id": "langflow",
+      "name": "Langflow",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "langflow",
+          "langflow-base"
+        ]
+      },
+      "kev": [
+        {
+          "product": "langflow"
+        }
+      ]
+    },
+    {
+      "id": "litellm",
+      "name": "LiteLLM",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "litellm"
+        ]
+      },
+      "kev": [
+        {
+          "product": "litellm"
+        }
+      ]
+    },
+    {
+      "id": "ai-tools",
+      "name": "Open WebUI, Gradio and MLflow",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "open-webui",
+          "gradio",
+          "mlflow"
+        ]
+      },
+      "kev": [
+        {
+          "product": "open webui"
+        },
+        {
+          "product": "gradio"
+        },
+        {
+          "product": "mlflow"
+        },
+        {
+          "product": "flowise"
+        }
+      ]
+    },
+    {
+      "id": "flowise",
+      "name": "Flowise",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "flowise"
+        ]
+      }
+    },
+    {
+      "id": "n8n",
+      "name": "n8n",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "n8n"
+        ]
+      },
+      "kev": [
+        {
+          "product": "n8n"
+        }
+      ]
+    },
+    {
+      "id": "headless-cms",
+      "name": "Directus, Payload and Parse Server",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "npm",
+        "packages": [
+          "directus",
+          "payload",
+          "parse-server"
+        ]
+      }
+    },
+    {
+      "id": "airflow",
+      "name": "Apache Airflow and Superset",
+      "min_severity": "critical",
+      "ghsa": {
+        "ecosystem": "pip",
+        "packages": [
+          "apache-airflow",
+          "apache-superset"
+        ]
+      },
+      "kev": [
+        {
+          "product": "airflow"
+        },
+        {
+          "product": "superset"
+        }
+      ]
+    },
+    {
+      "id": "artifactory",
+      "name": "JFrog Artifactory",
+      "kev": [
+        {
+          "vendor": "jfrog",
+          "product": ""
+        }
+      ]
+    },
+    {
+      "id": "teamcity",
+      "name": "JetBrains TeamCity",
+      "kev": [
+        {
+          "product": "teamcity"
+        }
+      ]
+    },
+    {
+      "id": "atlassian",
+      "name": "Confluence and Jira",
+      "kev": [
+        {
+          "vendor": "atlassian",
+          "product": ""
+        }
+      ]
+    },
+    {
+      "id": "nexus",
+      "name": "Sonatype Nexus Repository",
+      "kev": [
+        {
+          "vendor": "sonatype",
+          "product": ""
+        }
+      ]
     }
   ],
   "issues": {
-    "weekly_cap": 10
+    "weekly_cap": 20,
+    "other": false
   },
   "nvd": {
     "url": "https://services.nvd.nist.gov/rest/json/cves/2.0",
-    "max_lookups": 15,
+    "max_lookups": 12,
     "delay_seconds": 6.5,
     "delay_seconds_with_key": 0.7
   }
