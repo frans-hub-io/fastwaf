@@ -69,8 +69,11 @@ before are refused now; look at "Fixed" and try the release in `Monitor` first i
   and NDJSON lines. Policies with such exclusions can report more findings than before: look at `excludedBy` in the audit log.
 - All text of a body without a parser of its own, or without a `Content-Type`, is inspected, also between control bytes and
   invalid UTF-8. A body that is one JSON document is inspected field by field whatever its type, also in UTF-16 and UTF-32.
-  Of a Protocol Buffers message each string is inspected on its own, like the values of a JSON object. Of binary data such
-  as images, archives and PDF files the leading text is inspected.
+  Of a Protocol Buffers message each string is inspected on its own, like the values of a JSON object. A body that looks
+  like binary data is inspected to its end as well, in parts: form fields, strings of JSON, and runs of text too long for
+  chance. Form fields are decoded whatever the type. Some uploads of files as the whole body, without a type or with one
+  that is not allowed, can be refused now; list their type in `bodyLimits.allowedContentTypes`, and only the text at their
+  start is inspected. See [Binary uploads](docs/concepts/pipeline.md#binary-uploads).
 - `application/x-amz-json-*` is parsed as JSON; a body of this type that is not valid JSON is refused with 400.
 - A cookie whose name differs only in case from a cookie of the OpenAPI specification is inspected like every other cookie.
 - In `EnforceKnown`, a request whose path is that of an OpenAPI operation except for letter case, one `/` at the end, `;`

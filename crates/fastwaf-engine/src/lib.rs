@@ -32,6 +32,7 @@ pub mod decimal;
 pub mod decompress;
 pub mod exclusions;
 mod field;
+mod file_formats;
 pub mod json;
 pub mod multipart;
 pub mod normalize;

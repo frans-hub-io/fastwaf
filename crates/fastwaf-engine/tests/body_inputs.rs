@@ -255,6 +255,10 @@ fn form(v: &str) -> String {
     )
 }
 
+fn urlencode(v: &str) -> String {
+    v.bytes().map(|b| format!("%{b:02X}")).collect()
+}
+
 fn part(disposition: &str, content: &str) -> String {
     format!(
         "--XyZ\r\nContent-Disposition: form-data; name=\"id\"{disposition}\r\n\r\n{content}\r\n--XyZ--\r\n"
@@ -444,22 +448,126 @@ fn compressed(len: usize, seed: u32) -> Vec<u8> {
 }
 
 #[test]
-fn of_binary_data_only_the_leading_text_is_scanned() {
-    let p = crs_policy(false, |_| {});
+fn of_a_type_listed_as_binary_only_the_leading_text_is_scanned() {
+    let p = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = ["image/*", "application/pdf", "application/json"]
+            .map(String::from)
+            .to_vec();
+    });
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend(compressed(2000, 1));
     png.extend_from_slice(format!("tEXt {SQLI} {XSS}").as_bytes());
     let mut pdf = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n".to_vec();
     pdf.extend_from_slice(b"<</Type/Action/S/JavaScript/JS(app.alert(1))>> `id` $(x)");
-    for (ct, body) in [("image/png", png), ("application/pdf", pdf)] {
+    pdf.extend_from_slice(XSS.as_bytes());
+    for (ct, body) in [("image/png", &png), ("application/pdf", &pdf)] {
         let (v, tx) = run(&p, post("/upload", ct, body));
-        assert_eq!(v.action, Action::Log, "{ct}");
-        assert!(!signature_hit(&tx), "{ct}");
+        assert_eq!(v.action, Action::Allow, "{ct}: {:?}", tx.findings());
+        let (v, _) = run(&p, post("/upload", "application/octet-stream", body));
+        assert_eq!(v.action, Action::Block, "{ct}: not listed");
     }
     let mut late = format!("{SQLI} {XSS}").into_bytes();
     late.extend(compressed(2000, 2));
     let (v, _) = run(&p, post("/upload", "image/png", late));
     assert_eq!(v.action, Action::Block);
+}
+
+/// What a client writes into a body never limits the inspection to its start: bodies that look
+/// like data, and that a parser of JSON, forms or text reads all the same.
+#[test]
+fn form_values_are_decoded_without_a_form_type() {
+    let p = crs_policy(false, |_| {});
+    let value = urlencode(";cat /etc/passwd");
+    for ct in [None, Some("text/plain"), Some("application/octet-stream")] {
+        for start in ["a=1", "&&a", "a=\x01"] {
+            let body = format!("{start}&q%5B%5D={value}&b=2");
+            let (v, tx) = send(&p, ct, body.as_bytes());
+            assert_eq!(v.action, Action::Block, "{ct:?} {body:?}");
+            let mut rules = tx.findings().iter().filter_map(|f| f.rule.as_deref());
+            assert!(rules.any(|r| r.starts_with("932")), "{ct:?} {body:?}");
+        }
+        let (v, tx) = send(&p, ct, b"a=1&name=J%C3%BCrgen+M%C3%BCller&note=50%25+off");
+        assert_ne!(v.action, Action::Block, "{ct:?} {:?}", tx.findings());
+    }
+}
+
+#[test]
+fn a_body_that_looks_like_data_is_scanned_to_its_end() {
+    let default = crs_policy(false, |_| {});
+    let broad = crs_policy(false, |ir| {
+        ir.body.allowed_content_types = vec!["*/*".into()];
+    });
+    let del = |n: usize| "\x7f".repeat(n);
+    let ctl = |n: usize| "\x01".repeat(n);
+    let fields = |parts: &[&str]| -> String {
+        let field = |p: &&str| {
+            let v = format!("{p:<32}");
+            format!("\n{}{v}", char::from(v.len() as u8))
+        };
+        parts.iter().map(field).collect()
+    };
+    let in_field = |v: String| format!("bz{v}{}", "p".repeat(122 - v.len()));
+    let mut bodies: Vec<(&str, Vec<u8>)> = Vec::new();
+    for x in [XSS, SQLI] {
+        let mut add = |name, body: String| bodies.push((name, body.into_bytes()));
+        let d = del(32);
+        add("keys", format!(r#"{{"a":"{d}","A":1,"q":"{x}"}}"#));
+        add("31", format!(r#"{{"a":"{}","A":1,"q":"{x}"}}"#, del(31)));
+        add("16", format!(r#"{{"a":"{}","A":1,"q":"{x}"}}"#, del(16)));
+        add("twice", format!(r#"{{"a":"{d}","a":1,"q":"{x}"}}"#));
+        add("comma", format!(r#"{{"a":"{d}","q":"{x}",}}"#));
+        let (open, close) = ("[".repeat(40), "]".repeat(40));
+        add(
+            "depth",
+            format!(r#"{{"a":"{d}","d":{open}{close},"q":"{x}"}}"#),
+        );
+        add("cut", format!(r#"{{"a":"{d}","q":"{x}","#));
+        add("comment", format!(r#"{{/*"*/"a":"{d}","q":"{x}"}}"#));
+        add("array", format!(r#"["{d}",{{"a":1,"a":2}},"{x}"]"#));
+        add(
+            "after noise",
+            format!("{}{{\"a\":1,\"a\":2,\"q\":\"{x}\"}}", ctl(40)),
+        );
+        add("form", format!("a={}&q={x}", ctl(32)));
+        add("form 31", format!("a={}&q={x}", ctl(31)));
+        add("form 16", format!("a={}&q={x}", ctl(16)));
+        add("form encoded", format!("a={}&q={}", ctl(32), urlencode(x)));
+        add("form long", {
+            let a = format!("{}\x01", "abcdefgh".repeat(12)).repeat(82);
+            format!("a={a}&q={x}")
+        });
+        add("text", format!("{}{x}", ctl(40)));
+        add("text, last", format!("{}{x}{}", ctl(40), ctl(40)));
+        add("zip", format!("PK\x03\x04=1&q={x}"));
+        add("pdf", format!("%PDF-=1&x=\x01&q={x}"));
+        add("tar", format!("a={}ustar&x=\x01&q={x}", "b".repeat(255)));
+        add(
+            "message",
+            fields(&[r#"{"a":1,"A":1,"#, "\"\x7f\":", &format!("\"{x}\""), "}"]),
+        );
+        add("message, form", in_field(format!("&x=\x7f&q={x}&pad=")));
+        add("message, number", format!("\x08\x01{}", fields(&[x])));
+        // Noise inside the value, for a reader that drops it.
+        let noisy: String = x.chars().flat_map(|c| [c, '\x01']).collect();
+        add("inside", format!("a=1&q={noisy}"));
+    }
+    for (name, body) in &bodies {
+        for ct in [
+            None,
+            Some("application/octet-stream"),
+            Some("application/x-protobuf"),
+            Some("application/grpc"),
+            Some("image/png"),
+            Some("text/plain"),
+        ] {
+            for p in [&default, &broad] {
+                let (v, tx) = send(p, ct, body);
+                let text = String::from_utf8_lossy(body);
+                assert_eq!(v.action, Action::Block, "{name} {ct:?} {text:?}");
+                assert!(signature_hit(&tx), "{name} {ct:?}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -281,6 +281,26 @@ const GROWTH_STEP: u64 = 64 * 1024;
 /// That part of `timeouts.requestCpuBudget`.
 const GROWTH_PART: u32 = 5;
 
+/// Whether the operator, and not only the client, says that bodies of this type are data: the
+/// policy lists the type, or a range narrower than `*/*` and `application/*`, in
+/// `body.allowedContentTypes`, or it is a gRPC type on a `GRPCRoute`. Never for a text type.
+fn expects_data(policy: &CompiledPolicy, route: Option<RouteKind>, media: &MediaType) -> bool {
+    if media.kind() != BodyKind::Other || is_text_media(media) {
+        return false;
+    }
+    if route == Some(RouteKind::GrpcRoute) && media.is_grpc() {
+        return true;
+    }
+    !policy.ir.body.allowed_content_types.is_empty()
+        && media.as_range().is_some_and(|m| {
+            policy.allowed_content_types.iter().any(|r| {
+                let broad =
+                    r.subtype() == "*" && matches!(r.main_type(), "*" | "application" | "text");
+                !broad && r.matches(&m)
+            })
+        })
+}
+
 /// Media types whose raw body is scanned (`body.raw`) when no structured parser applies.
 fn is_text_media(m: &MediaType) -> bool {
     m.main == "text"
@@ -867,6 +887,9 @@ pub struct Transaction {
     declared_media: bool,
     /// The operation declares the body as binary.
     opaque: bool,
+    /// The operator expects binary data of this type ([`expects_data`]): of data without a parser
+    /// only the leading text is inspected.
+    data_type: bool,
     /// A line of an NDJSON body is not JSON.
     ndjson_invalid: bool,
     /// The decoded body, for that field or for the scan of the file it is.
@@ -1001,6 +1024,7 @@ impl Transaction {
             feed_raw: false,
             declared_media: false,
             opaque: false,
+            data_type: false,
             ndjson_invalid: false,
             raw_body: None,
             raw_is_file: false,
@@ -2712,6 +2736,9 @@ impl Transaction {
             && !self.message_stream
             && (opaque || !matches!(kind, BodyKind::Json | BodyKind::Multipart));
         self.opaque = opaque;
+        self.data_type = media
+            .as_ref()
+            .is_some_and(|m| expects_data(policy, self.route_kind, m));
         self.declared_media = schema.is_some() && !open_range;
         let parser = match kind {
             _ if opaque || self.message_stream => BodyParser::Count,
@@ -3537,6 +3564,9 @@ impl Transaction {
             if let Some(free) = free {
                 self.body_free = free;
                 parsed = true;
+            } else if let Some(strings) = text_runs::json_strings(json) {
+                let strings = strings.into_iter().map(|s| (String::new(), s));
+                self.body_text.extend(strings);
             }
         }
         let whole = text_type && self.body_media.is_some();
@@ -3552,17 +3582,18 @@ impl Transaction {
     }
 
     /// Adds the text of `buf` as free-text fields `name`: its [`text_runs::text`], and with
-    /// `whole` also `buf` itself (only that when it is long). When a reading has JSON string
-    /// escapes, one more field holds it with the escapes decoded ([`crate::json::unescaped`]):
-    /// a backend that parses the body as JSON sees the decoded values.
+    /// `whole` also `buf` itself (only that and its form fields when it is long). When a reading
+    /// has JSON string escapes, one more field holds it with the escapes decoded
+    /// ([`crate::json::unescaped`]): a backend that parses the body as JSON sees the decoded
+    /// values.
     fn free_text(&mut self, name: &str, buf: &[u8], whole: bool) {
         if !self.charge(buf.len()) {
             return;
         }
         let mut found = if whole && buf.len() > text_runs::MANY_READINGS {
-            text_runs::Text::default()
+            text_runs::form_text(buf)
         } else {
-            text_runs::text(buf)
+            text_runs::text(buf, self.data_type)
         };
         if whole && !found.readings.iter().any(|t| t == buf) {
             found.readings.insert(0, buf.to_vec());
