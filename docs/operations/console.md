@@ -388,7 +388,8 @@ Namespace scopes apply only to the hub's own cluster.
   wait up to 10 seconds. Behind a Gateway every client has the connection address of the Gateway. Name the addresses of the
   Gateway pods and of every other proxy in front of them, so that each client has turns of its own (8 at once) and the audit
   log has its address. List all of these proxies or none: with a part of them, everybody behind the others counts as one
-  client. Only list proxies that set or extend `X-Forwarded-For`:
+  client. Only list proxies that set or extend `X-Forwarded-For`, and no network that clients are in too: they could write
+  an address of their own choice:
 
   ```yaml
   console:
