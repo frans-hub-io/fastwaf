@@ -24,7 +24,7 @@ GITHUB_TOKEN=... scripts/watch/sources.py --check-actions OWNER/REPO
 GITHUB_TOKEN=... scripts/watch/sources.py --issues OWNER/REPO   # also open one issue per new entry
 ```
 
-The workflow `scheduled` runs this every day (job `cve-watch`) with `--issues` and `--from-issues`. It keeps no files: with
+The workflow `scheduled` runs this every six hours (job `cve-watch`) with `--issues` and `--from-issues`. It keeps no files: with
 `--from-issues` the watcher reads from the issues of the repository what it reported before, and it trusts only the issues of
 `github-actions[bot]`. Run the workflow by hand with the job `cve` to see what is new without opening issues. An issue is not a
 statement that FastWAF is open to the vulnerability; it asks a person to check.
