@@ -68,12 +68,18 @@ requests queue for an evaluation slot instead; `overloaded` means the data plane
 Watch `fastwaf_eval_queued` and `fastwaf_eval_queue_wait_seconds`.
 
 The per-message deadline (75 % of `timeouts.messageTimeout`) is wall time, so it also covers the wait for a slot and
-any time the evaluation waits for CPU under the pod's CPU limit. A request whose evaluation is still running when
-the deadline passes gets `overloaded` (counted in `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`):
-it was delayed, not expensive, since the data plane stops a request that used its CPU budget by itself. It gets
-`budget_exceeded` only when the message deadline is shorter than the CPU budget. At the deadline, and when the gateway
-drops the request, the evaluation is told to end. It keeps its slot until it has ended, normally within milliseconds,
-so late evaluations never use more CPU or memory than the slots allow.
+any time the evaluation waits for CPU under the pod's CPU limit. Every evaluation looks at it: request and response
+heads, bodies, trailers and messages, on every gateway. On Traefik and `ExternalAuth` it starts when the body has
+arrived. An evaluation that reaches the deadline ends, and the request is decided and audited before the gateway stops
+waiting:
+
+- `overloaded`, when it used less than `timeouts.requestCpuBudget` of CPU time: it was delayed, not expensive. Counted in
+  `fastwaf_shed_total` and `fastwaf_eval_rejected_total{cause="deadline"}`.
+- `budget_exceeded`, when it used that much, for example a large body with [more budget](pipeline.md#budgets) than the
+  deadline has room for, or when the deadline is shorter than the CPU budget.
+
+When the gateway drops the request, the evaluation is told to end. It keeps its slot until it has ended, normally within
+milliseconds, so late evaluations never use more CPU or memory than the slots allow.
 
 !!! warning "Choose deliberately"
     `FailOpen` means that an outage or overload of the WAF leaves the service unprotected. Use it only for

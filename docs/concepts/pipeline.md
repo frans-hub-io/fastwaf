@@ -184,11 +184,12 @@ Every decision carries a reason. The same names are the `reason` label of the me
 
 Every request has a CPU budget (`timeouts.requestCpuBudget`, default 50 ms). It counts the CPU time of the request's
 own evaluation, measured with the evaluating thread's CPU clock, plus scanned bytes and regular-expression calls in
-proportion. Each full 64 KiB of a body, after decompression, adds a fifth of the budget: with the default, a request
-with a body of 1 MiB has 210 ms. The [message deadline](failure-modes.md) does not grow. Time a request spends waiting
-for the CPU while other requests run is not charged. A much larger wall-clock ceiling (data-plane setting
-`evaluation.wallCeilingMillis`, default 1 s) stops an evaluation that makes no progress. Exhausting either gives
-`budget_exceeded` and the [failure mode](failure-modes.md).
+proportion. Each full 64 KiB of a body adds a fifth of the budget: with the default, a request with a body of 1 MiB
+has 210 ms. Of a compressed body, the decompressed bytes count, but at most four times the bytes received: 1 MiB that
+came as 100 KiB has 110 ms. An evaluation never runs past the [message deadline](failure-modes.md), which does not
+grow. Time a request spends waiting for the CPU while other requests run is not charged. A much larger wall-clock
+ceiling (data-plane setting `evaluation.wallCeilingMillis`, default 1 s) stops an evaluation that makes no progress.
+Exhausting either gives `budget_exceeded` and the [failure mode](failure-modes.md).
 
 The evaluation looks at the time after at most 32 KiB of scanned text, after 64 smaller steps, and inside every scan
 that can take longer: the SQL and XSS detectors, regular expressions, phrase searches, JSON, XML and schema checks,

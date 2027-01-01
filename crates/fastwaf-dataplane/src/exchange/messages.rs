@@ -10,7 +10,7 @@ use fastwaf_core::names::labels;
 use fastwaf_core::{Action, Message, MessageDirection, MessageKind, Reason, Verdict};
 use fastwaf_engine::{MessageInspection, MessageVerdict};
 
-use super::{Exchange, Record, TxFacts};
+use super::{BLOCKING_THRESHOLD, Exchange, Record, TxFacts};
 use crate::metrics::{AdapterLabels, KindLabels};
 use crate::state::Shared;
 
@@ -94,7 +94,7 @@ impl MessageStream {
         kind: MessageKind,
         data: Bytes,
     ) -> MessageDecision {
-        self.call(move |i| {
+        self.call(data.len(), move |i| {
             i.message(&Message {
                 direction,
                 kind,
@@ -107,10 +107,10 @@ impl MessageStream {
     /// A message longer than [`Self::max_message_bytes`]. `Forward` (monitor and shadow mode)
     /// means that it passes without inspection.
     pub async fn too_large(&mut self) -> MessageDecision {
-        self.call(|i| i.too_large()).await
+        self.call(0, |i| i.too_large()).await
     }
 
-    async fn call<F>(&mut self, f: F) -> MessageDecision
+    async fn call<F>(&mut self, len: usize, f: F) -> MessageDecision
     where
         F: FnOnce(&mut MessageInspection) -> MessageVerdict + Send + 'static,
     {
@@ -118,7 +118,7 @@ impl MessageStream {
         let Some(state) = self.state.take() else {
             return LOST;
         };
-        match self.runtime.spawn(state.judge(f)).await {
+        match self.runtime.spawn(state.judge(len, f)).await {
             Ok((state, d)) => {
                 if d == MessageDecision::Forward {
                     self.state = Some(state);
@@ -131,7 +131,8 @@ impl MessageStream {
 }
 
 impl State {
-    async fn judge<F>(mut self: Box<Self>, f: F) -> (Box<Self>, MessageDecision)
+    /// Long messages are judged on the blocking pool; all end at the deadline.
+    async fn judge<F>(mut self: Box<Self>, len: usize, f: F) -> (Box<Self>, MessageDecision)
     where
         F: FnOnce(&mut MessageInspection) -> MessageVerdict + Send + 'static,
     {
@@ -154,8 +155,19 @@ impl State {
                 self.inspection.failure(Reason::Overloaded, None)
             }
             Ok(_slot) => {
-                let inspection = &mut self.inspection;
-                let r = catch_unwind(AssertUnwindSafe(|| f(inspection)));
+                self.inspection.set_deadline(deadline);
+                let run = move |mut state: Box<Self>| {
+                    let r = catch_unwind(AssertUnwindSafe(|| f(&mut state.inspection)));
+                    (state, r)
+                };
+                let (state, r) = if len < BLOCKING_THRESHOLD {
+                    run(self)
+                } else {
+                    tokio::task::spawn_blocking(move || run(self))
+                        .await
+                        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+                };
+                self = state;
                 r.unwrap_or_else(|_| {
                     self.shared
                         .metrics

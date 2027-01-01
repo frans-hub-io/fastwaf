@@ -101,11 +101,11 @@ Unknown keys are rejected. On Kubernetes the chart renders this file from `datap
 | `plugins` | `{}` | settings of registered plugins, by plugin id; each plugin validates its own object, and a key no registered plugin claims fails start-up (the Community binary registers none) |
 
 How the request budget works: `timeouts.requestCpuBudget` in the policy counts the CPU time the request's own
-evaluation used (per-thread CPU clock of each evaluation step), not wall time, and grows with the size of the body, so
+evaluation used (per-thread CPU clock of each evaluation step), not wall time, and grows with the received body, so
 concurrent requests on a shared CPU quota do not use up each other's budget. Evaluations beyond
 `evaluation.maxConcurrent` wait in the queue instead of sharing the CPU, which keeps per-request latency close to the
 request's own CPU time. `evaluation.wallCeilingMillis` stops an evaluation that makes no progress, and the per-message
-deadline (75 % of `timeouts.messageTimeout`) still bounds every gateway message. See
+deadline (75 % of `timeouts.messageTimeout`) still bounds the evaluation of every gateway message. See
 [failure modes](../concepts/failure-modes.md).
 
 Environment: `FASTWAF_CONFIG`, `FASTWAF_LOG_FORMAT`, `POD_NAME`, `POD_NAMESPACE`, `POD_UID` (downward API, required on

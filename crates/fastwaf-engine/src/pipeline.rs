@@ -208,6 +208,8 @@ struct BodyState {
     decoder: Option<Box<Decoder>>,
     received: u64,
     decoded: u64,
+    /// Bytes the budget grew with ([`growth`]).
+    grown: u64,
     limit: u64,
     tee: Option<Vec<u8>>,
     /// See [`Transaction::raw_body`]; a [`BodyParser::Buffer`] has the bytes itself.
@@ -280,6 +282,13 @@ pub const DEFAULT_WALL_CEILING: Duration = Duration::from_secs(1);
 const GROWTH_STEP: u64 = 64 * 1024;
 /// That part of `timeouts.requestCpuBudget`.
 const GROWTH_PART: u32 = 5;
+/// Decoded bytes of a compressed body that count for each received one.
+const GROWTH_RATIO: u64 = 4;
+
+/// The bytes of a body that the budget grows with.
+fn growth(received: u64, decoded: u64) -> u64 {
+    decoded.min(received.saturating_mul(GROWTH_RATIO))
+}
 
 /// Whether the operator, and not only the client, says that bodies of this type are data: the
 /// policy lists the type, or a range narrower than `*/*` and `application/*`, in
@@ -915,6 +924,8 @@ pub struct Transaction {
     uninspected_body: bool,
     budget: ScanBudget,
     cancel: Option<Arc<AtomicBool>>,
+    /// See [`Transaction::set_deadline`]: the deadline and the window.
+    deadline: Option<(Instant, Duration)>,
     cpu_budget: Duration,
     cpu_spent: Duration,
     wall_ceiling: Duration,
@@ -1034,6 +1045,7 @@ impl Transaction {
             challenge: None,
             budget: ScanBudget::unlimited(),
             cancel: None,
+            deadline: None,
             cpu_budget: Duration::MAX,
             cpu_spent: Duration::ZERO,
             wall_ceiling: Duration::MAX,
@@ -1130,6 +1142,20 @@ impl Transaction {
         self.budget = std::mem::replace(&mut self.budget, ScanBudget::unlimited())
             .with_cancel(Some(Arc::clone(&cancel)));
         self.cancel = Some(cancel);
+    }
+
+    /// Sets when the caller needs the answer to its next call; an evaluation that is still
+    /// running then ends with the failure mode. `window` is the time from the arrival of the
+    /// message to the deadline. Without a deadline only the budget and the ceiling count.
+    pub fn set_deadline(&mut self, deadline: Instant, window: Duration) {
+        self.deadline = Some((deadline, window));
+    }
+
+    /// Whether the request body or the response body is compressed, so that a small part of it
+    /// can be a lot of work.
+    pub fn reads_coded_body(&self) -> bool {
+        self.body.as_ref().is_some_and(|b| b.decoder.is_some())
+            || self.response.as_ref().is_some_and(|r| r.coded())
     }
 
     /// Sets the country and network of the client address, for guards. Before the head.
@@ -1333,6 +1359,11 @@ impl Transaction {
         self.budget.bytes_scanned()
     }
 
+    /// The CPU time the evaluation may use, with what the body added so far.
+    pub fn cpu_budget(&self) -> Duration {
+        self.cpu_budget
+    }
+
     /// True when the body was not inspected (oversize allowed, pass-through encoding).
     pub fn body_uninspected(&self) -> bool {
         self.uninspected_body || self.oversize_allowed
@@ -1347,6 +1378,7 @@ impl Transaction {
 
     fn set_failure(&mut self, reason: Reason, code: &'static str) {
         if self.failure.is_none() {
+            let reason = self.late_reason(reason);
             self.failure = Some(reason);
             self.failure_step = Some(self.cur_step);
             self.detail.get_or_insert(code);
@@ -1374,6 +1406,30 @@ impl Transaction {
         over
     }
 
+    /// `overloaded` instead of `budget_exceeded` for an evaluation that the deadline ended before
+    /// it had the CPU time of the policy, although the message left room for it.
+    fn late_reason(&self, reason: Reason) -> Reason {
+        let (Some((deadline, window)), Some(policy)) = (self.deadline, self.policy.as_ref()) else {
+            return reason;
+        };
+        if reason != Reason::BudgetExceeded
+            || !matches!(
+                self.budget.exhausted_by(),
+                None | Some(BudgetLimit::WallClock)
+            )
+            || Instant::now() < deadline
+        {
+            return reason;
+        }
+        let base = Duration::from_millis(policy.ir.timeouts.request_cpu_budget_ms);
+        let used = self.cpu_spent + self.budget.segment_cpu().unwrap_or(window);
+        if used < base && window >= base {
+            Reason::Overloaded
+        } else {
+            reason
+        }
+    }
+
     /// Starts a phase call: a synchronous segment on the calling thread, charged by that
     /// thread's CPU time (see [`ScanBudget::with_segment`]) and bounded in wall time by what is
     /// left of the ceiling.
@@ -1384,11 +1440,15 @@ impl Transaction {
         let wall_left = self.wall_ceiling.saturating_sub(self.wall_spent);
         let b = std::mem::replace(&mut self.budget, ScanBudget::unlimited());
         self.budget = b.with_segment(now, thread_cpu_time(), cpu_left, wall_left);
+        if let Some((deadline, _)) = self.deadline {
+            let b = std::mem::replace(&mut self.budget, ScanBudget::unlimited());
+            self.budget = b.with_deadline(deadline);
+        }
     }
 
     /// Adds time for a body that grew from `before` to `now` bytes: for every full
-    /// [`GROWTH_STEP`] a fifth of the budget of the policy. The wall-clock ceiling and the
-    /// deadline of the caller stay.
+    /// [`GROWTH_STEP`] a fifth of the budget of the policy. `before` and `now` are [`growth`].
+    /// The wall-clock ceiling and the deadline of the caller stay.
     fn grow_budget(&mut self, before: u64, now: u64) {
         let steps = now / GROWTH_STEP - before / GROWTH_STEP;
         if steps == 0 {
@@ -2551,6 +2611,7 @@ impl Transaction {
             decoder: None,
             received: 0,
             decoded: 0,
+            grown: 0,
             limit,
             tee: None,
             raw: None,
@@ -2827,6 +2888,7 @@ impl Transaction {
             decoder,
             received: 0,
             decoded: 0,
+            grown: 0,
             limit,
             tee: wants_tee.then(Vec::new),
             raw: (keep_raw && !buffered).then(Vec::new),
@@ -3112,9 +3174,9 @@ impl Transaction {
         if !self.charge(data.len()) {
             return false;
         }
-        let before = body.decoded;
         body.decoded = body.decoded.saturating_add(data.len() as u64);
-        self.grow_budget(before, body.decoded);
+        let before = std::mem::replace(&mut body.grown, growth(body.received, body.decoded));
+        self.grow_budget(before, body.grown);
         if let Some(t) = body.tee.as_mut() {
             t.extend_from_slice(data);
         }

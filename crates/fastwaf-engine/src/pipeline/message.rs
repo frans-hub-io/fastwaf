@@ -70,6 +70,7 @@ pub struct MessageInspection {
     patch_selection: Option<RuleSelection>,
     sig_state: ScanState,
     patch_state: ScanState,
+    deadline: Option<Instant>,
 }
 
 impl Transaction {
@@ -138,6 +139,7 @@ impl Transaction {
             sensitive,
             sig_state: ScanState::new(),
             patch_state: ScanState::new(),
+            deadline: None,
             policy: Arc::clone(policy),
         })
     }
@@ -241,6 +243,11 @@ impl MessageInspection {
         }
     }
 
+    /// Sets when the judgement of the next message has to end.
+    pub fn set_deadline(&mut self, deadline: Instant) {
+        self.deadline = Some(deadline);
+    }
+
     /// Judges one complete message.
     pub fn message(&mut self, message: &Message<'_>) -> MessageVerdict {
         if message.data.len() as u64 > self.max_message_bytes() {
@@ -255,6 +262,9 @@ impl MessageInspection {
             cpu,
             DEFAULT_WALL_CEILING.max(cpu),
         );
+        if let Some(d) = self.deadline {
+            budget = budget.with_deadline(d);
+        }
         let mut findings = Findings::new();
         let mut fields: Vec<(String, Vec<u8>)> = Vec::new();
         for s in &mut self.sessions {

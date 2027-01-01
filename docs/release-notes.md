@@ -27,6 +27,9 @@ No object changes. Some requests that passed before can be refused now:
 - **Files as the whole body without a declared type.** List the type in `bodyLimits.allowedContentTypes`; see
   [Binary uploads](concepts/pipeline.md#binary-uploads). Files in forms are not affected.
 - **gRPC types on an `HTTPRoute`** add a score of 3 unless they are listed.
+- **Very large bodies of text**, compressed ones most of all, when their inspection takes longer than the
+  [budget or the message deadline](concepts/pipeline.md#budgets). The audit log says
+  `budget_exceeded`. Raise `timeouts.requestCpuBudget`, and `timeouts.messageTimeout` so that 75 % of it leaves room.
 - **Spellings of documented paths** that do not match the specification, and in `Strict` bodies that the operation does not declare.
 
 If your clients send unusual requests, look at the audit log in `Monitor` mode first. Also check these settings:

@@ -91,13 +91,16 @@ requests that passed before can be refused now; see [Upgrading from 0.5.0](docs/
 - `timeouts.requestCpuBudget` is looked at inside long scans too: the SQL and XSS detectors, regular expressions, phrase
   searches, patterns of an OpenAPI schema and of static rules, JSON and XML, and the names of fields. An evaluation ends
   within a few milliseconds after its budget. Each full 64 KiB of a body adds a fifth of the budget, so that large bodies
-  of ordinary content still pass.
+  of ordinary content still pass. Of a compressed body, at most four times the received bytes count.
 - The checks of a response body end at the budget and at the message deadline as well: patterns of
   `responseInspection.dlp`, error details, page scripts, and patterns of the documented responses. A buffered body is
   checked in windows, and what lies across two of them is found and masked whole. See [Response
   inspection](docs/guides/response-inspection.md#time).
-- An evaluation that is still running at the message deadline, or whose request the gateway dropped, ends soon after and gives its
-  slot back. Other requests are served meanwhile.
+- Every evaluation ends at the message deadline: of heads, bodies of any size, compressed or not, trailers, and messages. The
+  request is then decided and audited before the gateway stops waiting, as `budget_exceeded` when it used the CPU budget
+  and as `overloaded` when it was delayed. Work that can be long does not hold up other requests, and an evaluation whose
+  request the gateway dropped ends soon after. On Traefik and `ExternalAuth` the deadline (75 % of
+  `timeouts.messageTimeout`) now applies too, from the moment the body has arrived.
 - A rule on `engine: backtrack` stops at the request budget. A search that is too large for it (length of the field times
   size of the pattern) gives `budget_exceeded` and the failure mode of the policy, and the audit log names the rule in
   `hardContext.rule`.

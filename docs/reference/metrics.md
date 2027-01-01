@@ -26,7 +26,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_parse_errors_total` | counter | parser (`json`, `form`, `multipart`, `path`, `query`, `cookie`, `route_metadata`), reason |
 | `fastwaf_limit_exceeded_total` | counter | limit |
 | `fastwaf_failure_mode_applied_total` | counter | policy, failure_mode (`failClosed`, `failOpen`, or `gateway` when the gateway applied its own fail mode: no snapshot with `noSnapshotAction: gateway`), reason |
-| `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (the message deadline passed during an evaluation and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
+| `fastwaf_internal_errors_total` | counter | kind (`panic`, `budget` (an evaluation did not end at the message deadline, and the policy's CPU budget is longer than that deadline), `no_snapshot`) |
 | `fastwaf_unmapped_requests_total` | counter | gateway, reason |
 | `fastwaf_rate_limited_total` | counter | policy, limit, binding (the audit `binding.ref`, `unmapped` without one); requests a local rate limit refused, also when monitor or shadow mode let them through |
 | `fastwaf_rate_limit_keys` | gauge | keys held in the pod's local rate-limit key tables |
@@ -38,7 +38,7 @@ Label values: `policy` is `<namespace>/<name>` of the most specific contributing
 | `fastwaf_eval_in_flight` | gauge | evaluations running |
 | `fastwaf_eval_queued` | gauge | evaluations waiting for a slot |
 | `fastwaf_eval_queue_wait_seconds` | histogram | time an evaluation waited for a slot (only evaluations that had to wait) |
-| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`, `deadline`: the message deadline passed while an admitted evaluation was still running; it ends within milliseconds and then gives its slot back) |
+| `fastwaf_eval_rejected_total` | counter | cause (`queue_full`, `queue_timeout`, `deadline`: the message deadline passed before an admitted evaluation had the CPU time of the policy; it ends within milliseconds and then gives its slot back) |
 | `fastwaf_admission_delay_seconds` | histogram | time a request arriving now would wait before its evaluation starts: runtime scheduling plus the evaluation-slot queue, sampled by a probe every 100 ms (buckets 0.05 ms to 1 s). Covers one-CPU pods, where overload never queues for a slot and shows only as runtime delay. Autoscaling signal, see [Sizing](../operations/sizing.md#autoscaling) |
 | `fastwaf_busy_seconds_total` | counter | pool (`runtime`: wall time the runtime workers ran tasks, `blocking`: wall time large-body evaluations ran on the blocking pool). `sum(rate(...)) / fastwaf_cpus` is the saturation ratio, the recommended autoscaling signal |
 | `fastwaf_cpus` | gauge | CPUs available to the data plane: the cgroup CPU quota as a fraction (`0.5` for a 500m limit), else the CPUs it may run on |

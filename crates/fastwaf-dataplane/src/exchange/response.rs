@@ -9,8 +9,7 @@ use fastwaf_core::{
     Action, BodyChunk, HeaderList, HeaderPair, Reason, ResponseChanges, ResponseHead, Step, Verdict,
 };
 
-use super::{BLOCKING_THRESHOLD, Exchange, Inspect, Slot};
-use crate::metrics::{AdapterLabels, KindLabels};
+use super::{Exchange, Inspect, Slot};
 
 /// What the adapter does with a response part: the step, and the changes to apply unless the
 /// step blocks.
@@ -139,8 +138,9 @@ impl Exchange {
         (step, changes)
     }
 
-    /// A response body part; `last_delivery` as for the request. Large parts run on the
-    /// blocking pool. After [`ResponseChanges::more`] an empty part gives the next piece.
+    /// A response body part; `last_delivery` as for the request. Parts that can be a lot of
+    /// work run on the blocking pool. After [`ResponseChanges::more`] an empty part gives the
+    /// next piece.
     pub async fn response_piece(
         &mut self,
         data: impl AsRef<[u8]> + Send + 'static,
@@ -149,6 +149,8 @@ impl Exchange {
         deadline: Instant,
     ) -> ResponseStep {
         let len = data.as_ref().len();
+        self.response_bytes = self.response_bytes.saturating_add(len as u64);
+        let last = end_of_stream || last_delivery;
         let call = move |tx: &mut dyn Inspect| {
             tx.on_response_body(BodyChunk {
                 data: data.as_ref(),
@@ -156,7 +158,7 @@ impl Exchange {
                 last_delivery,
             })
         };
-        if len >= BLOCKING_THRESHOLD {
+        if self.heavy(len, last, self.response_bytes) {
             return self.response_blocking(call, deadline).await;
         }
         self.response_call(labels::PHASE_RESPONSE_BODY, deadline, call)
@@ -169,6 +171,12 @@ impl Exchange {
         trailers: &HeaderList,
         deadline: Instant,
     ) -> ResponseStep {
+        if self.heavy(0, true, self.response_bytes) {
+            let trailers = trailers.clone();
+            return self
+                .response_blocking(move |tx| tx.on_response_trailers(&trailers), deadline)
+                .await;
+        }
         self.response_call(labels::PHASE_RESPONSE_BODY, deadline, |tx| {
             tx.on_response_trailers(trailers)
         })
@@ -195,6 +203,7 @@ impl Exchange {
             return (Step::Continue, ResponseChanges::default());
         }
         let before = self.verdict.take();
+        let window = deadline.saturating_duration_since(Instant::now());
         let Some(_slot) = self.admit(deadline).await else {
             return self.response_failed(before);
         };
@@ -203,6 +212,7 @@ impl Exchange {
             return (Step::Continue, ResponseChanges::default());
         };
         let started = Instant::now();
+        tx.set_deadline(deadline, window);
         let r = catch_unwind(AssertUnwindSafe(|| {
             let step = f(tx.as_mut());
             (step, tx.take_response_changes(), tx.response_verdict())
@@ -222,6 +232,10 @@ impl Exchange {
         (step, changes, verdict): (Step, ResponseChanges, Option<Verdict>),
         before: Option<Verdict>,
     ) -> ResponseStep {
+        let late = |v: &Option<Verdict>| v.as_ref().is_some_and(|v| v.reason == Reason::Overloaded);
+        if late(&verdict) && !late(&before) {
+            self.count_late(Reason::Overloaded);
+        }
         self.verdict = verdict.or(before);
         (step, changes)
     }
@@ -265,14 +279,14 @@ impl Exchange {
         let started = Instant::now();
         let mut handle = tokio::task::spawn_blocking(move || {
             let _eval_slot = eval_slot;
+            tx.set_deadline(deadline, window);
             let r = catch_unwind(AssertUnwindSafe(|| {
                 let step = f(tx.as_mut());
                 (step, tx.take_response_changes(), tx.response_verdict())
             }));
             (tx, r.ok())
         });
-        let until = tokio::time::Instant::from_std(deadline);
-        let done = tokio::time::timeout_at(until, &mut handle).await;
+        let done = tokio::time::timeout_at(self.patience(deadline), &mut handle).await;
         self.phase_time(labels::PHASE_RESPONSE_BODY, started);
         match done {
             Ok(Ok((tx, Some(answer)))) => {
@@ -286,23 +300,7 @@ impl Exchange {
             Err(_) => {
                 self.cancel.set();
                 let reason = self.deadline_reason(window);
-                if reason == Reason::Overloaded {
-                    self.shared
-                        .metrics
-                        .shed
-                        .get_or_create(&AdapterLabels {
-                            adapter: self.adapter.as_str(),
-                        })
-                        .inc();
-                } else {
-                    self.shared
-                        .metrics
-                        .internal_errors
-                        .get_or_create(&KindLabels {
-                            kind: labels::INTERNAL_BUDGET,
-                        })
-                        .inc();
-                }
+                self.count_late(reason);
                 self.slot = Slot::Running(tokio::spawn(async move {
                     match handle.await {
                         Ok((tx, r)) => (tx, r.is_some()),
