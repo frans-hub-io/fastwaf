@@ -160,7 +160,8 @@ pub(crate) fn removed_headers(
     );
     let mut out: Vec<String> = Vec::new();
     for h in headers.iter() {
-        if !h.name.starts_with(b"x") {
+        // Every name of the two lists begins with one of these.
+        if !matches!(h.name.first(), Some(b'x' | b's' | b'p')) {
             continue;
         }
         let name = String::from_utf8_lossy(&h.name);

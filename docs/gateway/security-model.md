@@ -117,9 +117,11 @@ reach port 9090 of a proxy pod.
 
 The proxy writes `X-Forwarded-For`, `X-Forwarded-Proto` and `X-Forwarded-Host`, and gives each request an `X-Request-Id`.
 From a client it removes `Forwarded`, `X-Real-IP`, every other `X-Forwarded-*` and `X-Fastwaf-*`, and the headers with which
-a proxy tells the original request: `X-Original-URL`, `X-Original-URI`, `X-Original-Method`, `X-Original-Host`,
-`X-Rewrite-URL` and `X-HTTP-Host-Override`. It treats a name with `_` for `-` as the same header. Those of a peer in
-`http.clientAddress.trustedProxies` stay.
+a proxy tells the original request or the path prefix it removed: `X-Original-URL`, `X-Original-URI`,
+`X-Original-Method`, `X-Original-Host`, `X-Rewrite-URL`, `X-HTTP-Host-Override`, `X-Host`, `X-Script-Name`, `Script-Name`
+and `Path-Info`. It treats a name with `_` for `-` as the same header. Those of a peer in
+`http.clientAddress.trustedProxies` stay, if they are written with `-`. A request trailer with one of these names gets 400.
+To give a backend such a header yourself, set it with a `RequestHeaderModifier` filter.
 
 All other headers pass as the client sent them. A backend must not take the address, the certificate or the user of a
 client from headers such as `True-Client-IP`, `X-Client-IP`, `X-Client-Cert` or `X-Remote-User`, unless a

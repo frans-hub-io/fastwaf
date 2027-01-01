@@ -92,10 +92,12 @@ rejected. A body requires a content type.
 
 - Inbound request headers starting with `x-fastwaf-` are always removed, so a client cannot inject them. A name with
   `_` for `-` counts as the same one, because some backends cannot tell them apart.
-- Headers that tell the original path, method or host of a request (`x-original-url`, `x-original-uri`,
-  `x-original-method`, `x-original-host`, `x-rewrite-url`, `x-http-host-override`) are removed as well, unless the request
-  comes from a [trusted proxy](client-ip.md). On Traefik the middleware removes `x-original-url`, `x-original-uri` and
-  `x-rewrite-url` from every request.
+- Headers that tell the original path, method or host of a request or the path prefix that a proxy removed
+  (`x-original-url`, `x-original-uri`, `x-original-method`, `x-original-host`, `x-rewrite-url`, `x-http-host-override`,
+  `x-host`, `x-script-name`, `script-name`, `path-info`) are removed as well, unless the request comes from a
+  [trusted proxy](client-ip.md). On Traefik the middleware removes `x-original-url`, `x-original-uri`, `x-rewrite-url`,
+  `x-host`, `x-script-name`, `script-name` and `path-info` from every request, also from one of a trusted proxy. A
+  Traefik middleware that sets one of them for the backend has to run after that of FastWAF.
 - `x-fastwaf-tags` carries the tags of matching static `Tag` rules to the backend, comma-separated (for example
   `office,trusted`), on every request that is not blocked. Envoy Gateway, kgateway and Istio set it through ext_proc or
   ext_authz; on Traefik the generated middleware copies it from the answer (`authResponseHeaders`) and removes

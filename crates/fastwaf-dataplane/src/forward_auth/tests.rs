@@ -145,6 +145,34 @@ async fn external_auth_checks_the_start_page_and_a_cut_body() {
 }
 
 #[tokio::test]
+async fn only_external_auth_can_say_that_a_body_is_cut() {
+    let (snap, _) = snapshot_tuned(UnmappedAction::Baseline, FailureMode::FailClosed, |ir| {
+        ir.body.oversize_action = fastwaf_ir::OversizeAction::AllowUninspected;
+    });
+    let (shared, _) = shared(DataPlaneConfig::default(), Some(snap));
+    let addr = serve(shared).await;
+    // Not JSON when it is whole; the start of a document when it is cut.
+    let body = br#"{"a":"b""#;
+    let json = "Content-Type: application/json\r\n";
+    let marked = format!("{json}X-Envoy-Auth-Partial-Body: true\r\n");
+    for extra in [json, &marked] {
+        let call = traefik_call("/api/orders", extra, body);
+        let (status, _, _) = http(addr, &call, body).await;
+        assert_eq!(status, 400, "{extra}");
+    }
+    let twice =
+        format!("{json}X-Envoy-Auth-Partial-Body: false\r\nX-Envoy-Auth-Partial-Body: true\r\n");
+    for (extra, want) in [(json, 400), (&marked, 200), (&twice, 200)] {
+        let call = format!(
+            "POST /v1/check/demo/ea/api/orders HTTP/1.1\r\nHost: www.example.com\r\nConnection: close\r\n{extra}Content-Length: {}\r\n\r\n",
+            body.len()
+        );
+        let (status, _, _) = http(addr, &call, body).await;
+        assert_eq!(status, want, "{extra}");
+    }
+}
+
+#[tokio::test]
 async fn oversize_body_and_no_snapshot() {
     let (shared, _) = setup(FailureMode::FailClosed);
     let mut cfg = shared.cfg.clone();

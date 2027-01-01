@@ -90,10 +90,14 @@ async fn setup() -> Setup {
 
 /// `tune` changes the site before it is applied.
 async fn setup_with(to: SocketAddr, tune: impl FnOnce(&mut Site)) -> Setup {
-    let (proxy, _) = start_proxy_with(fastwaf_gw_proxy::WafOptions {
+    let mut waf = fastwaf_gw_proxy::WafOptions {
         plugins: words::registry(),
         ..fastwaf_gw_proxy::WafOptions::default()
-    });
+    };
+    // No verdict here is about time, also on a busy machine.
+    waf.config.evaluation.queue_timeout_millis = 60_000;
+    waf.config.evaluation.wall_ceiling_millis = 600_000;
+    let (proxy, _) = start_proxy_with(waf);
     let (http, https) = (free_port(), free_port());
     let mut site = Site::new();
     site.world.settings.budget.pod_bytes = Some(BUDGET);
@@ -660,18 +664,27 @@ async fn what_an_upload_held_is_given_back_however_it_ends() {
     s.everything_is_given_back().await;
 }
 
-/// A backend that reads the request and then says nothing, except on `/small`.
-async fn silent() -> SocketAddr {
+/// A backend that reads the request and then says nothing, except on `/small`. It counts the
+/// requests of which it has more than `len` bytes.
+async fn silent(len: usize) -> (SocketAddr, Arc<AtomicUsize>) {
     let l = TcpListener::bind((LOCAL, 0)).await.unwrap();
     let addr = l.local_addr().unwrap();
+    let whole = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&whole);
     tokio::spawn(async move {
         while let Ok((mut s, _)) = l.accept().await {
+            let count = Arc::clone(&count);
             tokio::spawn(async move {
                 let mut buf = vec![0; 16384];
+                let mut got = 0;
                 while let Ok(n) = s.read(&mut buf).await {
                     if n == 0 {
                         return;
                     }
+                    if got <= len && got + n > len {
+                        count.fetch_add(1, Ordering::Relaxed);
+                    }
+                    got += n;
                     if buf.starts_with(b"GET /small") {
                         let answer = b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok";
                         let _ = s.write_all(answer).await;
@@ -680,7 +693,7 @@ async fn silent() -> SocketAddr {
             });
         }
     });
-    addr
+    (addr, whole)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -688,8 +701,9 @@ async fn the_text_of_a_judged_body_is_freed_while_the_backend_is_slow() {
     let _turn = TURN.lock().await;
     for (streamed, inspected) in [(false, false), (false, true), (true, false), (true, true)] {
         // A buffered body may have 1 MiB when it is decoded.
-        let (coded, text) = growing_to(if streamed { 5 << 20 } else { 600 << 10 });
-        let s = setup_with(silent().await, |site| {
+        let (coded, text) = growing_to(if streamed { 2 << 20 } else { 600 << 10 });
+        let (to, whole) = silent(coded.len()).await;
+        let s = setup_with(to, |site| {
             site.streamed_requests = streamed;
             site.long_budget = true;
             if inspected {
@@ -702,34 +716,49 @@ async fn the_text_of_a_judged_body_is_freed_while_the_backend_is_slow() {
             }
         })
         .await;
+        let when = format!("streamed {streamed}, response inspected {inspected}");
+        let long = Duration::from_secs(120);
         let mut open = Vec::new();
-        for _ in 0..6 {
+        for n in 1..=6 {
             let mut c = upload(&s, "text/plain", "Content-Encoding: gzip\r\n", &coded).await;
             if streamed && open.is_empty() {
-                let held = settled(&s).await;
-                assert!(held > 5 << 20, "the text counts until the verdict: {held}");
+                eventually("the text counts until the verdict", long, || {
+                    s.used() > text.len() as u64
+                })
+                .await;
             }
             c.write_all(b"0\r\n\r\n").await.unwrap();
             open.push(c);
-            settled(&s).await;
+            // One after the other, each with its verdict.
+            eventually(&format!("request {n}, {when}"), long, || {
+                whole.load(Ordering::Relaxed) == n && s.used() < 4 << 20
+            })
+            .await;
         }
-        let when = format!("streamed {streamed}, response inspected {inspected}");
-        eventually("the text is freed", Duration::from_secs(10), || {
-            heap().saturating_sub(s.heap) < s.used() + 2 * text.len() as u64 && s.used() < 4 << 20
-        })
-        .await;
-        println!(
-            "{when}: 6 open, heap +{} KiB, {} KiB reserved",
-            heap().saturating_sub(s.heap) / 1024,
-            s.used() / 1024
-        );
+        let (used, limit) = (s.used(), 2 * text.len() as u64);
+        let mut held = heap();
+        let start = std::time::Instant::now();
+        while held > s.heap + used + limit && start.elapsed() < Duration::from_secs(10) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            held = held.min(heap());
+        }
         // Each still waits for its answer.
         for c in &open {
-            let mut byte = [0];
-            let e = c.try_read(&mut byte).expect_err(&when);
+            let mut answer = [0; 200];
+            let e = c.try_read(&mut answer).expect_err(&when);
             assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "{when}");
         }
         drop(open);
         s.everything_is_given_back().await;
+        // A thread that judges for the first time makes caches that stay, so what the requests
+        // held is what their end gives back.
+        settled(&s).await;
+        let held = held.saturating_sub(heap());
+        println!(
+            "{when}: 6 open held {} KiB, {} KiB reserved",
+            held / 1024,
+            used / 1024
+        );
+        assert!(held < used + limit, "{when}: the text is kept: {held}");
     }
 }

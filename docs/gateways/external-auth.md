@@ -89,4 +89,6 @@ The filter is yours, so TLS to port 8081 is yours too. See
 
 The gateway copies `X-Fastwaf-Tags` from the answer to the backend request only when the filter lists it in
 `http.allowedResponseHeaders`. FastWAF cannot remove headers of the client on this path. Let the gateway remove
-`X-Fastwaf-Tags`, `X-Original-URL` and `X-Rewrite-URL` from client requests, or do not let the backend trust them.
+`X-Fastwaf-Tags` and the [headers that only a proxy may send](../concepts/request-id.md#headers-fastwaf-adds-and-removes),
+such as `X-Original-URL`, `X-Rewrite-URL`, `X-Host` and `X-Script-Name`, from client requests, also in their spellings with
+`_` (`X_Fastwaf_Tags`, `X_Original_URL`), or do not let the backend trust them.

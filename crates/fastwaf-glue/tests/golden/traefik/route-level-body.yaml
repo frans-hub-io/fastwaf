@@ -20,7 +20,8 @@ spec:
     authResponseHeaders:
     - X-Request-Id
     - X-Fastwaf-Tags
-    authResponseHeadersRegex: (?i)^x[-_](fastwaf[-_]|original[-_]ur[il]$|rewrite[-_]url$)
+    authResponseHeadersRegex: >-
+      (?i)^(x[-_](fastwaf[-_]|original[-_]ur[il]$|rewrite[-_]url$|host$|script[-_]name$)|script[-_]name$|path[-_]info$)
     forwardBody: true
     maxBodySize: 2097152
     trustForwardHeader: false
