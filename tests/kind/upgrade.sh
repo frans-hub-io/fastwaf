@@ -45,6 +45,7 @@ trap cleanup EXIT
 
 owners() { k get fastwafrulesets -o jsonpath='{range .items[*]}{.metadata.name}{"="}{.metadata.labels.app\.kubernetes\.io/managed-by}{"\n"}{end}' | sort; }
 names() { owners | sed 's/=.*//' | paste -sd' ' -; }
+names_of() { owners | sed -n "s/=$1\$//p" | paste -sd' ' -; }
 owned_by() { owners | grep -c "=$1\$" || true; }
 
 blocking() {
@@ -83,7 +84,11 @@ upgrade() {
     --wait --timeout 5m "$@" > /dev/null
 }
 
+# Packs of this version that are not in the list on stdin. The feed may already have newer packs.
+missing() { comm -23 <(basename -s .yaml "$repo"/rules/cve/*.yaml | sort) <(tr ' ' '\n' | sort) | paste -sd' ' -; }
+
 has_packs() { [ "$(owned_by "$1")" -ge "$2" ]; }
+all_packs() { [ -z "$(names | missing)" ]; }
 has_pack() { k get fastwafruleset "$1"; }
 
 step "cluster"
@@ -114,7 +119,6 @@ h install fastwaf "$chart" --version "$from" --create-namespace -f "$work/values
 until_true has_packs fastwaf-controller 1
 sleep 10
 packs=$(names)
-count=$(owned_by fastwaf-controller)
 blocking > "$work/before"
 k get fastwafrulesets -o yaml > "$out/rule-sets-before.yaml"
 echo "packs of $from: $packs"
@@ -122,7 +126,8 @@ echo "packs of $from: $packs"
 step "upgrade"
 upgrade
 check "the feed is on after the upgrade" cronjob.batch/fastwaf-feed "$(k get cronjob fastwaf-feed -o name)"
-check "all packs are still there" "$packs" "$(names)"
+until_true all_packs || true
+check "packs missing after the upgrade" "" "$(names | missing)"
 blocking > "$work/after"
 check "rules that block no longer do" "" "$(comm -23 "$work/before" "$work/after" | paste -sd' ' -)"
 
@@ -130,12 +135,12 @@ step "first check of the feed"
 check "the Job" complete "$(feed_check first)"
 check "problems in the state" "[]" "$(state 's["problems"]')"
 check "a feed was accepted" True "$(state 's["sequence"] > 0')"
-check "packs the feed took over" "$count" "$(owned_by fastwaf-feed)"
+check "packs the feed did not take over" "" "$(names_of fastwaf-feed | missing)"
 blocking > "$work/feed"
 check "rules that block no longer do after the takeover" "" "$(comm -23 "$work/before" "$work/feed" | paste -sd' ' -)"
 sequence=$(state 's["sequence"]')
 sleep 20
-check "the controller leaves the packs to the feed" "$count" "$(owned_by fastwaf-feed)"
+check "packs the controller took back from the feed" "" "$(names_of fastwaf-feed | missing)"
 
 step "a source that cannot be reached"
 upgrade --set feed.source.url=https://feed.invalid/feed.json
@@ -149,12 +154,12 @@ step "a deleted pack"
 first=${packs%% *}
 k delete fastwafruleset "$first" > /dev/null
 until_true has_pack "$first"
-check "the controller installs a deleted pack again" "$packs" "$(names)"
+check "packs missing after one was deleted" "" "$(names | missing)"
 
 step "feed off"
 upgrade --set feed.source.url= --set feed.enabled=false
 check "the CronJob is gone" "" "$(k get cronjob fastwaf-feed -o name --ignore-not-found)"
-check "all packs stay" "$packs" "$(names)"
+check "packs missing with the feed off" "" "$(names | missing)"
 blocking > "$work/off"
 check "rules that block no longer do with the feed off" "" "$(comm -23 "$work/before" "$work/off" | paste -sd' ' -)"
 
