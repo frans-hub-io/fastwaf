@@ -1019,7 +1019,7 @@ async fn envtest_suite() {
             eventually("status counts the disabled rule", || async {
                 let st = policy(&c, "shop", "orders-api").await?.status?;
                 let p = st.virtual_patch_packs.first()?;
-                (p.rules == 1 && p.disabled_rules == 1).then_some(())
+                (p.rules == 2 && p.disabled_rules == 1).then_some(())
             })
             .await;
 
