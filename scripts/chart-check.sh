@@ -137,7 +137,7 @@ grep -q '"san": "fastwaf-console-collector.fastwaf-console.svc"' "$c" || fail "t
 grep -q 'mountPath: /etc/fastwaf/console-ca' "$c" || fail "the data plane does not mount the console CA"
 if grep -q 'decision-stream\|console-ca' "$out/enterprise.yaml"; then fail "the decision stream or the console CA is rendered without the console"; fi
 grep -q '"engine": "greptimedb"' "$c" || fail "store.events.engine greptimedb is not rendered"
-grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.5.1@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
+grep -q 'image: docker.io/franshub/fastwaf-enterprise:0.6.0@sha256:1111' "$c" || fail "console.image.tag/digest are not used"
 grep -q '^kind: HTTPRoute$' "$c" || fail "console.route did not render an HTTPRoute"
 t="$out/console-trial.yaml"
 grep -q '^kind: StatefulSet$' "$t" || fail "the trial database is not rendered"

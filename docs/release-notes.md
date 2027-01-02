@@ -1,11 +1,14 @@
 # Release notes
 
-## Unreleased
+## 0.6.0
+
+Published as `docker.io/franshub/fastwaf:0.6.0` and `ghcr.io/frans-hub-io/fastwaf:0.6.0` for `linux/amd64` and `linux/arm64`;
+Helm chart `fastwaf` 0.6.0. Everything below is part of Community, except where it says Enterprise.
 
 - **CVE rules update themselves, in Community too.** FastWAF checks a signed feed every six hours and installs new CVE rule packs. A
   new rule counts for 24 hours before it blocks. The requests carry nothing about you or the cluster, and
   `feed.enabled: false` turns it off. The built-in packs are still installed at once and work without a connection. See
-  [Rule feed](operations/rule-feed.md) and [Upgrades](operations/upgrades.md#to-the-release-after-051).
+  [Rule feed](operations/rule-feed.md) and [Upgrades](operations/upgrades.md#from-05-to-06).
 - **More CVE packs.** New packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay,
   LiteLLM, Apache Struts 2 and the Vite dev server, and new rules for Strapi, Next.js, WordPress and Drupal, all for vulnerabilities that are exploited in the
   wild. They are on by default; `nextjs-0005` and `litellm-0002` only log. See
