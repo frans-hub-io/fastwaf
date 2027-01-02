@@ -628,7 +628,7 @@ The alerts are rendered with `metrics.prometheusRule.enabled`. The chart does no
 | `cvePacks.install` | `true` | install CVE rule packs as `FastWafRuleSet` objects in the release namespace |
 | `cvePacks.source` | `builtin` | `builtin`: the controller installs and updates the packs of its version; `external`: you keep the labelled objects yourself |
 | `cvePacks.default` | `true` | apply every installed pack to every policy and to the baseline policy; `false` applies packs only through `virtualPatchRefs` (also off when `cvePacks.install` is `false`) |
-| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`drupal`, `gitlab`, `nextjs`, `spring`, `strapi`, `wordpress`) | install the pack (it then applies by default); an unknown name fails the install |
+| `cvePacks.packs.<pack>.enabled` | `true` for the shipped packs (`atlassian`, `drupal`, `geoserver`, `gitlab`, `liferay`, `litellm`, `magento`, `nextjs`, `spring`, `strapi`, `struts`, `vite`, `wordpress`) | install the pack (it then applies by default); an unknown name fails the install |
 | `cvePacks.packs.<pack>.action` | `Block` | `Log` makes every rule of the pack only log; `Block` keeps each rule's shipped stage (rules shipped in `count` stay in `count`) |
 | `cvePacks.referenceGrantNamespaces` | `[]` | namespaces whose policies may reference the installed packs; renders a ReferenceGrant when not empty |
 | `console.enabled` | `false` | Enterprise console (see [Console](#console-enterprise)); needs `edition: enterprise` |

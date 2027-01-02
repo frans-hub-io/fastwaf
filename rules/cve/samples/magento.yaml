@@ -1,0 +1,90 @@
+pack: magento
+attack:
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/rest/default/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.php\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: PUT
+      target: "/rest/V1/guest-carts/c1/items/5"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.PHTML\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/rest/V1/carts/mine/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.phar\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/index.php/rest/all/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.\\u0070\\u0068\\u0070\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/shop/rest/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.html\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/rest/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\".htaccess\",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/rest/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/json"]
+      body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"fileInfo\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"sample.php. \",\"type\":\"image/gif\"}}}]}}}}"
+  - rule: magento-0001
+    request:
+      method: POST
+      target: "/rest/V1/guest-carts/c1/items"
+      headers:
+        - [content-type, "application/xml"]
+      body: "<request><cartItem><sku>MUG-1</sku><product_option><extension_attributes><custom_options><item><option_id>1</option_id><extension_attributes><file_info><name>sample.php</name><type>image/gif</type></file_info></extension_attributes></item></custom_options></extension_attributes></product_option></cartItem></request>"
+legitimate:
+  - method: POST
+    target: "/rest/default/V1/guest-carts/c1/items"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"logo.png\",\"type\":\"image/png\"}}}]}}}}"
+  - method: POST
+    target: "/rest/default/V1/guest-carts/c1/items"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"my.php.logo.jpg\",\"type\":\"image/jpeg\"}}}]}}}}"
+  - method: POST
+    target: "/rest/default/V1/guest-carts/c1/items"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":1,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"1\",\"option_value\":\"file\",\"extension_attributes\":{\"file_info\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"name\":\"engraving\",\"type\":\"image/jpeg\"}}}]}}}}"
+  - method: POST
+    target: "/rest/default/V1/guest-carts/c1/items"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"cartItem\":{\"sku\":\"MUG-1\",\"qty\":2,\"quote_id\":\"c1\",\"product_option\":{\"extension_attributes\":{\"custom_options\":[{\"option_id\":\"2\",\"option_value\":\"print index.php on it\"}]}}}}"
+  - method: POST
+    target: "/rest/V1/products/MUG-1/media"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"entry\":{\"media_type\":\"image\",\"label\":\"Mug\",\"content\":{\"base64_encoded_data\":\"R0lGODlhAQABAAAAACw=\",\"type\":\"image/gif\",\"name\":\"mug.gif\"}}}"
+  - method: POST
+    target: "/api/snippets"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"file\":{\"name\":\"index.php\",\"language\":\"php\"}}"
+  - "GET /rest/V1/guest-carts/c1/items"

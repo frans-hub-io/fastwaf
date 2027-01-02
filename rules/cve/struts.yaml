@@ -1,0 +1,18 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: struts
+  version: 2027.1.0
+  product: Apache Struts 2
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: struts-0001
+    description: "Parameter whose name is the method: prefix (or the action: prefix with a method after the exclamation mark) followed by an expression instead of a method name; the fixed action mapper keeps only letters, digits and . _ ! / - in this place"
+    advisories: [CVE-2016-3081, GHSA-8c6j-ffmf-q6vm]
+    affects: "Apache Struts 2.3.20 to 2.3.28 except 2.3.20.3 and 2.3.24.3, with dynamic method invocation enabled"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.names, body.names]
+    match:
+      rx: '^/?(?:method:|action:[^!]*!)[^#@(\\=]*[#@(\\=]'
+    tags: [attack-cve, product/struts]

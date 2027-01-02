@@ -2,7 +2,7 @@ apiVersion: rules.fastwaf.franshub.io/v1
 kind: VirtualPatchPack
 metadata:
   name: nextjs
-  version: 2026.12.0
+  version: 2027.1.0
   product: Next.js and React Server Components
   source: "FastWAF CVE rule pack (Apache-2.0)"
 rules:
@@ -42,4 +42,24 @@ rules:
     transforms: [urlDecodeUni, urlDecodeUni]
     match:
       rx: '\.\.\\|\\\.\.'
+    tags: [attack-cve, product/nextjs]
+  - id: nextjs-0004
+    description: "Client-sent x-middleware-subrequest header that names five or more middleware passes; Next.js writes this header itself on requests that its middleware makes"
+    advisories: [CVE-2025-29927, GHSA-f82v-jwr5-mffw]
+    affects: "next >= 12.0.0, < 12.3.5, >= 13.0.0, < 13.5.9, >= 14.0.0, < 14.2.25 and >= 15.0.0, < 15.2.3, with authorization in middleware"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['headers.values:x-middleware-subrequest']
+    match:
+      rx: '^(?:[^:]*:){4}'
+    tags: [attack-cve, product/nextjs]
+  - id: nextjs-0005
+    description: "Any request with an x-middleware-subrequest header; count only, because the middleware of a Next.js application sends it on its own requests, which can pass the same gateway. Next.js advises to keep external requests with this header away from the application"
+    advisories: [CVE-2025-29927, GHSA-f82v-jwr5-mffw]
+    affects: "next >= 12.0.0, < 12.3.5, >= 13.0.0, < 13.5.9, >= 14.0.0, < 14.2.25 and >= 15.0.0, < 15.2.3, with authorization in middleware"
+    reviewBy: "2027-06-30"
+    stage: count
+    severity: critical
+    targets: [headers.names]
+    match: {eq: x-middleware-subrequest}
     tags: [attack-cve, product/nextjs]

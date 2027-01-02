@@ -1,0 +1,19 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: atlassian
+  version: 2027.1.0
+  product: Atlassian Data Center (Jira, Confluence, Bitbucket, Bamboo, Crowd)
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: atlassian-0001
+    description: "Request path with a dot-dot sequence next to a double colon, the path separator of the web resource download routes (plain or percent-encoded up to three times); follows the filter that Atlassian published for proxies"
+    advisories: [CVE-2026-21589]
+    affects: "Data Center before: Confluence 9.2.26, 10.2.19; Jira 9.12.40, 10.3.26, 11.3.12; Jira Service Management 5.12.40, 10.3.26, 11.3.12; Bitbucket 9.4.26, 10.2.8, 10.5.1; Bamboo 10.2.24, 12.1.12; Crowd 6.3.7, 7.0.3, 7.1.7, 7.2.4; Crucible, Fisheye 4.9.15"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [path.raw]
+    transforms: [urlDecodeUni, urlDecodeUni, urlDecodeUni]
+    match:
+      rx: '::\.\.(?:[/\\;]|::|$)|[/\\]\.\.::'
+    tags: [attack-cve, product/atlassian]

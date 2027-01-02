@@ -1,0 +1,35 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: litellm
+  version: 2027.1.0
+  product: LiteLLM proxy
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: litellm-0001
+    description: "Custom guardrail code sent to a LiteLLM guardrails route that reads interpreter internals (code, frame and traceback attributes, the method resolution order, or special attributes such as __globals__); the fixed sandbox refuses these names"
+    advisories: [CVE-2026-40217, GHSA-wxxx-gvqv-xp7p]
+    affects: "litellm >= 1.81.8, < 1.83.10"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['body.freeText:/\/custom_code$/']
+    match:
+      rx: '\.[\s\\]*(?:(?:gi|cr|ag)_(?:code|frame|yieldfrom|await|origin)|f_(?:back|builtins|code|globals|locals|trace)|tb_(?:frame|next)|co_[a-z]+|mro|__(?:setattr|delattr|getattribute|class|base|bases|mro|subclasses|globals|builtins|code|closure|dict|reduce|reduce_ex|import|self|func)__)\b|\bco_(?:code|names|consts)\s*='
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/guardrails(?:/.*)?'}
+    tags: [attack-cve, product/litellm]
+  - id: litellm-0002
+    description: "Any request that sends code to the route that tests custom guardrail code (/guardrails/test_custom_code); count only, because the LiteLLM admin UI uses the route"
+    advisories: [CVE-2026-40217, GHSA-wxxx-gvqv-xp7p]
+    affects: "litellm >= 1.81.8, < 1.83.10"
+    reviewBy: "2027-06-30"
+    stage: count
+    severity: critical
+    targets: [body.names]
+    match:
+      rx: '(?:^|/)custom_code$'
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/guardrails/test_custom_code(?:[/;].*)?'}
+    tags: [attack-cve, product/litellm]

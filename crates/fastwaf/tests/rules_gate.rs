@@ -81,10 +81,10 @@ fn the_strapi_pack_passes() {
     assert_eq!(r.corpora.len(), 2);
     for c in &r.corpora {
         assert_eq!(c.clean, c.total, "{}", c.product);
-        assert_eq!(c.hits_by_rule.len(), 2, "every rule against every corpus");
+        assert_eq!(c.hits_by_rule.len(), 3, "every rule against every corpus");
     }
     let b = r.budget.as_ref().expect("budget measured");
-    assert_eq!(b.rules.len(), 2);
+    assert_eq!(b.rules.len(), 3);
     assert!(b.rules.iter().all(|t| t.ok && t.p99_us <= t.max_us));
     assert!(r.summary().contains("result: PASS"));
 }

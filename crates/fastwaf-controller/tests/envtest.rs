@@ -914,7 +914,7 @@ async fn envtest_suite() {
                 "Enabled",
             )
             .await;
-            assert!(msg.contains("strapi 2026.12.0 (2 rules)"), "{msg}");
+            assert!(msg.contains("strapi 2027.1.0 (3 rules)"), "{msg}");
             let st = policy(&c, "shop", "orders-api")
                 .await
                 .unwrap()
@@ -922,13 +922,13 @@ async fn envtest_suite() {
                 .unwrap();
             assert_eq!(st.virtual_patch_packs.len(), 1);
             assert_eq!(st.virtual_patch_packs[0].pack, "strapi");
-            assert_eq!(st.virtual_patch_packs[0].version, "2026.12.0");
-            assert_eq!(st.virtual_patch_packs[0].rules, 2);
+            assert_eq!(st.virtual_patch_packs[0].version, "2027.1.0");
+            assert_eq!(st.virtual_patch_packs[0].rules, 3);
 
             apply(&c, json!({"apiVersion": FWP, "kind": "FastWafPolicy", "metadata": {"name": "edge", "namespace": "infra"},
                 "spec": {"targetRefs": gw_target("public-eg"), "defaults": {
                     "exclusions": [
-                        {"name": "cms-admin", "comment": "CMS admin paths", "ruleIds": ["strapi-0001", "strapi-0002"], "paths": ["/api"]},
+                        {"name": "cms-admin", "comment": "CMS admin paths", "ruleIds": ["strapi-0001", "strapi-0002", "strapi-0003"], "paths": ["/api"]},
                         {"name": "cms-query", "comment": "CMS query field", "tags": ["cve-pack", "virtual-patch"], "fields": ["/query/where[updatedBy][resetPasswordToken][$startsWith]"]},
                         {"name": "custom", "comment": "custom rules", "families": ["custom"], "paths": ["/"]},
                         {"name": "cms-operation", "comment": "CMS operation", "ruleIds": ["strapi-0001"], "operations": ["listArticles"]}
@@ -936,7 +936,7 @@ async fn envtest_suite() {
                     "signatures": {
                         "families": {"sqli": false, "xss": false, "rce": false, "lfi": false, "rfi": false, "protocol": false,
                                      "scanner": false, "php": false, "java": false, "generic": false, "custom": false},
-                        "disabledRules": ["strapi-0001", "strapi-0002"],
+                        "disabledRules": ["strapi-0001", "strapi-0002", "strapi-0003"],
                         "inboundThreshold": 1000
                     },
                     "staticRules": [
@@ -959,7 +959,7 @@ async fn envtest_suite() {
                 (p.ir.origins.len() == 2
                     && p.ir.signatures.threshold == 1000
                     && !p.ir.static_rules.is_empty()
-                    && pack_ids(&p.ir).len() == 2
+                    && pack_ids(&p.ir).len() == 3
                     && p.ir.api.is_some())
                 .then_some(p)
             })
@@ -1005,7 +1005,7 @@ async fn envtest_suite() {
             .await;
             let compiled = eventually("strapi-0001 turned off", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir) == ["strapi-0002"]).then_some(p)
+                (pack_ids(&p.ir) == ["strapi-0002", "strapi-0003"]).then_some(p)
             })
             .await;
             assert_eq!(
@@ -1019,7 +1019,7 @@ async fn envtest_suite() {
             eventually("status counts the disabled rule", || async {
                 let st = policy(&c, "shop", "orders-api").await?.status?;
                 let p = st.virtual_patch_packs.first()?;
-                (p.rules == 1 && p.disabled_rules == 1).then_some(())
+                (p.rules == 2 && p.disabled_rules == 1).then_some(())
             })
             .await;
 
@@ -1028,7 +1028,7 @@ async fn envtest_suite() {
                          "overrides": {"virtualPatchOverrides": {"disabledRules": []}}}})).await;
             eventually("Gateway overrides re-enable the rule", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir).len() == 2).then_some(())
+                (pack_ids(&p.ir).len() == 3).then_some(())
             })
             .await;
             delete(&c, FWP, "FastWafPolicy", "infra", "edge").await;
@@ -1069,7 +1069,7 @@ async fn envtest_suite() {
                 &c,
                 rule_set(
                     &STRAPI_PACK
-                        .replace("version: 2026.12.0", "version: 2026.12.1")
+                        .replace("version: 2027.1.0", "version: 2027.1.1")
                         .replace("2027-06-30", "2020-01-01"),
                     false,
                 ),
@@ -1086,16 +1086,16 @@ async fn envtest_suite() {
             )
             .await;
             assert!(
-                msg.contains("2026.12.1") && msg.contains("keep applying"),
+                msg.contains("2027.1.1") && msg.contains("keep applying"),
                 "{msg}"
             );
             let compiled = eventually("rules past reviewBy still apply", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir).len() == 2
+                (pack_ids(&p.ir).len() == 3
                     && p.ir
                         .virtual_patches
                         .iter()
-                        .any(|v| v.owner.as_deref() == Some("pack:strapi@2026.12.1")))
+                        .any(|v| v.owner.as_deref() == Some("pack:strapi@2027.1.1")))
                 .then_some(p)
             })
             .await;
@@ -1142,7 +1142,7 @@ async fn envtest_suite() {
             let p = sink_compiled(&sink, "orders").unwrap();
             assert_eq!(
                 pack_ids(&p.ir).len(),
-                2,
+                3,
                 "a rejected pack update keeps the last good rules"
             );
 
@@ -1203,7 +1203,7 @@ async fn envtest_suite() {
             apply(&c, rule_set(STRAPI_PACK, true)).await;
             let compiled = eventually("a policy without refs gets the installed pack", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir) == ["strapi-0001", "strapi-0002"]).then_some(p)
+                (pack_ids(&p.ir) == ["strapi-0001", "strapi-0002", "strapi-0003"]).then_some(p)
             })
             .await;
             for request in &attacks {
@@ -1237,7 +1237,7 @@ async fn envtest_suite() {
                 "Enabled",
             )
             .await;
-            assert!(msg.contains("default: strapi 2026.12.0 (2 rules)"), "{msg}");
+            assert!(msg.contains("default: strapi 2027.1.0 (3 rules)"), "{msg}");
             let st = policy(&c, "shop", "orders-api")
                 .await
                 .unwrap()
@@ -1250,7 +1250,7 @@ async fn envtest_suite() {
             );
             eventually("the baseline policy carries the installed pack", || async {
                 let s = sink.snapshot()?;
-                (pack_ids(&s.unmapped.ir).len() == 2).then_some(())
+                (pack_ids(&s.unmapped.ir).len() == 3).then_some(())
             })
             .await;
 
@@ -1276,7 +1276,7 @@ async fn envtest_suite() {
                 let catalog = sink_compiled(&sink, "catalog")?;
                 (orders.ir.origins.len() == 2
                     && pack_ids(&orders.ir).is_empty()
-                    && pack_ids(&catalog.ir).len() == 2)
+                    && pack_ids(&catalog.ir).len() == 3)
                     .then_some(orders)
             })
             .await;
@@ -1312,7 +1312,7 @@ async fn envtest_suite() {
                 let catalog = sink_compiled(&sink, "catalog")?;
                 (pack_ids(&orders.ir).is_empty()
                     && orders.ir.mode == fastwaf_core::Mode::EnforceKnown
-                    && pack_ids(&catalog.ir).len() == 2)
+                    && pack_ids(&catalog.ir).len() == 3)
                     .then_some(())
             })
             .await;
@@ -1339,7 +1339,7 @@ async fn envtest_suite() {
             .await;
             eventually("the pack is back on the route", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir).len() == 2).then_some(())
+                (pack_ids(&p.ir).len() == 3).then_some(())
             })
             .await;
             delete(&c, FWP, "FastWafRuleSet", CONTROLLER_NS, "strapi").await;
@@ -1357,14 +1357,14 @@ async fn envtest_suite() {
             apply(&c, rule_set(STRAPI_PACK, true)).await;
             eventually("the installed pack is back", || async {
                 let p = sink_compiled(&sink, "orders")?;
-                (pack_ids(&p.ir).len() == 2).then_some(())
+                (pack_ids(&p.ir).len() == 3).then_some(())
             })
             .await;
             apply(
                 &c,
                 rule_set(
                     &STRAPI_PACK
-                        .replace("version: 2026.12.0", "version: 2026.12.9")
+                        .replace("version: 2027.1.0", "version: 2027.1.9")
                         .replace(
                             "    reviewBy: \"2027-06-30\"\n",
                             "    reviewBy: \"2027-06-30\"\n    expires: \"2027-01-01T00:00:00Z\"\n",
@@ -1398,13 +1398,13 @@ async fn envtest_suite() {
                 let p = sink_compiled(&sink, name).unwrap();
                 assert_eq!(
                     pack_ids(&p.ir).len(),
-                    2,
+                    3,
                     "{name}: a broken pack update keeps the last good rules"
                 );
                 assert!(
                     p.ir.virtual_patches
                         .iter()
-                        .all(|v| v.owner.as_deref() == Some("pack:strapi@2026.12.0"))
+                        .all(|v| v.owner.as_deref() == Some("pack:strapi@2027.1.0"))
                 );
                 assert_eq!(
                     verdict(&p, WHERE_ATTACK).reason,
