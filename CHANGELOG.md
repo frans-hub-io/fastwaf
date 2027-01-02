@@ -19,6 +19,8 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Changed
 
+- TLS uses rustls 0.23.49. As before, TLS 1.3 connections prefer the hybrid post-quantum key exchange X25519MLKEM768; the classical
+  choice after it is now P-384 before X25519.
 - The feed works with `cvePacks.source: builtin`. The controller installs the built-in packs, the feed takes over those of which it
   has the same or a newer version, and the controller takes a pack back when an image brings a newer one.
 - CVE packs from the feed need no license. IP reputation still needs `feeds.ipReputation`; without it the packs are updated and the

@@ -455,7 +455,12 @@ fn handshake(p: &GatewayPlan, listener: &str, client: Option<(&str, &str)>) -> b
     roots.add_parsable_certificates(
         CertificateDer::pem_slice_iter(&test_pem("ca.crt")).map(Result::unwrap),
     );
-    let builder = rustls::ClientConfig::builder().with_root_certificates(roots);
+    let builder = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots);
     let config = match client {
         Some((crt, key)) => builder
             .with_client_auth_cert(
