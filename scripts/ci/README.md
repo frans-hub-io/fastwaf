@@ -3,7 +3,7 @@
 | Workflow | Trigger | Purpose |
 |---|---|---|
 | `ci.yml` | pull request, push to `main`, called by `release.yml` | fmt, clippy, tests with Envoy 1.40.2 and Traefik 3.7.20 binaries, `cargo deny`, `cargo audit`, `cargo vet`, Community dependency-tree check, direct use of the HTTP library (`check-http-imports.py`), chart check, generated docs check, fuzz targets build, workflow lint |
-| `kind.yml` | manual, nightly once the repository is public | the kind gateway matrix (`tests/kind/run.sh`), one job per gateway |
+| `kind.yml` | manual, nightly once the repository is public | the kind gateway matrix (`tests/kind/run.sh`), one job per gateway, and the upgrade from the last release (`tests/kind/upgrade.sh`) |
 | `release.yml` | tag `v*` | verifies the tag, runs `ci.yml`, builds binaries, images, chart, rule pack, checks that the image SBOM names no Enterprise crate (`sbom-no-enterprise.py`), signs and attests, publishes the GitHub release |
 | `feed.yml` | pack change on `main`, weekly, manual | checks the CVE rule packs (`check-packs.sh`: the tests that `ci.yml` runs for them and `fastwaf rules gate` on every pack), then builds, signs and publishes the rule feed |
 | `scheduled.yml` | daily, weekly, manual | dependency audit with an issue, CRS release watcher, keep-alive |

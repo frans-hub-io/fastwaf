@@ -56,6 +56,7 @@ Check the result with `kubectl auth can-i --list --as=system:serviceaccount:fast
 - Your CNI must enforce NetworkPolicy. Confirm with a test pod that cannot reach port 9002.
 - Restrict `metricsFrom` to your monitoring namespace.
 - The data plane needs no egress; keep it that way. Do not grant it a service account token.
+- The only component that connects to the internet by default is the Job of the [rule feed](rule-feed.md#what-leaves-the-cluster).
 
 ## Internal TLS
 

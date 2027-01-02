@@ -23,6 +23,8 @@ fastwaf <command>
 | `fastwaf scripts` | list the scripts of the pages that `pageScripts` watches, or draft the list of a policy |
 | `fastwaf watch` | print requests as they are decided, allowed ones included, from every pod |
 | `fastwaf mcp` | run the read-only MCP server for AI agents (stdio or Streamable HTTP) |
+| `fastwaf feed sync` | check the [rule feed](../operations/rule-feed.md) once and install its rule packs; the chart runs it as a CronJob |
+| `fastwaf feed verify FILE --key PEM` | verify a downloaded feed and list what it holds, without a cluster |
 | `fastwaf crd` | print the CustomResourceDefinitions |
 | `fastwaf snapshot build` | compile a development policy and OpenAPI specs into a snapshot directory |
 | `fastwaf snapshot inspect` | print a snapshot's manifest and objects and verify every digest |
@@ -30,7 +32,7 @@ fastwaf <command>
 | `fastwaf version` | print the version and edition |
 
 The Enterprise image adds `fastwaf console` (`serve`, `migrate`, `check-config`, and `change verify|apply` for [approved changes](../operations/console.md#change-approval), and `evidence verify` for [compliance reports](../operations/console.md#compliance-evidence)) for the
-[console](../operations/console.md), and `fastwaf check-config --role console`, and `fastwaf feed` (`sync`, `verify`) for the [rule feed](../operations/rule-feed.md). Edition binaries add such subcommands
+[console](../operations/console.md), and `fastwaf check-config --role console`. Edition binaries add such subcommands
 to the same parser through `fastwaf::Wiring::commands` and `Wiring::check_config_roles`, so they appear in
 `fastwaf --help` and share its error handling; the Community subcommands stay the same in every edition.
 

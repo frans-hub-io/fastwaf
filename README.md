@@ -124,7 +124,7 @@ The documentation is built with MkDocs Material: `mkdocs serve` from the reposit
 **Community** (Apache-2.0) protects traffic completely: signatures, the positive model from OpenAPI,
 virtual patches, response and data-leak protection, GraphQL, gRPC, WebSocket, MCP and LLM traffic,
 IP reputation, adaptive layer-7 protection, rate limits and observability. **Enterprise** adds management:
-a console with single sign-on, SIEM export, shared rate limits, an automatic rule feed and remote
+a console with single sign-on, SIEM export, shared rate limits, an IP reputation feed and remote
 specification sources, through an offline license file. See [Editions](docs/editions.md).
 
 ## License

@@ -1,0 +1,31 @@
+[package]
+name = "fastwaf-fetch"
+description = "Downloads over HTTPS and from OCI registries with address rules, size limits and signature checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+fastwaf-controller.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+hex.workspace = true
+ipnet.workspace = true
+reqwest = { workspace = true, features = ["rustls"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+fastwaf-testkit.workspace = true
+k8s-openapi = { workspace = true, features = ["v1_35"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

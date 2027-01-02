@@ -1,0 +1,26 @@
+edition: community
+networkPolicy:
+  enabled: true
+  gatewaySelectors:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: envoy-gateway-system
+  kubeApiCIDRs:
+    - 198.51.100.10/32
+cvePacks:
+  packs:
+    strapi:
+      action: Log
+    drupal:
+      enabled: false
+feed:
+  enabled: true
+  schedule: "5 3 * * *"
+  source:
+    url: https://mirror.example.com/fastwaf/feed.json
+    allowedCIDRs:
+      - 203.0.113.40/32
+  virtualPatches:
+    packs:
+      gitlab:
+        version: 2026.12.0

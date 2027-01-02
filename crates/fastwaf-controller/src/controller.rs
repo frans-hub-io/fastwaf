@@ -57,12 +57,13 @@ use tracing::Instrument;
 use crate::analyze::{Analysis, analyze};
 use crate::apispec::{self, FastWafApiSpec};
 use crate::build::{BuiltinRules, FetchEnv, PolicyResolution, Resolver};
-use crate::config::{ControllerConfig, PackSource, Switch};
+use crate::config::{ControllerConfig, Switch};
 use crate::crd::{self, Condition, FastWafPolicy, FastWafPolicyStatus};
 use crate::entitlements::{
     EntitlementState, Entitlements, LICENSE_STATE_CONFIG_MAP, LICENSE_STATE_KEY, LicenseStateStore,
     MAX_LICENSE_STATE_BYTES,
 };
+use crate::feed::{FEED_STATE_CONFIG_MAP, FeedReport};
 use crate::freeze::{
     ACCEPTED_CONFIG_MAP_PREFIX, EnterpriseSubset, MAX_SUBSET_BYTES, RECOVERY_KEY, SUBSET_KEY,
 };
@@ -80,13 +81,13 @@ use crate::plan::{
     Issue, Plan, PlanInput, SnapshotContents, USER_POLICY_KINDS, UserPolicies, plan, plan_gateway,
 };
 use crate::plugin::{ControllerPlugins, ReferenceGrantIndex, SourceLimits};
-use crate::ruleset::{self, FastWafRuleSet};
+use crate::ruleset::{self, FastWafRuleSet, PackStep, create_pack, replace_pack};
 use crate::status::{
     AFFECTED, DeliveryState, StatusInput, policy_state, policy_status, status_changed,
 };
 use crate::summary::{ENTITLEMENTS_CONFIG_MAP, EntitlementSummary, SUMMARY_KEY};
 use crate::unconverted::{MAX_NAMED, RawList, Stored};
-use crate::waiting::{Conversion, Readiness, Told, write_pack};
+use crate::waiting::{Conversion, Readiness, Told};
 
 /// Field manager of every write.
 pub const FIELD_MANAGER: &str = "fastwaf-controller";
@@ -561,6 +562,10 @@ struct Ctl {
     /// every [`CLIENT_IP_REFRESH`], so the counts in status warnings do not rewrite status on
     /// every tick).
     client_ip: Option<(Instant, crate::clientip::Totals)>,
+    /// Problems of the rule feed that were logged.
+    feed_problems: Vec<String>,
+    /// Packs of the rule feed that were logged as left behind with rules that count.
+    left_counting: BTreeSet<String>,
 }
 
 /// How often the client-address counts of the data-plane pods are summed again.
@@ -1330,6 +1335,8 @@ impl Ctl {
         let api_specs = self.watches.api_specs();
         let mut rule_sets = self.watches.rule_sets();
         self.install_packs(&mut rule_sets).await;
+        self.report_left_counting(&rule_sets);
+        self.report_feed().await;
         let env = FetchEnv {
             client: Some(self.client.clone()),
             grants: Arc::new(world.grants.clone()),
@@ -1556,62 +1563,103 @@ impl Ctl {
     }
 
     /// Keeps the built-in CVE rule packs as `FastWafRuleSet` objects of the controller
-    /// namespace (`cvePacks.source: builtin`): writes those that are missing or differ and
-    /// deletes those it wrote that are no longer wanted. An object of the same name that
-    /// somebody else created is left alone. `rule_sets` gets the written objects, so the pass
-    /// uses them before the watch reports them.
+    /// namespace; [`ruleset::pack_steps`] says which. `rule_sets` gets the written objects, so
+    /// the pass uses them before the watch reports them. An object that changed since it was read
+    /// is left for the next pass.
     async fn install_packs(&mut self, rule_sets: &mut HashMap<NsName, Arc<FastWafRuleSet>>) {
-        if !self.leading() || self.cfg.cve_packs.source == PackSource::External {
+        if !self.leading() {
             return;
         }
         let ns = self.cfg.pod.namespace.clone();
-        let api: Api<FastWafRuleSet> = Api::namespaced(self.client.clone(), &ns);
-        let wanted: BTreeMap<String, FastWafRuleSet> =
-            ruleset::builtin_packs(&self.cfg.cve_packs.packs)
-                .into_iter()
-                .map(|o| (o.name_any(), o))
-                .collect();
-        for (name, o) in &wanted {
-            let key = (ns.clone(), name.clone());
-            if let Some(have) = rule_sets.get(&key) {
-                if !ruleset::is_managed(have) {
-                    tracing::debug!(rule_set = %name, "a rule set with the name of a built-in pack exists; it is not touched");
-                    continue;
+        let have: BTreeMap<&str, &FastWafRuleSet> = rule_sets
+            .iter()
+            .filter(|((n, _), _)| *n == ns)
+            .map(|((_, name), o)| (name.as_str(), &**o))
+            .collect();
+        for step in ruleset::pack_steps(&self.cfg.cve_packs, &have) {
+            let (name, done) = match step {
+                PackStep::Create(o) => (
+                    o.name_any(),
+                    create_pack(&self.client, &ns, &o).await.map(Some),
+                ),
+                PackStep::Replace(o) => {
+                    let name = o.name_any();
+                    let Some(old) = rule_sets.get(&(ns.clone(), name.clone())).cloned() else {
+                        continue;
+                    };
+                    let done = replace_pack(&self.client, &ns, &old, &o).await;
+                    (name, done.map(Some))
                 }
-                if have.spec == o.spec
-                    && o.labels()
-                        .iter()
-                        .all(|(k, v)| have.labels().get(k) == Some(v))
-                {
-                    continue;
+                PackStep::Delete(name) => {
+                    let api: Api<FastWafRuleSet> = Api::namespaced(self.client.clone(), &ns);
+                    let done = api.delete(&name, &DeleteParams::default()).await;
+                    (name, done.map(|_| None))
                 }
-            }
-            match write_pack(&self.client, &ns, o).await {
-                Ok(written) => {
-                    rule_sets.insert(key, Arc::new(written));
+            };
+            match done {
+                Ok(Some(written)) => {
+                    tracing::info!(rule_set = %name, version = ?written.spec.version, "built-in CVE rule pack installed");
+                    rule_sets.insert((ns.clone(), name), Arc::new(written));
+                }
+                Ok(None) => {
+                    tracing::info!(rule_set = %name, "deleted a CVE rule pack that is no longer installed");
+                    rule_sets.remove(&(ns.clone(), name));
+                }
+                Err(kube::Error::Api(e)) if [404, 409].contains(&e.code) => {
+                    tracing::debug!(rule_set = %name, "a CVE rule pack changed meanwhile; the next pass looks again");
                 }
                 Err(e) => {
-                    tracing::warn!(rule_set = %name, error = %short_error(&e), "installing a built-in CVE rule pack failed")
+                    tracing::warn!(rule_set = %name, error = %short_error(&e), "writing a built-in CVE rule pack failed")
                 }
             }
         }
-        let stale: Vec<NsName> = rule_sets
+    }
+
+    /// Logs once which packs of the rule feed nobody updates any more while some of their rules
+    /// still count.
+    fn report_left_counting(&mut self, rule_sets: &HashMap<NsName, Arc<FastWafRuleSet>>) {
+        if !self.leading() {
+            return;
+        }
+        let have: BTreeMap<&str, &FastWafRuleSet> = rule_sets
             .iter()
-            .filter(|((n, name), o)| {
-                *n == ns && ruleset::is_managed(o) && !wanted.contains_key(name)
-            })
-            .map(|(k, _)| k.clone())
+            .filter(|((n, _), _)| *n == self.cfg.pod.namespace)
+            .map(|((_, name), o)| (name.as_str(), &**o))
             .collect();
-        for key in stale {
-            match api.delete(&key.1, &DeleteParams::default()).await {
-                Ok(_) => {
-                    tracing::info!(rule_set = %key.1, "deleted a CVE rule pack that is no longer installed");
-                    rule_sets.remove(&key);
-                }
-                Err(e) => {
-                    tracing::warn!(rule_set = %key.1, error = %short_error(&e), "deleting a CVE rule pack failed")
-                }
+        let left = ruleset::left_counting(&self.cfg.cve_packs.feed, &have);
+        for name in left.difference(&self.left_counting) {
+            tracing::warn!(rule_set = %name, "the rule feed does not update this rule set any more, and some of its rules still count; they do not block until you remove their stage or delete the rule set");
+        }
+        self.left_counting = left;
+    }
+
+    /// Reports what the client of the rule feed saved after its last check, as metrics and, when
+    /// its problems change, in the log.
+    async fn report_feed(&mut self) {
+        if !self.leading() || !self.cfg.cve_packs.feed.enabled {
+            return;
+        }
+        let cm = match self.state_api().get_opt(FEED_STATE_CONFIG_MAP).await {
+            Ok(Some(cm)) => cm,
+            Ok(None) => return,
+            Err(e) => {
+                tracing::debug!(error = %short_error(&e), "reading the state of the rule feed failed");
+                return;
             }
+        };
+        let report = FeedReport::of(&cm);
+        self.metrics.feed_last_success.set(report.last_success());
+        self.metrics
+            .feed_problems
+            .set(i64::try_from(report.problems.len()).unwrap_or(i64::MAX));
+        if self.feed_problems != report.problems {
+            for p in &report.problems {
+                tracing::warn!(problem = %p, "the rule feed has a problem; the installed rules stay in force");
+            }
+            if report.problems.is_empty() {
+                tracing::info!("the rule feed works again");
+            }
+            self.feed_problems = report.problems;
         }
     }
 
@@ -2925,6 +2973,8 @@ pub async fn run_controller_with(
         license_time_floor: None,
         summary_written: None,
         client_ip: None,
+        feed_problems: Vec::new(),
+        left_counting: BTreeSet::new(),
     };
     let debounce = Duration::from_millis(cfg.reconcile.debounce_millis);
     let resync = Duration::from_secs(cfg.reconcile.resync_seconds.max(1));

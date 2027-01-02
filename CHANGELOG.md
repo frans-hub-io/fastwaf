@@ -8,12 +8,35 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ### Added
 
+- The rule feed is part of Community and on by default: a CronJob runs `fastwaf feed sync` every six hours and installs the signed
+  CVE rule packs of `ghcr.io/frans-hub-io/fastwaf-feed:stable`. A new rule counts for 24 hours before it blocks. The requests name
+  neither the user nor the cluster. `feed.enabled: false` turns it off. See [Rule feed](docs/operations/rule-feed.md).
+- `fastwaf feed sync` and `fastwaf feed verify` in the Community binary.
+- `feed.enabled: auto`, the new default: on while the built-in packs are installed.
+- The metrics `fastwaf_controller_feed_last_success_timestamp_seconds` and `fastwaf_controller_feed_problems`, and the alert
+  `FastWafRuleFeedStale`.
+- The state of the feed has `notes`: what a check left alone on purpose, such as a rule set of your own with the name of a pack.
 - CVE packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay, LiteLLM, Apache
   Struts 2 and the Vite dev server, on by default like the others. New rules in the packs for Strapi, Next.js, WordPress and Drupal. All of them are for
   vulnerabilities that are exploited in the wild. See [Shipped packs](docs/concepts/cve-packs.md#shipped-packs).
 
 ### Changed
 
+- TLS uses rustls 0.23.49. As before, TLS 1.3 connections prefer the hybrid post-quantum key exchange X25519MLKEM768; the classical
+  choice after it is now P-384 before X25519.
+- The feed works with `cvePacks.source: builtin`. The controller installs the built-in packs, the feed takes over those of which it
+  has the same or a newer version, and the controller takes a pack back when an image brings a newer one.
+- CVE packs from the feed need no license. IP reputation still needs `feeds.ipReputation`; without it the packs are updated and the
+  list is reported as a problem.
+- `feed.schedule` is empty by default: every six hours, at a time made from the release name and namespace, instead of every hour.
+- `feed.publicKey` is empty by default: the key of the FransHub feed.
+- A check that could not use the feed is recorded in the state, and its Job completes. Jobs fail only when the configuration or the
+  API server cannot be read.
+- With `networkPolicy.feedEgress` empty, the feed client may reach port 443 on public addresses.
+- The controller no longer overwrites a built-in pack that changed since it was read.
+- Rules of the feed go on from counting to blocking also when a check finds no usable feed.
+- The controller logs once which rule sets of the feed still have counting rules after the feed or the pack was turned off.
+- The names of Secrets in the chart values are checked against the schema and quoted in the manifests.
 - `drupal-0003` names SA-CORE-2026-019 too.
 
 ## [0.5.1] - 2027-01-01

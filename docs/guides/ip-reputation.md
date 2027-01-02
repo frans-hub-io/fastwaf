@@ -35,7 +35,7 @@ A `FastWafRuleSet` of type `IPReputation` holds IPv4 and IPv6 addresses and netw
 much as the Kubernetes API accepts (about 50,000 addresses); name several objects for more. Their categories are joined.
 A list in another namespace needs a `ReferenceGrant`.
 
-`ruleSetRefs` also accepts the `ip-reputation` rule set that the Enterprise rule feed installs in the FastWAF namespace.
+`ruleSetRefs` also accepts the `ip-reputation` rule set that the [rule feed](../operations/rule-feed.md#ip-reputation) installs (Enterprise) in the FastWAF namespace.
 Its category is `ip-reputation`; addresses that the feed still observes are in `ip-reputation.staged`.
 
 ## Actions

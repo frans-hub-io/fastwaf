@@ -6,7 +6,7 @@
 //! `sources.fileSourcesSharedDirs`, `dataPlane.tls` (gateway TLS to the data plane),
 //! `sources.remote.*` (Enterprise remote sources).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
@@ -408,6 +408,30 @@ pub struct CvePackSettings {
     pub source: PackSource,
     /// Settings per built-in pack; a pack that is not listed is installed with action `Block`.
     pub packs: BTreeMap<String, PackSettings>,
+    /// The client of the rule feed (`fastwaf feed sync`).
+    pub feed: FeedClient,
+}
+
+/// `cvePacks.feed`: what the client of the rule feed does. It runs apart from the controller and
+/// has its own configuration; the controller needs to know which packs it may not write.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
+pub struct FeedClient {
+    /// The client runs; the controller reports its state.
+    pub enabled: bool,
+    /// It installs CVE rule packs.
+    pub virtual_patches: bool,
+    /// Packs it leaves to the controller.
+    pub without: BTreeSet<String>,
+    /// Packs that stay at a version.
+    pub pinned: BTreeMap<String, String>,
+}
+
+impl FeedClient {
+    /// True when the client installs the pack `name`.
+    pub fn installs(&self, name: &str) -> bool {
+        self.enabled && self.virtual_patches && !self.without.contains(name)
+    }
 }
 
 /// `cvePacks.source`.

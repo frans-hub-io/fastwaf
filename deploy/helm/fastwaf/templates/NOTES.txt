@@ -25,6 +25,13 @@ dataplane.enabled is false: there is no shared data plane, and only FastWAF's ow
 
 Next: create a FastWafPolicy that targets a Gateway or an HTTPRoute, then check
   kubectl get fastwafpolicies -A
+{{- if include "fastwaf.feedEnabled" . }}
+
+Rule feed: signed CVE rules are fetched from {{ .Values.feed.source.url | default .Values.feed.source.oci }} ({{ include "fastwaf.feedSchedule" . }}).
+A new rule counts for {{ int .Values.feed.stagingHours }} hours before it blocks. Without a connection the installed rules stay in force.
+  kubectl -n {{ .Release.Namespace }} get configmap fastwaf-feed-state -o jsonpath='{.data.state\.json}'
+Turn it off with feed.enabled=false.
+{{- end }}
 {{- if eq .Values.edition "enterprise" }}
 
 Enterprise: the controller reads the license from Secret {{ include "fastwaf.licenseSecretName" . }} (key {{ .Values.license.key }}) in {{ .Release.Namespace }}.

@@ -9,18 +9,20 @@
 //! `action: Log` reports matches without acting on them: every rule of a pack becomes a
 //! `count` patch, and signatures run as `count` patches instead of adding to the score.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bytes::Bytes;
 use fastwaf_core::Digest;
-use kube::CustomResource;
+use fastwaf_rules::PackVersion;
+use kube::api::{Api, Patch, PatchParams, PostParams};
+use kube::{Client, CustomResource, ResourceExt};
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
-use crate::config::PackSettings;
-use crate::controller::accepted;
+use crate::config::{CvePackSettings, FeedClient, PackSettings, PackSource};
+use crate::controller::{FIELD_MANAGER, accepted};
 use crate::crd::{Condition, PatchActionSpec};
 use crate::plugin::{FetchedDocument, SourceError};
 
@@ -287,16 +289,234 @@ impl FastWafRuleSet {
     }
 }
 
-/// Label value of `app.kubernetes.io/managed-by` on rule sets the controller installs.
-pub(crate) const MANAGED_BY: &str = "fastwaf-controller";
+/// Label that names the writer of a rule set.
+pub const LABEL_MANAGED_BY: &str = "app.kubernetes.io/managed-by";
+/// Value of [`LABEL_MANAGED_BY`] on rule sets the controller installs.
+pub const MANAGED_BY: &str = "fastwaf-controller";
+/// Value of [`LABEL_MANAGED_BY`] on rule sets the client of the rule feed installs.
+pub const FEED: &str = "fastwaf-feed";
+/// Name of the rule set with the IP reputation list of the rule feed.
+const FEED_IP_RULE_SET: &str = "ip-reputation";
+/// Annotation with the sequence of the feed a rule set came from.
+pub const ANNOTATION_FEED_SEQUENCE: &str = "fastwaf.franshub.io/feed-sequence";
+
+fn managed_by(o: &FastWafRuleSet) -> Option<&str> {
+    let labels = o.metadata.labels.as_ref()?;
+    labels.get(LABEL_MANAGED_BY).map(String::as_str)
+}
 
 /// True for a rule set the controller installed itself.
 pub fn is_managed(o: &FastWafRuleSet) -> bool {
-    o.metadata
-        .labels
-        .as_ref()
-        .and_then(|l| l.get("app.kubernetes.io/managed-by"))
-        .is_some_and(|v| v == MANAGED_BY)
+    managed_by(o) == Some(MANAGED_BY)
+}
+
+/// One thing the controller does to the packs of its namespace.
+#[derive(Clone, Debug)]
+pub enum PackStep {
+    /// Creates a pack that is missing.
+    Create(Box<FastWafRuleSet>),
+    /// Replaces a pack, if it is still the one with this resource version.
+    Replace(Box<FastWafRuleSet>),
+    /// Deletes a pack that the settings do not want.
+    Delete(String),
+}
+
+/// What the controller does with the rule sets `have` of its namespace (`cvePacks`), with the
+/// packs that are built into this version; see [`plan_packs`].
+pub fn pack_steps(
+    settings: &CvePackSettings,
+    have: &BTreeMap<&str, &FastWafRuleSet>,
+) -> Vec<PackStep> {
+    plan_packs(settings, &builtin_packs(&settings.packs), have)
+}
+
+/// What the controller does with the rule sets `have` of its namespace, when `wanted` are the
+/// built-in packs that the settings want.
+///
+/// A pack has one writer at a time, named by [`LABEL_MANAGED_BY`]:
+///
+/// - The controller installs a built-in pack that is missing and keeps the ones it installed at
+///   the version of its image.
+/// - The client of the rule feed takes a pack over when the feed has the same or a newer version,
+///   or the version it is pinned to. From then on the controller leaves the pack alone, until the
+///   image has a newer version than the feed brought; then the pack is the controller's again.
+///   The client never replaces a built-in pack with an older one unless it is pinned to it, so
+///   the two do not write in turns.
+/// - When the client does not install the pack (any more), the controller takes it back once the
+///   image has the same or a newer version. Until then the newer pack stays, with the action of
+///   the settings.
+/// - A rule set with another label value, or none, belongs to somebody else and stays as it is.
+/// - A built-in pack that the settings turn off is deleted, whichever of the two installed it.
+pub fn plan_packs(
+    settings: &CvePackSettings,
+    wanted: &[FastWafRuleSet],
+    have: &BTreeMap<&str, &FastWafRuleSet>,
+) -> Vec<PackStep> {
+    if settings.source == PackSource::External {
+        return Vec::new();
+    }
+    let mut steps = Vec::new();
+    for o in wanted {
+        let name = o.metadata.name.as_deref().unwrap_or_default();
+        match have.get(name) {
+            None => steps.push(PackStep::Create(Box::new(o.clone()))),
+            Some(h) => steps.extend(
+                replacement(&settings.feed, name, h, o).map(|n| PackStep::Replace(Box::new(n))),
+            ),
+        }
+    }
+    for (name, h) in have {
+        let unwanted = wanted
+            .iter()
+            .all(|o| o.metadata.name.as_deref() != Some(*name));
+        let builtin = fastwaf_rules::CVE_PACKS.iter().any(|(n, _)| n == name);
+        let ours = match managed_by(h) {
+            Some(MANAGED_BY) => true,
+            Some(FEED) => builtin,
+            _ => false,
+        };
+        if unwanted && ours {
+            steps.push(PackStep::Delete((*name).to_owned()));
+        }
+    }
+    steps
+}
+
+/// The packs of `have` the client of the rule feed left behind: they came from the feed, the client
+/// does not update them (any more), and some of their rules still count, so these stay as they are.
+/// A rule that the built-in pack of this image also only counts is not a reason.
+pub fn left_counting(
+    feed: &FeedClient,
+    have: &BTreeMap<&str, &FastWafRuleSet>,
+) -> BTreeSet<String> {
+    let counting = |rules: &[Value]| -> BTreeSet<String> {
+        rules
+            .iter()
+            .filter(|r| r["stage"] == "count")
+            .filter_map(|r| r["id"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let mut left: BTreeMap<&str, BTreeSet<String>> = have
+        .iter()
+        .filter(|(name, o)| {
+            managed_by(o) == Some(FEED)
+                && if **name == FEED_IP_RULE_SET {
+                    !feed.enabled
+                } else {
+                    !feed.installs(name)
+                }
+        })
+        .map(|(name, o)| (*name, counting(&o.spec.rules)))
+        .filter(|(_, rules)| !rules.is_empty())
+        .collect();
+    if !left.is_empty() {
+        for o in builtin_packs(&BTreeMap::new()) {
+            if let Some(rules) = o.metadata.name.as_deref().and_then(|n| left.get_mut(n)) {
+                let shipped = counting(&o.spec.rules);
+                rules.retain(|id| !shipped.contains(id));
+            }
+        }
+    }
+    left.retain(|_, rules| !rules.is_empty());
+    left.into_keys().map(str::to_owned).collect()
+}
+
+/// The object to write over `have`, where `builtin` is the pack of this image.
+fn replacement(
+    feed: &FeedClient,
+    name: &str,
+    have: &FastWafRuleSet,
+    builtin: &FastWafRuleSet,
+) -> Option<FastWafRuleSet> {
+    let owner = managed_by(have).filter(|o| [MANAGED_BY, FEED].contains(o))?;
+    let version = |o: &FastWafRuleSet| o.spec.version.as_deref().and_then(PackVersion::parse);
+    let (old, new) = (version(have), version(builtin));
+    let newer = |a: &Option<PackVersion>, b: &Option<PackVersion>| match (a, b) {
+        (Some(a), Some(b)) => a.newer_than(b),
+        _ => false,
+    };
+    let mut next = have.clone();
+    next.status = None;
+    if feed.installs(name) {
+        if let Some(pin) = feed.pinned.get(name) {
+            let pin = PackVersion::parse(pin);
+            let at_pin = matches!((&old, &pin), (Some(a), Some(b)) if a.same(b));
+            if owner == FEED || (at_pin && newer(&new, &old)) {
+                return None;
+            }
+        }
+        if owner == FEED && !newer(&new, &old) {
+            return None;
+        }
+    } else if owner == FEED && newer(&old, &new) {
+        next.spec.action = builtin.spec.action;
+        return (next.spec != have.spec).then_some(next);
+    }
+    next.spec = builtin.spec.clone();
+    let labels = next.metadata.labels.get_or_insert_default();
+    labels.extend(builtin.metadata.labels.clone().unwrap_or_default());
+    if let Some(a) = &mut next.metadata.annotations {
+        a.remove(ANNOTATION_FEED_SEQUENCE);
+    }
+    (next.spec != have.spec || next.metadata.labels != have.metadata.labels).then_some(next)
+}
+
+/// Creates `pack` in `namespace`; an error 409 when there is one by now.
+pub(crate) async fn create_pack(
+    client: &Client,
+    namespace: &str,
+    pack: &FastWafRuleSet,
+) -> Result<FastWafRuleSet, kube::Error> {
+    let api: Api<FastWafRuleSet> = Api::namespaced(client.clone(), namespace);
+    let params = PostParams {
+        field_manager: Some(FIELD_MANAGER.to_owned()),
+        ..PostParams::default()
+    };
+    api.create(&params, pack).await
+}
+
+/// Writes `next` over `have`; an error 409 when the object changed since `have` was read.
+pub(crate) async fn replace_pack(
+    client: &Client,
+    namespace: &str,
+    have: &FastWafRuleSet,
+    next: &FastWafRuleSet,
+) -> Result<FastWafRuleSet, kube::Error> {
+    let api: Api<FastWafRuleSet> = Api::namespaced(client.clone(), namespace);
+    let value = |o| serde_json::to_value(o).map_err(kube::Error::SerdeError);
+    let mut patch = difference(&value(have)?, &value(next)?);
+    patch["metadata"]["resourceVersion"] = json!(have.metadata.resource_version);
+    let params = PatchParams {
+        field_manager: Some(FIELD_MANAGER.to_owned()),
+        ..PatchParams::default()
+    };
+    api.patch(&next.name_any(), &params, &Patch::Merge(&patch))
+        .await
+}
+
+/// The JSON merge patch that turns the object `old` into `new`.
+fn difference(old: &Value, new: &Value) -> Value {
+    let empty = Map::new();
+    let (old, new) = (
+        old.as_object().unwrap_or(&empty),
+        new.as_object().unwrap_or(&empty),
+    );
+    let mut patch = Map::new();
+    for k in old.keys().filter(|k| !new.contains_key(*k)) {
+        patch.insert(k.clone(), Value::Null);
+    }
+    for (k, v) in new {
+        match old.get(k) {
+            Some(o) if o == v => {}
+            Some(o) if o.is_object() && v.is_object() => {
+                patch.insert(k.clone(), difference(o, v));
+            }
+            _ => {
+                patch.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(patch)
 }
 
 /// The built-in CVE rule packs as objects (without a namespace), as `settings` wants them.
@@ -313,10 +533,7 @@ pub fn builtin_packs(settings: &BTreeMap<String, PackSettings>) -> Vec<FastWafRu
             o.spec.action = s.action;
             o.metadata.labels = Some(BTreeMap::from([
                 (LABEL_DEFAULT_PACK.to_owned(), "true".to_owned()),
-                (
-                    "app.kubernetes.io/managed-by".to_owned(),
-                    MANAGED_BY.to_owned(),
-                ),
+                (LABEL_MANAGED_BY.to_owned(), MANAGED_BY.to_owned()),
             ]));
             Some(o)
         })
@@ -394,6 +611,49 @@ pub fn status(
 mod tests {
     use super::*;
     use fastwaf_rules::{LoadLimits, load_rule_set_yaml, load_virtual_patch_pack_yaml};
+
+    #[test]
+    fn packs_the_feed_left_behind_with_counting_rules_are_found() {
+        let of_feed = |name: &str, change: &dyn Fn(&mut FastWafRuleSet)| {
+            let mut o = builtin_packs(&BTreeMap::new())
+                .into_iter()
+                .find(|o| o.metadata.name.as_deref() == Some(name))
+                .unwrap();
+            let labels = o.metadata.labels.get_or_insert_default();
+            labels.insert(LABEL_MANAGED_BY.to_owned(), FEED.to_owned());
+            change(&mut o);
+            o
+        };
+        let count = |o: &mut FastWafRuleSet| o.spec.rules[0]["stage"] = json!("count");
+        let strapi = of_feed("strapi", &count);
+        let drupal = of_feed("drupal", &|_| ());
+        let nextjs = of_feed("nextjs", &|_| ());
+        assert!(nextjs.spec.rules.iter().any(|r| r["stage"] == "count"));
+        let ours = of_feed("gitlab", &|o| {
+            count(o);
+            let labels = o.metadata.labels.as_mut().unwrap();
+            labels.insert(LABEL_MANAGED_BY.to_owned(), MANAGED_BY.to_owned());
+        });
+        let list = of_feed("wordpress", &count);
+        let have = BTreeMap::from([
+            ("strapi", &strapi),
+            ("drupal", &drupal),
+            ("nextjs", &nextjs),
+            ("gitlab", &ours),
+            (FEED_IP_RULE_SET, &list),
+        ]);
+        let left =
+            |feed: &FeedClient| -> Vec<String> { left_counting(feed, &have).into_iter().collect() };
+        assert_eq!(left(&FeedClient::default()), [FEED_IP_RULE_SET, "strapi"]);
+        let mut on = FeedClient {
+            enabled: true,
+            virtual_patches: true,
+            ..FeedClient::default()
+        };
+        assert!(left(&on).is_empty());
+        on.without.insert("strapi".into());
+        assert_eq!(left(&on), ["strapi"]);
+    }
 
     #[test]
     fn shipped_packs_survive_the_round_trip() {

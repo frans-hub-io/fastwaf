@@ -43,6 +43,8 @@ pub enum Command {
     Dataplane(DataplaneArgs),
     /// Run the controller (leader-elected; watches policies, writes glue, pushes snapshots).
     Controller(crate::controller_cmd::ControllerArgs),
+    /// Take signed CVE rule packs from a rule feed, or verify a downloaded one.
+    Feed(fastwaf_rule_feed::cli::FeedCli),
     /// Print the FastWAF CustomResourceDefinitions (policies, API specs, rule sets and
     /// installation settings).
     Crd,
@@ -555,6 +557,7 @@ fn run_cli(cli: Cli, wiring: &crate::Wiring) -> ExitCode {
     match cli.command {
         Command::Dataplane(args) => run_dataplane(&args, wiring),
         Command::Controller(args) => crate::controller_cmd::run_controller_wired(&args, wiring),
+        Command::Feed(cli) => fastwaf_rule_feed::cli::run(cli),
         Command::Crd => crate::controller_cmd::print_crd(),
         Command::Version => {
             println!("fastwaf {}", env!("CARGO_PKG_VERSION"));

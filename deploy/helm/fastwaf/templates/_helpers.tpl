@@ -235,6 +235,9 @@ true
 {{- $_ := set $forced "gateways" (dict "envoyGateway" "off" "kgateway" "off" "istio" "off" "traefik" "off") -}}
 {{- end -}}
 {{- $_ := set $forced "cvePacks" (dict "default" (ternary "on" "off" $packsOn) "source" $packSource "packs" .Values.cvePacks.packs) -}}
+{{- if include "fastwaf.feedEnabled" . -}}
+{{- $_ := set $forced.cvePacks "feed" (include "fastwaf.feedClient" . | fromJson) -}}
+{{- end -}}
 {{- $_ := set $forced "traefik" (dict "allowPatch" (eq (include "fastwaf.routePatch" .) "true")) -}}
 {{- $_ := set $forced "dataPlaneDefaults" (include "fastwaf.dataPlaneDefaults" . | fromJson) -}}
 {{- if eq .Values.edition "enterprise" -}}
@@ -336,7 +339,7 @@ true
 {{- define "fastwaf.pluginVolumes" -}}
 - name: challenge
   secret:
-    secretName: {{ .Values.challenge.existingSecret | default "fastwaf-challenge" }}
+    secretName: {{ .Values.challenge.existingSecret | default "fastwaf-challenge" | quote }}
     defaultMode: 0440
 {{- if include "fastwaf.geoEnabled" . }}
 - {{ merge (dict "name" "geo") .Values.geo.volume | toYaml | nindent 2 | trim }}
@@ -344,14 +347,14 @@ true
 {{- range $i, $name := .Values.webhooks.secrets }}
 - name: webhooks-{{ $i }}
   secret:
-    secretName: {{ $name }}
+    secretName: {{ $name | quote }}
     optional: true
     defaultMode: 0440
 {{- end }}
 {{- if include "fastwaf.otelTls" . }}
 - name: otel-tls
   secret:
-    secretName: {{ .Values.otel.tls.existingSecret }}
+    secretName: {{ .Values.otel.tls.existingSecret | quote }}
     defaultMode: 0440
 {{- end }}
 {{- with include "fastwaf.valkeySecrets" . }}
@@ -373,7 +376,7 @@ true
 {{- if .existingSecret }}
 - name: siem-{{ .name | trunc 50 | trimSuffix "-" }}
   secret:
-    secretName: {{ .existingSecret }}
+    secretName: {{ .existingSecret | quote }}
     defaultMode: 0440
 {{- end }}
 {{- end }}
@@ -464,38 +467,112 @@ true
 {{- toPrettyJson $cfg -}}
 {{- end -}}
 
-{{- define "fastwaf.feedConfig" -}}
-{{- $f := .Values.feed -}}
-{{- if ne .Values.edition "enterprise" -}}
-{{- fail "feed.enabled needs edition: enterprise" -}}
+{{- define "fastwaf.feedSwitch" -}}
+{{- include "fastwaf.switch" .Values.feed.enabled -}}
 {{- end -}}
-{{- if not (contains "BEGIN PUBLIC KEY" $f.publicKey) -}}
+
+{{- define "fastwaf.feedPacks" -}}
+{{- $switch := include "fastwaf.feedSwitch" . -}}
+{{- $ours := and .Values.cvePacks.install (eq (.Values.cvePacks.source | default "") "builtin") -}}
+{{- if and .Values.feed.virtualPatches.enabled (or (eq $switch "on") (and (eq $switch "auto") $ours)) -}}true{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.feedEnabled" -}}
+{{- $any := or (include "fastwaf.feedPacks" .) .Values.feed.ipReputation.enabled -}}
+{{- $switch := include "fastwaf.feedSwitch" . -}}
+{{- if and (eq $switch "on") (not $any) -}}
+{{- fail "feed.enabled is true, but feed.virtualPatches and feed.ipReputation are both off" -}}
+{{- end -}}
+{{- if and $any (ne $switch "off") -}}true{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.feedPackSettings" -}}
+{{- $packs := deepCopy (.Values.feed.virtualPatches.packs | default dict) -}}
+{{- if and .Values.cvePacks.install (eq (.Values.cvePacks.source | default "") "builtin") -}}
+{{- range $name, $s := .Values.cvePacks.packs -}}
+{{- $p := get $packs $name | default dict -}}
+{{- if eq (toString (get $s "enabled")) "false" -}}
+{{- $_ := set $p "enabled" false -}}
+{{- end -}}
+{{- if and (eq (get $s "action" | default "Block") "Log") (not (hasKey $p "action")) -}}
+{{- $_ := set $p "action" "Log" -}}
+{{- end -}}
+{{- if $p -}}{{- $_ := set $packs $name $p -}}{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $packs -}}
+{{- end -}}
+
+{{- define "fastwaf.feedClient" -}}
+{{- $packs := include "fastwaf.feedPackSettings" . | fromJson -}}
+{{- $without := list -}}
+{{- $pinned := dict -}}
+{{- range $name, $s := $packs -}}
+{{- if eq (toString (get $s "enabled")) "false" -}}{{- $without = append $without $name -}}{{- end -}}
+{{- with get $s "version" -}}{{- $_ := set $pinned $name . -}}{{- end -}}
+{{- end -}}
+{{- toJson (dict "enabled" true "virtualPatches" (eq (include "fastwaf.feedPacks" .) "true") "without" $without "pinned" $pinned) -}}
+{{- end -}}
+
+{{- define "fastwaf.feedSchedule" -}}
+{{- if .Values.feed.schedule -}}
+{{- .Values.feed.schedule -}}
+{{- else -}}
+{{- $digits := regexFindAll "[0-9]" (printf "%s/%s" .Release.Namespace .Release.Name | sha256sum) -1 | join "" | trunc 9 -}}
+{{- $slot := mod (printf "1%s" $digits | int64) 360 | int -}}
+{{- $hour := div $slot 60 | int -}}
+{{- printf "%d %d,%d,%d,%d * * *" (mod $slot 60) $hour (add $hour 6) (add $hour 12) (add $hour 18) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.feedKey" -}}
+{{- $key := .Values.feed.publicKey | default (.Files.Get "files/feed.pub") | trim -}}
+{{- if not (contains "BEGIN PUBLIC KEY" $key) -}}
 {{- fail "feed.publicKey must be the PEM public key the feed is signed with" -}}
 {{- end -}}
-{{- if eq (empty $f.source.url) (empty $f.source.oci) -}}
-{{- fail "feed.source needs url or oci, one of them" -}}
+{{- $key -}}
 {{- end -}}
-{{- if and $f.virtualPatches.enabled .Values.cvePacks.install (ne (.Values.cvePacks.source | default "") "external") -}}
-{{- fail "feed.virtualPatches needs cvePacks.source: external, so that one writer owns the packs" -}}
+
+{{- define "fastwaf.feedEgress" -}}
+{{- if .Values.networkPolicy.feedEgress -}}
+{{- toYaml .Values.networkPolicy.feedEgress -}}
+{{- else -}}
+{{- $private := list "0.0.0.0/8" "10.0.0.0/8" "100.64.0.0/10" "127.0.0.0/8" "169.254.0.0/16" "172.16.0.0/12" "192.0.0.0/24" "192.0.2.0/24" "192.168.0.0/16" "198.18.0.0/15" "198.51.100.0/24" "203.0.113.0/24" "224.0.0.0/4" "240.0.0.0/4" -}}
+{{- $to := list (dict "ipBlock" (dict "cidr" "0.0.0.0/0" "except" $private)) (dict "ipBlock" (dict "cidr" "2000::/3")) -}}
+{{- range .Values.feed.source.allowedCIDRs -}}
+{{- $to = append $to (dict "ipBlock" (dict "cidr" .)) -}}
+{{- end -}}
+{{- toYaml (list (dict "to" $to "ports" (list (dict "port" 443 "protocol" "TCP")))) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "fastwaf.feedConfig" -}}
+{{- $f := .Values.feed -}}
+{{- if and (empty $f.source.url) (empty $f.source.oci) -}}
+{{- fail "feed.source needs url or oci" -}}
 {{- end -}}
 {{- if and $f.source.customCa (not $f.source.existingSecret) -}}
 {{- fail "feed.source.customCa needs feed.source.existingSecret" -}}
 {{- end -}}
 {{- $s := dict "allowedCIDRs" $f.source.allowedCIDRs -}}
-{{- with $f.source.url -}}{{- $_ := set $s "url" . -}}{{- end -}}
-{{- with $f.source.oci -}}{{- $_ := set $s "oci" . -}}{{- end -}}
+{{- if $f.source.url -}}
+{{- $_ := set $s "url" $f.source.url -}}
+{{- else -}}
+{{- $_ := set $s "oci" $f.source.oci -}}
+{{- end -}}
 {{- if $f.source.customCa -}}{{- $_ := set $s "caFile" "/etc/fastwaf/feed-source/ca.crt" -}}{{- end -}}
 {{- if and $f.source.existingSecret $f.source.credentials -}}{{- $_ := set $s "credentialsDir" "/etc/fastwaf/feed-source" -}}{{- end -}}
 {{- $ip := pick $f.ipReputation "enabled" "action" "except" -}}
 {{- with $f.ipReputation.version -}}{{- $_ := set $ip "version" . -}}{{- end -}}
-{{- toYaml (dict
+{{- $cfg := dict
   "namespace" .Release.Namespace
-  "entitlementsFile" "/etc/fastwaf/entitlements/summary.json"
   "publicKeyFile" "/etc/fastwaf/feed/key.pub"
   "source" $s
   "stagingHours" (int $f.stagingHours)
-  "virtualPatches" $f.virtualPatches
-  "ipReputation" $ip) -}}
+  "virtualPatches" (dict "enabled" (eq (include "fastwaf.feedPacks" .) "true") "builtinFirst" (and .Values.cvePacks.install (eq (.Values.cvePacks.source | default "") "builtin")) "packs" (include "fastwaf.feedPackSettings" . | fromJson))
+  "ipReputation" $ip -}}
+{{- if $f.ipReputation.enabled -}}{{- $_ := set $cfg "entitlementsFile" "/etc/fastwaf/entitlements/summary.json" -}}{{- end -}}
+{{- toYaml $cfg -}}
 {{- end -}}
 
 {{- define "fastwaf.siemCluster" -}}

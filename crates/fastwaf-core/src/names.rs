@@ -183,6 +183,11 @@ pub mod metrics {
     /// gauge: bindings whose client address looks shared (contract §7.9).
     pub const CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS: &str =
         "fastwaf_controller_client_ip_suspect_bindings";
+    /// gauge: time of the last check of the rule feed without a problem, in seconds since 1970.
+    pub const CONTROLLER_FEED_LAST_SUCCESS_TIMESTAMP_SECONDS: &str =
+        "fastwaf_controller_feed_last_success_timestamp_seconds";
+    /// gauge: problems of the last check of the rule feed.
+    pub const CONTROLLER_FEED_PROBLEMS: &str = "fastwaf_controller_feed_problems";
     /// counter: kind, result.
     pub const CONTROLLER_SOURCE_FETCH_TOTAL: &str = "fastwaf_controller_source_fetch_total";
     /// histogram: kind (remote spec sources).

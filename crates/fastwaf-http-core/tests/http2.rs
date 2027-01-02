@@ -466,18 +466,26 @@ async fn tls_backends_are_verified_and_speak_what_they_declare() {
     let cert = key.cert.der().clone();
     let server = |alpn: &[u8]| {
         let der = rustls::pki_types::PrivateKeyDer::try_from(key.signing_key.serialize_der());
-        let mut config = rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(vec![cert.clone()], der.unwrap())
-            .unwrap();
+        let mut config = rustls::ServerConfig::builder_with_provider(
+            rustls::crypto::aws_lc_rs::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.clone()], der.unwrap())
+        .unwrap();
         config.alpn_protocols = vec![alpn.to_vec()];
         Arc::new(config)
     };
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.clone()).unwrap();
-    let config = rustls::ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(
+        rustls::crypto::aws_lc_rs::default_provider().into(),
+    )
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     let config = Arc::new(config);
     let to = |name: &'static str| BackendTls {
         config: config.clone(),

@@ -36,6 +36,9 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 echo "== CRD sync"
 "$root/scripts/sync-chart-crds.sh" --check
 
+echo "== rule feed key"
+cmp "$root/rules/feed.pub" "$chart/files/feed.pub" || fail "deploy/helm/fastwaf/files/feed.pub is not rules/feed.pub"
+
 echo "== helm lint"
 "$helm" lint --strict "$chart" --kube-version "$k8s_version" --namespace "$namespace"
 for values in "$chart"/ci/*-values.yaml; do
@@ -125,7 +128,7 @@ grep -q '^kind: Deployment$' "$c" || fail "console fixture rendered no Deploymen
 grep -A1 -- '- console$' "$c" | grep -q -- '- serve$' || fail "the console Deployment does not run fastwaf console serve"
 grep -q 'helm.sh/hook: pre-install,pre-upgrade' "$c" || fail "the migration Job is not a pre-install/pre-upgrade hook"
 grep -A1 -- '- console$' "$c" | grep -q -- '- migrate$' || fail "the migration Job does not run fastwaf console migrate"
-grep -q 'resourceNames: \[fastwaf-entitlements\]' "$c" || fail "the console Role does not name the entitlements ConfigMap"
+grep -q 'resourceNames: \[fastwaf-entitlements, fastwaf-feed-state\]' "$c" || fail "the console Role does not name the entitlements and the feed state ConfigMap"
 grep -q '^  name: fastwaf-dataplane-console$' "$c" || fail "no data-plane NetworkPolicy for the console on 9444"
 grep -q '"decision-stream": {' "$c" || fail "the console does not turn on the data-plane decision stream"
 grep -q '"payloadBytesPerMinute": 1048576' "$c" || fail "console.ingest.payloadBytesPerMinute is not passed to the collector in bytes"
@@ -282,6 +285,59 @@ for path in sys.argv[1:]:
                 sys.exit(f"{path}: {rule}")
 PY
 echo "objects ok: four CRDs, packs installed by the controller, stages, opt-out, external, ReferenceGrant, defaults, route patch right"
+
+echo "== rule feed"
+feed_out="$work/feed"
+mkdir -p "$feed_out"
+feed_render() {
+  local name="$1"
+  shift
+  "$helm" "${render[@]}" "$@" > "$feed_out/$name.yaml"
+}
+feed_is_on() { grep -q '^          "enabled": true,$' <(grep -A1 '^        "feed": {$' "$feed_out/$1.yaml") && grep -q '^kind: CronJob$' "$feed_out/$1.yaml"; }
+feed_is_off() { ! grep -q 'fastwaf-feed' "$feed_out/$1.yaml" && ! grep -q '^        "feed": {$' "$feed_out/$1.yaml"; }
+default_values=(-f "$chart/ci/default-values.yaml")
+feed_render on "${default_values[@]}"
+feed_is_on on || fail "the rule feed is not on by default"
+grep -q '^      oci: ghcr.io/frans-hub-io/fastwaf-feed:stable$' "$feed_out/on.yaml" || fail "the default source is not the FransHub feed"
+while read -r line; do
+  grep -qF "    $line" "$feed_out/on.yaml" || fail "the shipped key is not used"
+done < "$root/rules/feed.pub"
+feed_render enterprise-default "${default_values[@]}" --set edition=enterprise
+feed_is_on enterprise-default || fail "the rule feed is not on by default with edition enterprise"
+for off in feed.enabled=false cvePacks.install=false cvePacks.source=external feed.virtualPatches.enabled=false; do
+  feed_render off "${default_values[@]}" --set "$off"
+  feed_is_off off || fail "$off did not turn the rule feed off"
+done
+feed_render external "${default_values[@]}" --set cvePacks.source=external --set feed.enabled=true
+feed_is_on external || fail "feed.enabled=true with external packs does not render the feed"
+grep -q '^      builtinFirst: true$' "$feed_out/on.yaml" || fail "the rule feed does not wait for the built-in packs"
+grep -q '^      builtinFirst: false$' "$feed_out/external.yaml" || fail "the rule feed waits for a controller that writes no packs"
+feed_render reputation "${default_values[@]}" --set feed.ipReputation.enabled=true
+grep -q '^    entitlementsFile: ' "$feed_out/reputation.yaml" || fail "IP reputation cannot read the entitlements"
+if grep -q 'entitlementsFile' "$feed_out/on.yaml"; then fail "the packs read the entitlements"; fi
+schedule_of() { "$helm" template "$1" "$chart" --namespace "$2" --kube-version "$k8s_version" "${default_values[@]}" --show-only templates/feed.yaml | grep '^  schedule:'; }
+[ "$(schedule_of a shop)" = "$(schedule_of a shop)" ] || fail "the schedule of the rule feed changes between renders"
+declare -A schedules=()
+for name in a b c d e f g h; do
+  line="$(schedule_of "$name" shop)"
+  grep -Eq '^  schedule: "[0-9]+ [0-9]+,[0-9]+,[0-9]+,[0-9]+ \* \* \*"$' <<<"$line" || fail "the schedule of the rule feed is not every six hours: $line"
+  schedules["$line"]=1
+done
+[ "${#schedules[@]}" -ge 6 ] || fail "releases check the rule feed at the same time"
+feed_render secret "${default_values[@]}" --set feed.source.credentials=true --set-string feed.source.existingSecret=123
+grep -q '^ *secretName: "123"$' "$feed_out/secret.yaml" || fail "the Secret of the rule feed is not rendered as a string"
+for key in feed.source.existingSecret otel.tls.existingSecret otel.headers.existingSecret challenge.existingSecret \
+  tls.internal.existingSecrets.controller gateway.tls.existingSecrets.ca; do
+  if "$helm" "${render[@]}" "${default_values[@]}" --set-string "$key=Not a name" > /dev/null 2> "$feed_out/error.txt"; then
+    fail "$key accepts a name that no Secret can have"
+  fi
+  grep -qi 'pattern' "$feed_out/error.txt" || fail "$key is not refused by the schema"
+done
+if "$helm" "${render[@]}" "${default_values[@]}" --set feed.enabled=true --set feed.virtualPatches.enabled=false >/dev/null 2>&1; then
+  fail "a rule feed without anything to install is accepted"
+fi
+echo "rule feed ok: on by default, off switches, key, schedule"
 
 echo "== gateway TLS"
 gw_out="$work/gateway-tls"
@@ -460,6 +516,8 @@ reject "existingSecrets mode without names" --set tls.internal.mode=existingSecr
 reject "license on community" --set license.existingSecret=fastwaf-license
 reject "image tag latest" --set image.tag=latest
 reject "network policy without gateway selectors" --set networkPolicy.enabled=true
+reject "rule feed switch neither auto, on nor off" -f "$chart/ci/default-values.yaml" --set feed.enabled=maybe
+reject "rule feed schedule that is not a cron expression" -f "$chart/ci/default-values.yaml" --set feed.schedule=hourly
 reject "CVE pack action Allow" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.strapi.action=Allow
 reject "unknown CVE pack" -f "$chart/ci/default-values.yaml" --set cvePacks.packs.unknown.enabled=true
 reject "removed CVE pack ConfigMap name" -f "$chart/ci/default-values.yaml" --set cvePacks.configMapName=packs
@@ -521,11 +579,11 @@ check_rbac() {
     || fail "chart RBAC differs from deploy/rbac/$generated ($name)"
   echo "rbac ok: $name"
 }
-check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml"
+check_rbac default controller-cluster-wide.yaml -f "$chart/ci/default-values.yaml" --set feed.enabled=false
 check_rbac enterprise controller-license-secret.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" --set feed.enabled=false
 check_rbac enterprise-sources controller-source-secrets.yaml -f "$chart/ci/enterprise-values.yaml" -f "$rbac_values/enterprise-cluster-wide.yaml" -f "$rbac_values/enterprise-sources.yaml" --set feed.enabled=false
-check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml"
-check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml"
+check_rbac watch-namespaces controller-watch-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/watch-namespaces.yaml" --set feed.enabled=false
+check_rbac glue-namespaces controller-glue-namespaces.yaml -f "$chart/ci/default-values.yaml" -f "$rbac_values/glue-namespaces.yaml" --set feed.enabled=false
 
 echo "== schemas"
 mkdir -p "$k8s_schemas/v$k8s_version-standalone-strict"

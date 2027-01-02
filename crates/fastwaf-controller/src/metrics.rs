@@ -71,6 +71,10 @@ pub struct ControllerMetrics {
     pub fail_open_extensions: Family<FailOpenLabels, Gauge>,
     /// [`CONTROLLER_CLIENT_IP_SUSPECT_BINDINGS`].
     pub client_ip_suspect_bindings: Gauge,
+    /// `fastwaf_controller_feed_last_success_timestamp_seconds`.
+    pub feed_last_success: Gauge,
+    /// `fastwaf_controller_feed_problems`.
+    pub feed_problems: Gauge,
     /// `fastwaf_controller_source_fetch_total`.
     pub source_fetch: Family<KindResultLabels, Counter>,
     /// `fastwaf_controller_source_fetch_duration_seconds` (remote sources).
@@ -102,6 +106,8 @@ impl ControllerMetrics {
         let source_fetch_duration = Family::new_with_constructor(reconcile_buckets as HistFn);
         let fail_open_extensions = Family::default();
         let client_ip_suspect_bindings = Gauge::default();
+        let feed_last_success = Gauge::default();
+        let feed_problems = Gauge::default();
         let leader = Gauge::default();
         let license_state = Family::default();
         let license_expiry = Gauge::<f64, AtomicU64>::default();
@@ -153,6 +159,16 @@ impl ControllerMetrics {
             client_ip_suspect_bindings.clone(),
         );
         registry.register(
+            m::CONTROLLER_FEED_LAST_SUCCESS_TIMESTAMP_SECONDS,
+            "Time of the last check of the rule feed without a problem",
+            feed_last_success.clone(),
+        );
+        registry.register(
+            m::CONTROLLER_FEED_PROBLEMS,
+            "Problems of the last check of the rule feed",
+            feed_problems.clone(),
+        );
+        registry.register(
             base(m::CONTROLLER_SOURCE_FETCH_TOTAL),
             "Spec source fetches",
             source_fetch.clone(),
@@ -202,6 +218,8 @@ impl ControllerMetrics {
             glue_objects,
             fail_open_extensions,
             client_ip_suspect_bindings,
+            feed_last_success,
+            feed_problems,
             source_fetch,
             source_fetch_duration,
             leader,
