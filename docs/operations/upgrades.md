@@ -3,7 +3,7 @@
 ## Chart and image
 
 ```sh
-helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.5.1 -n fastwaf-system --reset-then-reuse-values
+helm upgrade fastwaf oci://ghcr.io/frans-hub-io/charts/fastwaf --version 0.6.0 -n fastwaf-system --reset-then-reuse-values
 ```
 
 From 0.4 or older, do the steps of [From 0.4 to 0.5](#from-04-to-05) first: the objects must be converted, and no controller
@@ -45,7 +45,7 @@ of 0.4 may run while you replace them.
   `tls.gateway.clientSans`.
 - Use `image.tag` or `image.digest` pins in production; `latest` is rejected.
 
-### To the release after 0.5.1
+### From 0.5 to 0.6
 
 The [rule feed](rule-feed.md) is part of Community and on by default. After the upgrade a CronJob downloads signed CVE rule
 packs from `ghcr.io` every six hours ([what leaves the cluster](rule-feed.md#what-leaves-the-cluster)). To keep the packs of the

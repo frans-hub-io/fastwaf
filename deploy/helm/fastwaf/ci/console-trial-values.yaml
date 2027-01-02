@@ -1,6 +1,6 @@
 edition: enterprise
 image:
-  tag: 0.5.1
+  tag: 0.6.0
 license:
   existingSecret: fastwaf-license
 networkPolicy:
