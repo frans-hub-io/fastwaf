@@ -1,0 +1,19 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: liferay
+  version: 2027.1.0
+  product: Liferay Portal and DXP
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: liferay-0001
+    description: "Redirect parameter (redirect, FORWARD_URL, noSuchEntryRedirect and other names that end in redirect or url) with an absolute URL whose host part holds the Unicode replacement character, also when an invalid byte decodes to it; no valid host contains it, and the fixed check refuses it"
+    advisories: [CVE-2024-25608, GHSA-548x-j6x6-hcv4]
+    affects: "Liferay Portal 7.2.0 to 7.4.3.18 and older unsupported versions; Liferay DXP 7.4 before update 19, 7.3 before update 4, 7.2 before fix pack 19 and older unsupported versions"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['query.values:/(?:redirect|url)$/', 'body.freeText:/(?:redirect|url)$/']
+    transforms: [lowercase]
+    match:
+      rx: '^\s*[a-z][a-z0-9+.-]*:[/\\]*[^/\\?#]*(?:\x{FFFD}|(?-u:[\xC0\xC1\xF5-\xFF]|[^\x80-\xFF/\\?#][\x80-\xBF]))'
+    tags: [attack-cve, product/liferay]

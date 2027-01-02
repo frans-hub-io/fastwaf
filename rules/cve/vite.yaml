@@ -1,0 +1,19 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: vite
+  version: 2027.1.0
+  product: Vite dev server
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: vite-0001
+    description: "Request for a Vite placeholder module (/@id/__vite-browser-external or /@id/__vite-optional-peer-dep) whose name holds a backtick or a dollar sign with a brace; the names come from import specifiers, and package and module names contain neither"
+    advisories: [CVE-2026-140097, GHSA-p4f5-76q4-ffq7]
+    affects: "vite >= 4.0.0, < 6.4.6, >= 7.0.0, < 7.3.8, >= 8.0.0, < 8.1.7, >= 8.2.0, < 8.2.5 and >= 8.3.0, < 8.3.7; vite-plus < 1.5.1"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [uri.raw]
+    transforms: [urlDecodeUni]
+    match:
+      rx: '(?s)^[^?#]*/@id/(?:__x00__|\x00)?__vite-(?:browser-external|optional-peer-dep):.*?(?:`|\$\{)'
+    tags: [attack-cve, product/vite]

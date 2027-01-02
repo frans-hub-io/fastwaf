@@ -1,0 +1,19 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: magento
+  version: 2027.1.0
+  product: Magento Open Source and Adobe Commerce
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: magento-0001
+    description: "Cart item custom option with an embedded file (file_info) whose name ends in an extension that a web server or browser can execute; the option accepts images, and the list follows the protected extensions of Magento"
+    advisories: [CVE-2026-48356, GHSA-p3ch-8535-fp8j]
+    affects: "Magento Open Source and Adobe Commerce 2.4.9, 2.4.8-p5 and earlier, 2.4.7-p10 and earlier, 2.4.6-p15 and earlier; Adobe Commerce 2.4.5-p17 and earlier, 2.4.4-p18 and earlier"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['body.freeText:/\/file_?info\/name$/']
+    transforms: [lowercase]
+    match:
+      rx: '\.(?:ph(?:p[0-9]?|ps|pt|t|tml?|ar)|inc|htaccess|htpasswd|ini|jspx?|aspx?|pl|py|sh|cgi|s?html?|xht(?:ml)?|svgz?|xml|m?js)[\s.]*$'
+    tags: [attack-cve, product/magento]

@@ -1,0 +1,48 @@
+pack: struts
+attack:
+  - rule: struts-0001
+    request: "GET /index.action?method:%23a%3d1,%23a.toString"
+  - rule: struts-0001
+    request: "GET /index.action?method:%23_memberAccess%3d@ognl.OgnlContext@DEFAULT_MEMBER_ACCESS,sample"
+  - rule: struts-0001
+    request: "GET /shop/login.do?user=ada&method:sample()=1"
+  - rule: struts-0001
+    request: "GET /index.action?%6d%65thod%3Aa%40b="
+  - rule: struts-0001
+    request: "GET /index.action?method:%5Cu0023a"
+  - rule: struts-0001
+    request: "GET /index.action?action:save!%23a%3d1"
+  - rule: struts-0001
+    request:
+      method: POST
+      target: "/index.action"
+      headers:
+        - [content-type, "application/x-www-form-urlencoded"]
+      body: "method:%23a%3d1,%23a.toString=1"
+  - rule: struts-0001
+    request:
+      method: POST
+      target: "/index.action"
+      headers:
+        - [content-type, "multipart/form-data; boundary=b"]
+      body: "--b\r\nContent-Disposition: form-data; name=\"method:#a=1\"\r\n\r\nx\r\n--b--\r\n"
+legitimate:
+  - "GET /orders.action?method:save=Save&id=7"
+  - "GET /orders.action?action:list=Back"
+  - "GET /orders.action?action:orders!cancel=Cancel"
+  - "GET /orders.action?method:save.x=10&method:save.y=12"
+  - "GET /orders!edit.action?id=7"
+  - "GET /api/logs?method=GET&q=method:%23a%3d1"
+  - "GET /api/logs?method:GET%20AND%20status:200"
+  - "GET /users?filter[method:name]=a(b)"
+  - "GET /docs?paymentmethod:type(a)=1"
+  - method: POST
+    target: "/orders.action"
+    headers:
+      - [content-type, "application/x-www-form-urlencoded"]
+    body: "orderId=7&comment=method%3A%23a%3D1&method%3AdeleteItem=Delete"
+  - method: POST
+    target: "/api/rules"
+    headers:
+      - [content-type, "application/json"]
+    body: "{\"method\":\"save(#a)\",\"action:list\":\"x=1\"}"

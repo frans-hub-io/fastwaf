@@ -78,6 +78,25 @@ attack:
       headers:
         - [content-type, application/json]
       body: "{\"requests\":[{\"path\":\"/wp/v2/pages/2\"},{\"path\":\"https://example.com/wp/v2/posts\"}]}"
+  - rule: wordpress-0004
+    request: "GET /wp-content/upgrade/wordpress-7.1.3-no-content/wordpress/wp-admin/setup-config.php"
+  - rule: wordpress-0004
+    request: "GET /wp-content/upgrade/wordpress-7.1.3/wordpress/wp-admin/install.php?step=1"
+  - rule: wordpress-0004
+    request: "GET /blog/wp-content/upgrade/wordpress-7.1.3/wordpress/"
+  - rule: wordpress-0004
+    request: "GET /wp-content//upgrade/%77ordpress-7.1.3/wordpress/index.php"
+  - rule: wordpress-0004
+    request: "GET /WP-Content/Upgrade/wordpress-7.1.3/wordpress/WP-Admin/Install.PHP/x"
+  - rule: wordpress-0004
+    request: "GET /app/upgrade/wordpress-7.1.3/wordpress/wp-admin/install.php"
+  - rule: wordpress-0004
+    request:
+      method: POST
+      target: "/wp-content/upgrade/wordpress-7.1.3/wordpress/wp-admin/install.php?step=2"
+      headers:
+        - [content-type, "application/x-www-form-urlencoded"]
+      body: "weblog_title=sample"
 legitimate:
   - "GET /?pagename=about&page_id=2"
   - "GET /?pagename=about/team"
@@ -101,3 +120,10 @@ legitimate:
     headers:
       - [content-type, application/json]
     body: "{\"requests\":[{\"path\":\"items/1\"}]}"
+  - "GET /wp-admin/upgrade.php?step=1"
+  - "GET /wp-admin/update-core.php?action=do-core-upgrade"
+  - "GET /wp-content/uploads/2026/12/upgrade/photo.jpg"
+  - "GET /wp-content/plugins/upgrade/assets/app.js"
+  - "GET /wp-content/upgrade"
+  - "GET /docs/upgrade/7.1/wordpress/index.html"
+  - "GET /docs/upgrade/guide.php"

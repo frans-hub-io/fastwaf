@@ -16,6 +16,9 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - The metrics `fastwaf_controller_feed_last_success_timestamp_seconds` and `fastwaf_controller_feed_problems`, and the alert
   `FastWafRuleFeedStale`.
 - The state of the feed has `notes`: what a check left alone on purpose, such as a rule set of your own with the name of a pack.
+- CVE packs for GeoServer, Atlassian Data Center products, Magento Open Source and Adobe Commerce, Liferay, LiteLLM, Apache
+  Struts 2 and the Vite dev server, on by default like the others. New rules in the packs for Strapi, Next.js, WordPress and Drupal. All of them are for
+  vulnerabilities that are exploited in the wild. See [Shipped packs](docs/concepts/cve-packs.md#shipped-packs).
 
 ### Changed
 
@@ -34,6 +37,7 @@ and the project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - Rules of the feed go on from counting to blocking also when a check finds no usable feed.
 - The controller logs once which rule sets of the feed still have counting rules after the feed or the pack was turned off.
 - The names of Secrets in the chart values are checked against the schema and quoted in the manifests.
+- `drupal-0003` names SA-CORE-2026-019 too.
 
 ## [0.5.1] - 2027-01-01
 

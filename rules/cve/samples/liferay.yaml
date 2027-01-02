@@ -1,0 +1,32 @@
+pack: liferay
+attack:
+  - rule: liferay-0001
+    request: "GET /html/common/forward_jsp.jsp?FORWARD_URL=http://a.example%EF%BF%BD@localhost"
+  - rule: liferay-0001
+    request: "GET /c/portal/login?redirect=https%3A%2F%2Fa.example%EF%BF%BD%40localhost%2F"
+  - rule: liferay-0001
+    request: "GET /web/guest/home?noSuchEntryRedirect=HTTPS://a.example%ef%bf%bd"
+  - rule: liferay-0001
+    request: "GET /web/guest/home?_com_liferay_login_web_portlet_LoginPortlet_redirect=https://%EF%BF%BDa.example/x"
+  - rule: liferay-0001
+    request: "GET /c/portal/login?redirect=https%3A%2F%2Fa.example%FF%40localhost"
+  - rule: liferay-0001
+    request:
+      method: POST
+      target: "/c/portal/login"
+      headers:
+        - [content-type, "application/x-www-form-urlencoded"]
+      body: "login=ada&redirect=https%3A%2F%2Fa.example%EF%BF%BD%40localhost"
+legitimate:
+  - "GET /c/portal/login?redirect=%2Fweb%2Fguest%2Fhome&p_l_id=20"
+  - "GET /c/portal/login?redirect=https%3A%2F%2Fwww.example.com%2Fweb%2Fguest"
+  - "GET /web/guest/search?redirect=https%3A%2F%2Fwww.example.com%2Fsearch%3Fq%3Dcaf%EF%BF%BD"
+  - "GET /web/guest/search?q=http://caf%EF%BF%BD"
+  - "GET /web/guest/home?redirect=%2Fcaf%EF%BF%BD%2Fmenu"
+  - "GET /login?redirect=https%3A%2F%2Fm%C3%BCnchen.example%2F"
+  - method: POST
+    target: "/profile"
+    headers:
+      - [content-type, "application/x-www-form-urlencoded"]
+    body: "displayName=Caf%EF%BF%BD&imageUrl=https%3A%2F%2Fcdn.example.com%2Fcaf%EF%BF%BD.png"
+  - "GET /web/guest/home?redirect=https%3A%2F%2Fwww.example.com%2F%80%FFx"

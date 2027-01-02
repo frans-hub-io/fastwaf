@@ -687,6 +687,71 @@ fn pack_rules_are_never_expired_patches() {
     }
 }
 
+/// Published attack requests that the embedded CRS at its default paranoia level, or a default
+/// limit, already blocks: no pack carries a rule for them.
+#[test]
+fn published_requests_are_blocked_by_the_default_rules() {
+    let mut store = ObjectStore::new();
+    let crs = fastwaf_rules::load_crs_v4_31_0().unwrap().rule_set;
+    let ir = PolicyIr::with_defaults(store.add_rule_set(crs).unwrap());
+    let limits = CompileLimits::default();
+    let policy = Arc::new(compile_policy(&ir, &store, &PluginRegistry::new(), &limits).unwrap());
+    let long_name = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"tx_form_formframework[contact-1][file-1]\"; \
+         filename=\"{}.pdf\"\r\nContent-Type: application/pdf\r\n\r\nsample\r\n--b--\r\n",
+        "a".repeat(252)
+    );
+    let get = |t: &str| serde_json::json!(format!("GET {t}"));
+    let post = |t: &str, content_type: &str, body: &str| {
+        serde_json::json!({
+            "method": "POST", "target": t,
+            "headers": [["content-type", content_type]], "body": body,
+        })
+    };
+    let cases = [
+        (
+            "CVE-2025-4576",
+            Some("941110"),
+            get(
+                "/o/blogs-web/blogs/entry_cover_image_caption.jsp?coverImageURL=%22%3E%3Cscript%3Ealert(1)%3C/script%3E",
+            ),
+        ),
+        (
+            "CVE-2025-4388",
+            Some("941120"),
+            get(
+                "/o/marketplace-app-manager-web/icon.jsp?iconURL=https:///%22%3E%3Cimg%20src=x%20onerror=alert(1)%3E",
+            ),
+        ),
+        (
+            "CVE-2025-4123",
+            Some("930100"),
+            get("/public/..%2F%5cexample.com%2F%3f%2F..%2F.."),
+        ),
+        (
+            "CVE-2025-4123",
+            Some("930100"),
+            get("/render/public/..%252f%255Cexample.com%252f%253F%252f..%252f.."),
+        ),
+        (
+            "CVE-2026-125160",
+            None,
+            post("/contact", "multipart/form-data; boundary=b", &long_name),
+        ),
+    ];
+    for (cve, rule, request) in cases {
+        let (v, tx) = drive_req(&policy, &Req::from_value(&request));
+        assert_eq!(v.action, Action::Block, "{cve}: {request}");
+        match rule {
+            Some(id) => assert!(
+                tx.findings().iter().any(|f| f.rule.as_deref() == Some(id)),
+                "{cve}: {id} did not fire"
+            ),
+            None => assert_eq!(v.reason, Reason::LimitExceeded, "{cve}"),
+        }
+    }
+}
+
 /// Contrast: the same rules loaded as signatures (the `signatures.ruleSetRefs` path) are muted
 /// by ordinary tuning, which is why packs load only into the virtual-patch stage. Each pack is
 /// checked on its first attack sample that the base rules alone do not block.
@@ -731,7 +796,7 @@ fn the_same_rules_as_signatures_would_be_muted() {
                 .unwrap(),
             )
         };
-        let Some((rule, request)) = s
+        let Some((_, request)) = s
             .attack
             .iter()
             .find(|(_, r)| drive_req(&base, r).0.action != Action::Block)
@@ -740,9 +805,9 @@ fn the_same_rules_as_signatures_would_be_muted() {
         };
         let plain = build(&|_| {});
         assert_eq!(drive_req(&plain, request).0.reason, Reason::SignatureScore);
-        let rule = rule.clone();
+        let ids: BTreeSet<String> = s.pack.rules.iter().map(|r| r.rule.id.clone()).collect();
         let muted: [Tune; 3] = [
-            Box::new(move |ir| ir.signatures.disabled_rules = BTreeSet::from([rule.clone()])),
+            Box::new(move |ir| ir.signatures.disabled_rules = ids.clone()),
             Box::new(|ir| ir.signatures.threshold = 1000),
             Box::new(|ir| {
                 ir.static_rules = vec![StaticRuleIr {

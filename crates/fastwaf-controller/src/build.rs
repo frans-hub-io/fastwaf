@@ -3727,12 +3727,15 @@ mod tests {
             .effective(&[(Level::Route, rp)], &env(), crate::now())
             .await
             .unwrap();
-        assert_eq!(pack_ids(&ir), ["strapi-0001", "strapi-0002"]);
+        assert_eq!(pack_ids(&ir), ["strapi-0001", "strapi-0002", "strapi-0003"]);
         let base = r.baseline(crate::now());
         let objects = r.take_objects();
         let (_, bytes) = objects.get(&base).unwrap();
         let baseline: PolicyIr = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(pack_ids(&baseline), ["strapi-0001", "strapi-0002"]);
+        assert_eq!(
+            pack_ids(&baseline),
+            ["strapi-0001", "strapi-0002", "strapi-0003"]
+        );
 
         r.begin(&HashSet::from(["uid-p".to_owned()]));
         let broken = STRAPI.replace(
@@ -3757,7 +3760,7 @@ mod tests {
             .effective(&[(Level::Route, rp)], &env(), crate::now())
             .await
             .unwrap();
-        assert_eq!(pack_ids(&ir).len(), 2);
+        assert_eq!(pack_ids(&ir).len(), 3);
 
         let opt_out = policy(
             "shop",

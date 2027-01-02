@@ -1,0 +1,48 @@
+apiVersion: rules.fastwaf.franshub.io/v1
+kind: VirtualPatchPack
+metadata:
+  name: geoserver
+  version: 2027.1.0
+  product: GeoServer
+  source: "FastWAF CVE rule pack (Apache-2.0)"
+rules:
+  - id: geoserver-0001
+    description: "OGC service request whose service parameter or root service attribute is a service name with a prefix and a slash in front of it; clients send the bare name (WFS, WMS, WCS, WPS, CSW, WMTS). The advisory names this filter as the mitigation"
+    advisories: [CVE-2026-129243]
+    affects: "GeoServer before 2.27.7, 2.28.0 to 2.28.5, 3.0.0 to 3.0.1"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['query.values:service', 'body.freeText:/^\/(?:[^\/]+\/@)?service$/']
+    transforms: [lowercase]
+    match:
+      rx: '^[^/]*/[ ]*(?:wfs|wms|wcs|wps|csw|wmts|wmsc|gwc|tms|kml|ows)\s*$'
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/(?:ows|wfs|wms|wcs|wps|csw|wmts)(?:/.*)?'}
+    tags: [attack-cve, product/geoserver]
+  - id: geoserver-0002
+    description: "OGC service request whose feature identifier (the ID parameter of a stored query) holds a single quote followed by a left angle bracket; feature identifiers never contain markup"
+    advisories: [CVE-2026-120705]
+    affects: "GeoServer before 2.27.7, 2.28.0 to 2.28.5, 3.0.0 to 3.0.1"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: ['query.values:id', 'body.freeText:/^\/id$/', 'body.freeText:/[\/:]parameter$/']
+    match:
+      rx: '''[^<]*<'
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/(?:ows|wfs|wms|wcs|wps|csw|wmts)(?:/.*)?'}
+    tags: [attack-cve, product/geoserver]
+  - id: geoserver-0003
+    description: "OGC service request that names the XInclude namespace in a parameter or in the XML body; the OGC request schemas do not use XInclude"
+    advisories: [CVE-2026-120705]
+    affects: "GeoServer before 2.27.7, 2.28.0 to 2.28.5, 3.0.0 to 3.0.1"
+    reviewBy: "2027-06-30"
+    severity: critical
+    targets: [query.values, body.freeText, body.raw]
+    transforms: [htmlEntityDecode, lowercase]
+    match: {contains: "://www.w3.org/2001/xinclude"}
+    scope:
+      paths:
+        - {type: RegularExpression, value: '(?:/.*)?/(?:ows|wfs|wms|wcs|wps|csw|wmts)(?:/.*)?'}
+    tags: [attack-cve, product/geoserver]
